@@ -23,8 +23,10 @@ export default function Uploader() {
   return (
     <div className="flex-1 grid-bg overflow-y-auto">
       <div className="max-w-3xl mx-auto px-5 py-16">
-        <h1 className="text-2xl font-bold text-center">Drop a raw video. Get a tight cut.</h1>
-        <p className="text-center text-zinc-500 mt-2 text-sm">
+        <h1 className="font-display font-extrabold text-3xl md:text-4xl text-center tracking-tight">
+          Drop a raw video. <span className="text-accent">Get a tight cut.</span>
+        </h1>
+        <p className="text-center text-dune-400 mt-3 text-base">
           Nothing is uploaded — the file is read straight from your device.
         </p>
 
@@ -41,7 +43,7 @@ export default function Uploader() {
           }}
           onClick={() => inputRef.current?.click()}
           className={`mt-10 border-2 border-dashed rounded-3xl p-14 text-center cursor-pointer transition-all ${
-            drag ? "border-accent bg-accent/10 scale-[1.01]" : "border-line hover:border-accent/60 bg-panel/60"
+            drag ? "border-accent bg-accent/10 scale-[1.01]" : "border-dune-600 hover:border-accent bg-panel/70"
           }`}
         >
           <input
@@ -51,34 +53,50 @@ export default function Uploader() {
             className="hidden"
             onChange={(e) => handleFiles(e.target.files)}
           />
-          <div className="text-5xl mb-4">🎬</div>
-          <div className="font-semibold">Drag &amp; drop your video here</div>
-          <div className="text-zinc-500 text-sm mt-1.5">
-            or <span className="text-accent underline underline-offset-2">browse your files</span>
+          <svg
+            viewBox="0 0 64 64"
+            className={`w-16 h-16 mx-auto mb-5 ${drag ? "text-accent" : "text-dune-400"}`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="6" y="12" width="52" height="40" rx="6" />
+            <path d="M6 24h52" />
+            <path d="M20 12v12M32 12v12M44 12v12" />
+            <path d="M26 34l14 8-14 8z" fill="currentColor" stroke="none" />
+          </svg>
+          <div className="font-display font-bold text-xl">Drag &amp; drop your video here</div>
+          <div className="text-dune-400 text-base mt-2">
+            or <span className="text-accent font-semibold underline underline-offset-4">browse your files</span>
           </div>
-          <div className="mt-5 flex flex-wrap justify-center gap-2 text-[11px] text-zinc-500">
+          <div className="mt-6 flex flex-wrap justify-center gap-2 text-xs text-dune-300 font-medium">
             {["MP4", "MOV", "WebM", "MKV", "up to 4K", "no size limit for editing", "no watermark"].map((t) => (
-              <span key={t} className="chip rounded-full px-2.5 py-1">{t}</span>
+              <span key={t} className="chip rounded-full px-3 py-1.5">{t}</span>
             ))}
           </div>
         </div>
         {err && <p className="text-center text-cut text-sm mt-4">{err}</p>}
 
-        <div className="mt-12 grid sm:grid-cols-3 gap-4 text-sm">
+        <div className="mt-14 grid sm:grid-cols-3 gap-4 text-base">
           {[
             ["1", "Analyze", "Adaptive silence detection maps every dead second in your audio."],
             ["2", "Review", "Toggle cuts, add jump-cuts, find highlights, style captions."],
             ["3", "Export", "Real MP4 (H.264 + AAC) with SRT sidecar. Watermark-free."],
           ].map(([n, t, d]) => (
-            <div key={n} className="card p-5">
-              <div className="text-accent font-mono text-xs mb-2">STEP {n}</div>
-              <div className="font-semibold mb-1">{t}</div>
-              <p className="text-zinc-500 text-xs leading-relaxed">{d}</p>
+            <div key={n} className="card p-6">
+              <div className="inline-block bg-accent text-ink font-mono text-[11px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-md mb-3">
+                Step {n}
+              </div>
+              <div className="font-display font-bold text-lg mb-1.5">{t}</div>
+              <p className="text-dune-400 text-sm leading-relaxed">{d}</p>
             </div>
           ))}
         </div>
 
-        <p className="text-center text-xs text-zinc-600 mt-10">
+        <p className="text-center text-[13px] text-dune-500 mt-12">
           Tip: Chrome or Edge gives you in-browser Whisper transcription. Everything else works in any modern browser.
         </p>
       </div>

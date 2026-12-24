@@ -41,12 +41,12 @@ export default function Timeline() {
       const barH = 22;
 
       // background
-      ctx.fillStyle = "#0d0d15";
+      ctx.fillStyle = "#171410";
       ctx.fillRect(0, 0, W, H);
 
       // ruler
       ctx.font = "10px ui-monospace, monospace";
-      ctx.fillStyle = "#52525b";
+      ctx.fillStyle = "#7d745f";
       const tickCount = 8;
       for (let i = 0; i <= tickCount; i++) {
         const t = (dur * i) / tickCount;
@@ -58,7 +58,7 @@ export default function Timeline() {
       // waveform
       const peaks = s.analysis?.peaks;
       if (peaks && peaks.length) {
-        ctx.fillStyle = "#3f3f50";
+        ctx.fillStyle = "#857a63";
         const n = peaks.length;
         for (let px = 0; px < W; px++) {
           const idx = Math.floor((px / W) * n);
@@ -67,9 +67,9 @@ export default function Timeline() {
           ctx.fillRect(px, waveTop + (waveH - h) / 2, 1, h);
         }
       } else if (s.duration > 0) {
-        ctx.fillStyle = "#26262f";
+        ctx.fillStyle = "#272318";
         ctx.fillRect(0, waveTop, W, waveH);
-        ctx.fillStyle = "#52525b";
+        ctx.fillStyle = "#7d745f";
         ctx.font = "11px ui-sans-serif, system-ui";
         ctx.fillText("Run Analyze to see the waveform", W / 2 - 78, waveTop + waveH / 2 + 4);
       }
@@ -79,31 +79,31 @@ export default function Timeline() {
       for (const c of merged) {
         const a = x(c.start);
         const b = x(c.end);
-        ctx.fillStyle = "rgba(244, 63, 94, 0.28)";
+        ctx.fillStyle = "rgba(229, 72, 77, 0.28)";
         ctx.fillRect(a, waveTop, Math.max(1, b - a), waveH);
-        ctx.strokeStyle = "rgba(244, 63, 94, 0.65)";
+        ctx.strokeStyle = "rgba(229, 72, 77, 0.65)";
         ctx.strokeRect(a + 0.5, waveTop + 0.5, Math.max(1, b - a - 1), waveH - 1);
       }
 
       // keep/cut bars
       const keeps = keepSegments(s.cuts, s.duration);
       for (const k of keeps) {
-        ctx.fillStyle = "#34d399";
+        ctx.fillStyle = "#43a55c";
         ctx.fillRect(x(k.start), barTop, Math.max(1, x(k.end) - x(k.start)), barH);
       }
-      ctx.fillStyle = "rgba(244,63,94,0.35)";
+      ctx.fillStyle = "rgba(229,72,77,0.35)";
       let t = 0;
       for (const k of keeps) {
         if (k.start > t) ctx.fillRect(x(t), barTop, x(k.start) - x(t), barH);
         t = Math.max(t, k.end);
       }
       if (t < s.duration) ctx.fillRect(x(t), barTop, x(s.duration) - x(t), barH);
-      ctx.strokeStyle = "#22222e";
+      ctx.strokeStyle = "#3a3427";
       ctx.strokeRect(0.5, barTop + 0.5, W - 1, barH - 1);
 
       // transcript ticks
       if (s.transcript.length) {
-        ctx.fillStyle = "rgba(124,92,255,0.85)";
+        ctx.fillStyle = "rgba(255, 90, 31, 0.9)";
         for (const seg of s.transcript) {
           ctx.fillRect(x(seg.start), barTop + barH + 4, Math.max(2, x(seg.end) - x(seg.start)), 3);
         }
@@ -113,13 +113,13 @@ export default function Timeline() {
       if (dragRef.current) {
         const a = Math.min(dragRef.current.x0, dragRef.current.x1);
         const b = Math.max(dragRef.current.x0, dragRef.current.x1);
-        ctx.fillStyle = "rgba(244,63,94,0.35)";
+        ctx.fillStyle = "rgba(229,72,77,0.35)";
         ctx.fillRect(a, waveTop - 6, b - a, waveH + 12);
       }
 
       // playhead
       const ph = x(s.currentTime);
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = "#faf7ee";
       ctx.fillRect(ph - 1, 0, 2, H);
       ctx.beginPath();
       ctx.moveTo(ph - 5, 0);
@@ -146,8 +146,8 @@ export default function Timeline() {
   return (
     <div ref={wrapRef} className="shrink-0 px-3 pb-3 bg-panel border-t border-line">
       <div className="flex items-center justify-between pt-2 pb-1.5">
-        <span className="text-[11px] text-zinc-500 font-medium">Timeline — click to seek · drag to cut · double-click red zone to un-cut</span>
-        <span className="text-[11px] text-zinc-600 font-mono">
+        <span className="text-[11px] text-dune-500 font-medium">Timeline — click to seek · drag to cut · double-click red zone to un-cut</span>
+        <span className="text-[11px] text-dune-600 font-mono">
           {fmtTime(s.currentTime, true)} / {fmtTime(s.duration)}
         </span>
       </div>

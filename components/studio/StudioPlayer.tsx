@@ -111,7 +111,7 @@ export default function StudioPlayer() {
         {activeCue && <CaptionOverlay cue={activeCue} style={s.settings.captionStyle} pos={s.settings.captionPos} sizePct={s.settings.captionSize} />}
       </div>
       <div className="shrink-0 h-14 flex items-center gap-2 px-3 border-t border-line bg-panel">
-        <button onClick={togglePlay} className="w-9 h-9 rounded-full bg-white text-black font-bold hover:scale-105 transition-transform" title="Play/Pause (Space)">
+        <button onClick={togglePlay} className="w-9 h-9 rounded-full bg-cream text-ink font-bold hover:scale-105 transition-transform" title="Play/Pause (Space)">
           {s.playing ? "⏸" : "▶"}
         </button>
         <button onClick={() => jump(-1)} className="chip rounded-lg px-2.5 py-1.5 text-xs" title="Previous cut">
@@ -120,7 +120,7 @@ export default function StudioPlayer() {
         <button onClick={() => jump(1)} className="chip rounded-lg px-2.5 py-1.5 text-xs" title="Next cut">
           cut ⏭
         </button>
-        <span className="text-xs text-zinc-400 font-mono ml-1" title="source time">
+        <span className="text-xs text-dune-400 font-mono ml-1" title="source time">
           {fmtTime(s.currentTime, true)}
         </span>
         {s.previewCuts && (
@@ -129,7 +129,7 @@ export default function StudioPlayer() {
           </span>
         )}
         <div className="flex-1" />
-        <span className="hidden md:inline text-[11px] text-zinc-600">
+        <span className="hidden md:inline text-[11px] text-dune-600">
           Space play · ←→ seek · Shift+←→ fine · C preview · D jump cut · Z undo · drag on timeline to cut
         </span>
       </div>
@@ -156,7 +156,7 @@ function CaptionOverlay({
       fontSize,
       fontWeight: 700,
       color: "#fff",
-      background: "rgba(10,10,16,0.72)",
+      background: "rgba(23, 20, 16, 0.78)",
       padding: "0.35em 0.7em",
       borderRadius: "0.5em",
       lineHeight: 1.25,
@@ -164,8 +164,8 @@ function CaptionOverlay({
     karaoke: {
       fontSize,
       fontWeight: 800,
-      color: "#fff",
-      background: "linear-gradient(90deg, #7c5cff, #22d3ee)",
+      color: "#171410",
+      background: "#ff5a1f",
       padding: "0.3em 0.8em",
       borderRadius: "999px",
       lineHeight: 1.2,
@@ -175,7 +175,7 @@ function CaptionOverlay({
       fontWeight: 900,
       color: "#fff",
       textTransform: "uppercase",
-      textShadow: "0 0 6px rgba(0,0,0,0.9), 0 2px 0 #000, -2px 0 0 #7c5cff, 2px 0 0 #22d3ee",
+      textShadow: "0 0 6px rgba(0,0,0,0.9), 0 2px 0 #000, -2px 0 0 #ff5a1f, 2px 0 0 #e8a33d",
       lineHeight: 1.15,
     },
     minimal: {
