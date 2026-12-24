@@ -13,28 +13,29 @@ export default function Nav() {
   }, []);
 
   return (
-    <header className={`fixed top-0 inset-x-0 z-50 transition-all ${scrolled ? "glass" : "bg-transparent"}`}>
-      <nav className="max-w-6xl mx-auto flex items-center justify-between px-5 h-16">
+    <header
+      className={`fixed top-0 inset-x-0 z-50 transition-all border-b-2 ${
+        scrolled ? "bg-paper border-ink shadow-[0_2px_0_0_var(--color-ink)]" : "bg-paper border-transparent"
+      }`}
+    >
+      <nav className="max-w-6xl mx-auto flex items-center justify-between px-5 h-[72px]">
         <Link href="/" className="flex items-center gap-2.5">
-          <img src="/icon.svg" alt="ZeroCut logo" className="w-8 h-8" />
-          <span className="font-bold text-lg tracking-tight">
-            Zero<span className="text-accent">Cut</span>
+          <img src="/icon.svg" alt="ZeroCut logo" className="w-9 h-9" />
+          <span className="font-display font-extrabold text-2xl tracking-tight">
+            Zero<span className="text-brand">Cut</span>
           </span>
-          <span className="hidden sm:inline chip text-[10px] uppercase tracking-widest rounded-full px-2 py-0.5 text-zinc-400 ml-1">
-            free forever
+          <span className="hidden sm:inline tag text-[11px] uppercase tracking-widest px-2.5 py-0.5 ml-1 font-mono">
+            ₹0 forever
           </span>
         </Link>
-        <div className="hidden md:flex items-center gap-7 text-sm text-zinc-400">
-          <a href="#how" className="hover:text-white transition-colors">How it works</a>
-          <a href="#features" className="hover:text-white transition-colors">Features</a>
-          <a href="#compare" className="hover:text-white transition-colors">Compare</a>
-          <a href="#faq" className="hover:text-white transition-colors">FAQ</a>
+        <div className="hidden md:flex items-center gap-8 text-[15px] font-medium text-dune-600">
+          <a href="#how" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">How it works</a>
+          <a href="#features" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">Features</a>
+          <a href="#compare" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">Compare</a>
+          <a href="#faq" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">FAQ</a>
         </div>
-        <Link
-          href="/studio"
-          className="btn-primary text-white text-sm font-semibold px-4 py-2 rounded-xl"
-        >
-          Open Studio — ₹0
+        <Link href="/studio" className="btn btn-primary text-sm px-5 py-2.5">
+          Open Studio
         </Link>
       </nav>
     </header>

@@ -17,21 +17,24 @@ const FEATURES = [
 
 export default function Features() {
   return (
-    <section id="features" className="py-24 px-5 bg-panel/40">
+    <section id="features" className="py-28 px-5 bg-paper">
       <div className="max-w-6xl mx-auto">
-        <h2 className="text-3xl md:text-5xl font-extrabold tracking-tight text-center">
-          Everything CutAI does.
-          <br />
-          <span className="text-zinc-500">Plus the stuff it charges for.</span>
-        </h2>
-        <div className="mt-14 grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="text-center">
+          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">Features</div>
+          <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
+            Everything CutAI does.
+            <br />
+            <span className="text-dune-500">Plus the stuff it charges for.</span>
+          </h2>
+        </div>
+        <div className="mt-16 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {FEATURES.map(([t, d]) => (
-            <div key={t} className="card p-6">
-              <h3 className="font-bold mb-2 flex items-center gap-2">
-                <span className="w-1.5 h-1.5 rounded-full bg-gradient-to-r from-accent to-accent2 inline-block" />
-                {t}
-              </h3>
-              <p className="text-zinc-400 text-sm leading-relaxed">{d}</p>
+            <div key={t} className="card-ink p-6">
+              <div className="flex items-center gap-3 mb-3">
+                <span className="w-3 h-3 bg-brand shrink-0 rounded-[3px]" aria-hidden="true" />
+                <h3 className="font-display font-bold text-lg">{t}</h3>
+              </div>
+              <p className="text-dune-600 text-[15px] leading-relaxed">{d}</p>
             </div>
           ))}
         </div>

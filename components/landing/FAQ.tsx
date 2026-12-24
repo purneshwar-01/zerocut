@@ -40,22 +40,35 @@ const QA: [string, string][] = [
 export default function FAQ() {
   const [open, setOpen] = useState<number>(0);
   return (
-    <section id="faq" className="py-24 px-5 bg-panel/40">
+    <section id="faq" className="py-28 px-5 bg-paper">
       <div className="max-w-3xl mx-auto">
-        <h2 className="text-3xl md:text-5xl font-extrabold tracking-tight text-center">FAQ</h2>
-        <div className="mt-12 space-y-3">
+        <div className="text-center">
+          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">FAQ</div>
+          <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
+            Straight answers.
+          </h2>
+        </div>
+        <div className="mt-14 space-y-4">
           {QA.map(([q, a], i) => (
-            <div key={q} className="card overflow-hidden">
+            <div key={q} className="card-ink overflow-hidden">
               <button
-                className="w-full flex items-center justify-between px-6 py-5 text-left font-semibold"
+                className="w-full flex items-center justify-between gap-4 px-6 py-5 text-left font-display font-bold text-lg hover:bg-sand/50 transition-colors"
                 onClick={() => setOpen(open === i ? -1 : i)}
+                aria-expanded={open === i}
               >
                 {q}
-                <span className={`text-accent transition-transform ${open === i ? "rotate-45" : ""}`}>＋</span>
+                <span
+                  className={`shrink-0 w-8 h-8 grid place-items-center rounded-lg border-2 border-ink font-bold transition-all ${
+                    open === i ? "bg-brand text-white rotate-45" : "bg-cream"
+                  }`}
+                  aria-hidden="true"
+                >
+                  +
+                </span>
               </button>
               <div className={`accordion-body ${open === i ? "open" : ""}`}>
                 <div>
-                  <p className="px-6 pb-5 text-zinc-400 text-sm leading-relaxed">{a}</p>
+                  <p className="px-6 pb-6 text-dune-600 text-base leading-relaxed">{a}</p>
                 </div>
               </div>
             </div>
