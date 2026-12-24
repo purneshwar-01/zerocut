@@ -717,7 +717,7 @@ export default function StudioApp() {
 
   return (
     <Ctx.Provider value={api}>
-      <div className="h-screen flex flex-col bg-ink">
+      <div className="h-screen flex flex-col bg-ink text-cream">
         <StudioHeader />
         {!s.file && !s.videoUrl ? (
           <Uploader />
@@ -731,7 +731,7 @@ export default function StudioApp() {
           </div>
         )}
         {s.toast && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 glass rounded-xl px-4 py-2.5 text-sm shadow-xl max-w-[90vw]">
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-panel2 border border-line rounded-xl px-4 py-2.5 text-sm shadow-xl max-w-[90vw]">
             {s.toast}
           </div>
         )}
@@ -747,7 +747,7 @@ function StudioHeader() {
     <header className="glass h-14 shrink-0 flex items-center gap-3 px-4 z-40">
       <a href="/" className="flex items-center gap-2 shrink-0">
         <img src="/icon.svg" alt="ZeroCut" className="w-7 h-7" />
-        <span className="font-bold hidden sm:inline">Zero<span className="text-accent">Cut</span></span>
+        <span className="font-display font-bold hidden sm:inline">Zero<span className="text-accent">Cut</span></span>
       </a>
       <div className="h-6 w-px bg-line" />
       <input
@@ -756,7 +756,7 @@ function StudioHeader() {
         className="bg-transparent border border-line rounded-lg px-2.5 py-1.5 text-sm font-medium focus:outline-none focus:border-accent w-44 sm:w-64"
         aria-label="Project name"
       />
-      <div className="hidden md:flex items-center gap-2 text-xs text-zinc-400">
+      <div className="hidden md:flex items-center gap-2 text-xs text-dune-400">
         <span className="chip rounded-md px-2 py-1">{fmtTime(s.duration)}</span>
         <span className="chip rounded-md px-2 py-1">{s.cuts.filter((c) => !c.disabled).length} cuts</span>
         <span className="chip rounded-md px-2 py-1 text-keep">final {fmtTime(kept)}</span>
@@ -770,7 +770,7 @@ function StudioHeader() {
       </button>
       <button
         onClick={togglePreviewCuts}
-        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${s.previewCuts ? "bg-accent/20 text-accent border border-accent/50" : "chip text-zinc-400"}`}
+        className={`rounded-lg px-3 py-1.5 text-xs font-bold border ${s.previewCuts ? "bg-accent text-ink border-accent" : "chip text-dune-400"}`}
         title="Preview with cuts applied (C)"
       >
         Preview cuts {s.previewCuts ? "ON" : "OFF"}
