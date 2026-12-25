@@ -1,0 +1,241 @@
+@import "tailwindcss";
+
+/* ============================================================
+   ZeroCut design system — "Paper & Ink"
+   Solid colors only. No gradients, no glass, no blue/purple.
+   Landing = warm paper (light) · Studio = warm ink (dark)
+   ============================================================ */
+
+@theme {
+  /* warm neutral scale (replaces cool zinc) */
+  --color-dune-100: #eae4d3;
+  --color-dune-200: #d9d1bc;
+  --color-dune-300: #bfb49a;
+  --color-dune-400: #a69c85;
+  --color-dune-500: #7d745f;
+  --color-dune-600: #5c5544;
+  --color-dune-700: #454032;
+  --color-dune-800: #2e2a21;
+
+  /* landing — warm paper */
+  --color-paper: #f2eee3;
+  --color-cream: #faf7ee;
+  --color-sand: #e7e1cf;
+
+  /* studio — warm ink */
+  --color-ink: #171410;
+  --color-panel: #1e1b15;
+  --color-panel2: #272318;
+  --color-line: #3a3427;
+
+  /* brand — solid vermilion */
+  --color-accent: #ff5a1f; /* bright, for dark studio surfaces */
+  --color-brand: #c63d0d;  /* deep, for light paper surfaces + buttons */
+  --color-gold: #e8a33d;
+  --color-keep: #43a55c;
+  --color-cut: #e5484d;
+
+  /* fonts (families loaded via Google Fonts in index.html) */
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jb), ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+/* same variables next/font used to inject on <html> — now declared here so
+   typography is identical to the live site */
+:root {
+  --font-bricolage: "Bricolage Grotesque";
+  --font-inter: "Inter";
+  --font-jb: "JetBrains Mono";
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+}
+
+.font-display {
+  font-family: var(--font-bricolage), var(--font-sans);
+  letter-spacing: -0.02em;
+}
+
+::selection {
+  background: rgba(255, 90, 31, 0.32);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* thin warm scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--color-line);
+  border-radius: 8px;
+}
+
+/* ---------- landing (light) primitives ---------- */
+
+.card-ink {
+  background: var(--color-cream);
+  border: 2px solid var(--color-ink);
+  border-radius: 14px;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.card-ink:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 0 var(--color-ink);
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 2px solid var(--color-ink);
+  background: var(--color-cream);
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.btn-primary {
+  background: var(--color-brand);
+  color: #ffffff;
+  border: 2px solid var(--color-ink);
+  box-shadow: 4px 4px 0 0 var(--color-ink);
+}
+.btn-primary:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 0 var(--color-ink);
+  background: #b23708;
+}
+.btn-primary:active {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 0 var(--color-ink);
+}
+
+.btn-ghost {
+  background: var(--color-cream);
+  color: var(--color-ink);
+  border: 2px solid var(--color-ink);
+  box-shadow: 4px 4px 0 0 var(--color-ink);
+}
+.btn-ghost:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 0 var(--color-ink);
+}
+.btn-ghost:active {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 0 var(--color-ink);
+}
+
+/* solid marquee band */
+.marquee {
+  display: flex;
+  overflow: hidden;
+  user-select: none;
+}
+.marquee-track {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  animation: marquee 30s linear infinite;
+}
+@keyframes marquee {
+  to {
+    transform: translateX(-100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .marquee-track {
+    animation: none;
+  }
+}
+
+/* ---------- studio (dark) primitives ---------- */
+
+.card {
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  border-radius: 14px;
+  transition: border-color 0.2s ease;
+}
+.card:hover {
+  border-color: var(--color-dune-500);
+}
+
+.chip {
+  border: 1px solid var(--color-line);
+  background: var(--color-panel2);
+  color: var(--color-dune-200);
+}
+
+/* formerly "glass" — now a solid warm panel, no blur */
+.glass {
+  background: var(--color-panel);
+  border-bottom: 1px solid var(--color-line);
+}
+
+.grid-bg {
+  background-image:
+    linear-gradient(var(--color-dune-800) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-dune-800) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* studio primary button (solid accent) */
+.btn-accent {
+  background: var(--color-accent);
+  color: var(--color-ink);
+  font-weight: 700;
+  border-radius: 10px;
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+.btn-accent:hover {
+  filter: brightness(1.08);
+}
+.btn-accent:active {
+  transform: translateY(1px);
+}
+
+.accordion-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.25s ease;
+}
+.accordion-body.open {
+  grid-template-rows: 1fr;
+}
+.accordion-body > div {
+  overflow: hidden;
+}
+
+input[type="range"] {
+  accent-color: var(--color-accent);
+}

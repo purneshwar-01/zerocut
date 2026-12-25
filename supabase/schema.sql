@@ -1,0 +1,168 @@
+-- ============================================================
+-- ZeroCut — Supabase schema (Phase 1)
+-- Run this whole file in the Supabase SQL Editor.
+-- Safe to re-run: uses IF NOT EXISTS / CREATE OR REPLACE / DROP POLICY IF EXISTS.
+-- ============================================================
+
+create extension if not exists "pgcrypto";
+
+-- ============================================================
+-- public.users — profile row auto-created on signup (see trigger below)
+-- ============================================================
+create table if not exists public.users (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text,
+  full_name text,
+  avatar_url text,
+  plan text not null default 'free',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- ============================================================
+-- public.credits — server-managed balance (3 free credits on signup)
+-- NOTE: no client-writable policy on balance (see RLS below).
+-- ============================================================
+create table if not exists public.credits (
+  user_id uuid primary key references public.users(id) on delete cascade,
+  balance int not null default 3 check (balance >= 0),
+  monthly_allowance int not null default 3 check (monthly_allowance >= 0),
+  reset_at timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+-- ============================================================
+-- public.projects — project metadata only (never video files)
+-- ============================================================
+create table if not exists public.projects (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  name text not null,
+  duration_sec numeric,
+  meta jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists projects_user_id_idx on public.projects (user_id, updated_at desc);
+
+-- ============================================================
+-- public.usage_logs — audit trail for credit-consuming actions
+-- ============================================================
+create table if not exists public.usage_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  action text not null,
+  provider text,
+  audio_sec numeric,
+  credits_used int not null default 0,
+  status text not null default 'ok',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists usage_logs_user_id_idx on public.usage_logs (user_id, created_at desc);
+
+-- ============================================================
+-- Signup trigger: auto-create users + credits (balance = 3)
+-- ============================================================
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.users (id, email, full_name, avatar_url)
+  values (
+    new.id,
+    new.email,
+    coalesce(new.raw_user_meta_data ->> 'full_name', new.raw_user_meta_data ->> 'name', ''),
+    coalesce(new.raw_user_meta_data ->> 'avatar_url', '')
+  )
+  on conflict (id) do nothing;
+
+  insert into public.credits (user_id, balance, monthly_allowance)
+  values (new.id, 3, 3)
+  on conflict (user_id) do nothing;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- ============================================================
+-- Atomic credit deduction RPC.
+-- Call from the API worker (service role) with p_user_id = caller's id.
+-- Returns the new balance; NULL when balance is 0 (or row missing).
+-- ============================================================
+create or replace function public.deduct_credit(p_user_id uuid)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  new_balance int;
+begin
+  update public.credits
+  set balance = balance - 1, updated_at = now()
+  where user_id = p_user_id and balance >= 1
+  returning balance into new_balance;
+
+  return new_balance;
+end;
+$$;
+
+-- ============================================================
+-- Row Level Security — users can only touch their own rows.
+-- credits: SELECT-only for the owner. The balance can never be modified
+-- directly by anon/authenticated clients (no UPDATE/INSERT policy);
+-- only the service role (API worker) and the SECURITY DEFINER RPC above
+-- can change it.
+-- ============================================================
+alter table public.users enable row level security;
+alter table public.credits enable row level security;
+alter table public.projects enable row level security;
+alter table public.usage_logs enable row level security;
+
+-- users: read/update own profile only
+drop policy if exists users_select_own on public.users;
+create policy users_select_own on public.users
+  for select using (auth.uid() = id);
+
+drop policy if exists users_update_own on public.users;
+create policy users_update_own on public.users
+  for update using (auth.uid() = id)
+  with check (auth.uid() = id);
+
+-- credits: owner can read, nobody (client-side) can write
+drop policy if exists credits_select_own on public.credits;
+create policy credits_select_own on public.credits
+  for select using (auth.uid() = user_id);
+
+-- projects: full CRUD on own rows
+drop policy if exists projects_select_own on public.projects;
+create policy projects_select_own on public.projects
+  for select using (auth.uid() = user_id);
+
+drop policy if exists projects_insert_own on public.projects;
+create policy projects_insert_own on public.projects
+  for insert with check (auth.uid() = user_id);
+
+drop policy if exists projects_update_own on public.projects;
+create policy projects_update_own on public.projects
+  for update using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists projects_delete_own on public.projects;
+create policy projects_delete_own on public.projects
+  for delete using (auth.uid() = user_id);
+
+-- usage_logs: owner can read; inserts come from the service role only
+drop policy if exists usage_logs_select_own on public.usage_logs;
+create policy usage_logs_select_own on public.usage_logs
+  for select using (auth.uid() = user_id);

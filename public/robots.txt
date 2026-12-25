@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://zerocut.purneshwar-dev.workers.dev/sitemap.xml

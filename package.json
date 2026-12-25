@@ -1,25 +1,32 @@
 {
   "name": "zerocut",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
+  "type": "module",
   "description": "ZeroCut - browser-native AI video editor. Auto-cut silences, filler words and retakes. Free forever, everything runs on your device.",
   "scripts": {
-    "dev": "next dev -H 0.0.0.0 -p 3000",
-    "build": "next build",
-    "start": "next start -H 0.0.0.0 -p 3000",
-    "typecheck": "tsc --noEmit"
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview",
+    "deploy": "npm run build && wrangler deploy",
+    "worker:typecheck": "npm run typecheck --prefix worker",
+    "worker:dev": "npm run dev --prefix worker"
   },
   "dependencies": {
-    "next": "^15.5.31",
-    "react": "19.1.0",
-    "react-dom": "19.1.0"
+    "@supabase/supabase-js": "^2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-router-dom": "^7"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.1.12",
-    "@types/node": "^22",
+    "@tailwindcss/vite": "^4.1.12",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^4",
     "tailwindcss": "^4.1.12",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vite": "^7",
+    "wrangler": "^4"
   }
 }

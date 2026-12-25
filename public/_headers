@@ -1,0 +1,9 @@
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=()
+
+  # NOTE: no COEP/COOP — keeps Google OAuth popups and CDN-loaded
+  # ffmpeg.wasm assets working. camera/microphone intentionally NOT blocked
+  # (future in-browser recorder needs them).

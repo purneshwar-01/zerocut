@@ -1,0 +1,10 @@
+name = "zerocut"
+compatibility_date = "2026-12-01"
+
+# Workers (Static Assets) — ZeroCut is a pure Vite SPA.
+# SPA not-found handling: unknown paths serve index.html and react-router
+# renders the themed 404 page. `html_handling` defaults to
+# "auto-trailing-slash" so /studio and /studio/ both resolve.
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
