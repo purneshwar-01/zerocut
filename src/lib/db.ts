@@ -88,6 +88,20 @@ export async function getVideo(id: string): Promise<Blob | null> {
   });
 }
 
+/** Wipe all local IndexedDB projects, cached video blobs, and AI blueprints (account deletion). */
+export async function clearLocalDatabase(): Promise<void> {
+  try {
+    const db = await open();
+    for (const storeName of ["projects", "blobs", "ai_cache"]) {
+      if (db.objectStoreNames.contains(storeName)) {
+        await tx(db, storeName, "readwrite", (s) => s.clear());
+      }
+    }
+  } catch {
+    /* ignore if IDB unavailable */
+  }
+}
+
 /* ---------- AI Blueprint & Transcript Cache ---------- */
 
 export async function saveAICache(entry: Omit<AICacheEntry, "key">): Promise<void> {

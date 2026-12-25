@@ -22,3 +22,10 @@ GROQ_API_KEY=your-groq-api-key
 GEMINI_API_KEY=your-gemini-api-key
 OPENROUTER_API_KEY=your-openrouter-api-key
 CEREBRAS_API_KEY=your-cerebras-api-key
+
+# Billing & webhook secrets (Phase 5 — server-only!)
+RAZORPAY_KEY_ID=your-razorpay-key-id
+RAZORPAY_KEY_SECRET=your-razorpay-key-secret
+RAZORPAY_WEBHOOK_SECRET=your-razorpay-webhook-secret
+LEMONSQUEEZY_WEBHOOK_SECRET=your-lemonsqueezy-webhook-secret
+LEMONSQUEEZY_CHECKOUT_URL=https://YOUR-STORE.lemonsqueezy.com/buy/YOUR-VARIANT

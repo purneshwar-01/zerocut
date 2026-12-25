@@ -11,9 +11,11 @@
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy",
     "worker:typecheck": "npm run typecheck --prefix worker",
-    "worker:dev": "npm run dev --prefix worker"
+    "worker:dev": "npm run dev --prefix worker",
+    "cap:sync": "npm run build && npx cap sync"
   },
   "dependencies": {
+    "@capacitor/core": "^9.2.1",
     "@supabase/supabase-js": "^2",
     "mp4-muxer": "^5.2.2",
     "react": "^19.1.0",
@@ -21,6 +23,7 @@
     "react-router-dom": "^7"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
     "@tailwindcss/vite": "^4.1.12",
     "@types/react": "^19",
     "@types/react-dom": "^19",

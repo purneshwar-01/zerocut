@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { clearByokKeys, readByokKeys, saveByokKeys } from "@/lib/byok";
+import { useAuth } from "@/lib/auth";
+import { clearLocalDatabase } from "@/lib/db";
 
 /* Subtle Studio Settings modal.
-   Contains a COLLAPSED/HIDDEN "Advanced (BYOK)" disclosure toggle so power users
-   can optionally store their own Groq/Gemini keys in localStorage without
-   cluttering the main ZeroCut flow. */
+   - Contains collapsed/hidden "Advanced (BYOK)" disclosure toggle
+   - Contains Danger Zone -> Delete Account with typed "DELETE" confirmation */
 
 export default function SettingsModal({
   open,
@@ -15,10 +16,16 @@ export default function SettingsModal({
   onClose: () => void;
   onSaved?: (msg: string) => void;
 }) {
+  const { user, signOut, getAccessToken } = useAuth();
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [groqKey, setGroqKey] = useState("");
   const [geminiKey, setGeminiKey] = useState("");
+
+  const [dangerOpen, setDangerOpen] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteErr, setDeleteErr] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -27,6 +34,9 @@ export default function SettingsModal({
     setGroqKey(cur.groqKey);
     setGeminiKey(cur.geminiKey);
     setAdvancedOpen(false);
+    setDangerOpen(false);
+    setDeleteConfirm("");
+    setDeleteErr("");
   }, [open]);
 
   useEffect(() => {
@@ -58,6 +68,32 @@ export default function SettingsModal({
     onSaved?.("Cleared local BYOK keys");
   };
 
+  const handleDeleteAccount = async () => {
+    if (deleteConfirm.trim() !== "DELETE") return;
+    setDeleting(true);
+    setDeleteErr("");
+    try {
+      const base = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
+      if (user && base) {
+        const token = await getAccessToken();
+        if (!token) throw new Error("Session expired — please sign in again.");
+        const res = await fetch(`${base}/api/account`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) throw new Error(`Deletion failed (${res.status})`);
+      }
+      await clearLocalDatabase();
+      if (user) await signOut();
+      onSaved?.("Account and local data deleted permanently");
+      onClose();
+    } catch (e) {
+      setDeleteErr((e as Error).message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
@@ -67,7 +103,7 @@ export default function SettingsModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-line bg-panel p-5 text-cream"
+        className="w-full max-w-md rounded-2xl border border-line bg-panel p-5 text-cream max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-4">
@@ -89,7 +125,7 @@ export default function SettingsModal({
         </p>
 
         {/* Collapsed / hidden Advanced (BYOK) toggle */}
-        <div className="border border-line rounded-xl bg-panel2 overflow-hidden">
+        <div className="border border-line rounded-xl bg-panel2 overflow-hidden mb-3">
           <button
             type="button"
             onClick={() => setAdvancedOpen((v) => !v)}
@@ -156,6 +192,46 @@ export default function SettingsModal({
                   Clear stored keys
                 </button>
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Danger Zone -> Delete Account */}
+        <div className="border border-cut/40 rounded-xl bg-cut/5 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setDangerOpen((v) => !v)}
+            aria-expanded={dangerOpen}
+            className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold text-cut"
+          >
+            <span>Danger Zone — Delete Account</span>
+            <span className="font-mono">{dangerOpen ? "▾" : "▸"}</span>
+          </button>
+
+          {dangerOpen && (
+            <div className="px-3.5 pb-3.5 pt-2 border-t border-cut/30 space-y-2.5">
+              <p className="text-[11px] text-dune-300 leading-relaxed">
+                {user
+                  ? `Permanently delete ${user.email}, cloud credits, project metadata, and local IndexedDB data.`
+                  : "Clears all locally stored IndexedDB projects and caches on this browser."}
+              </p>
+              <input
+                type="text"
+                value={deleteConfirm}
+                onChange={(e) => setDeleteConfirm(e.target.value)}
+                placeholder='Type "DELETE" to confirm'
+                autoComplete="off"
+                className="w-full bg-ink border border-cut/50 rounded-lg px-2.5 py-1.5 text-xs font-mono text-cream focus:outline-none focus:border-cut"
+              />
+              {deleteErr && <p className="text-[11px] text-cut">{deleteErr}</p>}
+              <button
+                type="button"
+                disabled={deleting || deleteConfirm.trim() !== "DELETE"}
+                onClick={() => void handleDeleteAccount()}
+                className="w-full rounded-lg bg-cut text-cream text-xs font-bold py-2 disabled:opacity-40"
+              >
+                {deleting ? "Deleting…" : user ? "Permanently Delete Account" : "Clear All Local Data"}
+              </button>
             </div>
           )}
         </div>

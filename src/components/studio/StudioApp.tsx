@@ -46,7 +46,9 @@ import Timeline from "./Timeline";
 import SidePanel from "./SidePanel";
 import SettingsModal from "./SettingsModal";
 import SignInPromptModal from "./SignInPromptModal";
+import UpgradeModal from "@/components/UpgradeModal";
 import AuthButton from "@/components/AuthButton";
+import { trackEvent, trackVisitedOnce } from "@/lib/analytics";
 
 interface AnalysisStore {
   rms: Float32Array;
@@ -135,6 +137,7 @@ interface StudioApi {
   setPlaying: (p: boolean) => void;
   exportNow: (forceEngine?: "ffmpeg") => Promise<void>;
   cancelExport: () => void;
+  openUpgrade: (reason?: string) => void;
   saveNow: () => Promise<void>;
   openProject: (id: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
@@ -173,6 +176,15 @@ export default function StudioApp() {
   const createdAtRef = useRef<number>(Date.now());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [signInPromptOpen, setSignInPromptOpen] = useState(false);
+  const [upgradeState, setUpgradeState] = useState<{ open: boolean; reason?: string }>({ open: false });
+
+  const openUpgrade = useCallback((reason?: string) => {
+    setUpgradeState({ open: true, reason });
+  }, []);
+
+  useEffect(() => {
+    trackVisitedOnce("studio");
+  }, []);
 
   const initialBrand = useMemo(() => readBrandKit(), []);
   const isPro = plan?.plan === "pro";
@@ -288,6 +300,8 @@ export default function StudioApp() {
         /* ignore IDB quota errors */
       }
 
+      trackEvent("uploaded_video", { size_mb: Math.round((f.size / (1024 * 1024)) * 10) / 10 });
+
       setS((prev) => ({
         ...prev,
         file: f,
@@ -379,6 +393,7 @@ export default function StudioApp() {
       } else {
         showToast(`Found ${res.cuts.length} silent stretches — ${fmtTime(res.deadTime)} of dead air`);
       }
+      trackEvent("generated_preview", { mode: "local_silence", cuts: res.cuts.length });
     } catch (e) {
       patch({ analyzing: { active: false, pct: 0, stage: "" } });
       showToast(`Analysis failed: ${(e as Error).message}`);
@@ -549,6 +564,7 @@ export default function StudioApp() {
       showToast(
         `AI Magic Cut done — ${rCount} retakes, ${fCount} fillers, ${result.blueprint.captions.length} captions`
       );
+      trackEvent("generated_preview", { mode: "ai_magic_cut", retakes: rCount, fillers: fCount });
     } catch (e) {
       patch({ aiAnalyzing: { active: false, pct: 0, stage: "" } });
       if (e instanceof AudioExtractError) {
@@ -557,6 +573,9 @@ export default function StudioApp() {
       }
       if (e instanceof AIAnalyzeError) {
         showToast(e.message);
+        if (e.code === "insufficient_credits") {
+          openUpgrade("You've used your free AI Magic Cut credits. Upgrade to Pro for 100/month.");
+        }
         if (
           e.code === "ai_unavailable" ||
           e.code === "insufficient_credits" ||
@@ -582,6 +601,7 @@ export default function StudioApp() {
     applyAIBlueprint,
     analyze,
     refreshPlan,
+    openUpgrade,
     patch,
     showToast,
   ]);
@@ -855,6 +875,7 @@ export default function StudioApp() {
 
     const useWebCodecs = forceEngine !== "ffmpeg" && !s.settings.fastMode && s.webcodecsSupported === true;
     const engine: "webcodecs" | "ffmpeg" = useWebCodecs ? "webcodecs" : "ffmpeg";
+    trackEvent("clicked_export", { engine, ratio: s.settings.ratio });
     patch({
       exporting: { active: true, pct: 0, stage: useWebCodecs ? "Starting WebCodecs…" : "Loading ffmpeg…", logs: [], engine },
       exportResult: null,
@@ -1302,6 +1323,7 @@ export default function StudioApp() {
       setPlaying,
       exportNow,
       cancelExport,
+      openUpgrade,
       saveNow: () => saveNow(false),
       openProject,
       removeProject,
@@ -1322,7 +1344,7 @@ export default function StudioApp() {
       rebuildCaptions, setCueText, setCueTime, removeCue, addCue, importSrt, downloadSrt, downloadVtt,
       seek, togglePlay, togglePreviewCuts, setCaptionsOn, setCurrentTime, setPlaying, exportNow, cancelExport,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
-      batchAdd, batchAnalyzeAll, showToast, keptTimeAt, patch,
+      batchAdd, batchAnalyzeAll, showToast, keptTimeAt, patch, openUpgrade,
     ]
   );
 
@@ -1413,6 +1435,11 @@ export default function StudioApp() {
           onLocalFallback={() => {
             if (s.file && !s.analysis) void analyze();
           }}
+        />
+        <UpgradeModal
+          open={upgradeState.open}
+          reason={upgradeState.reason}
+          onClose={() => setUpgradeState({ open: false })}
         />
       </div>
     </Ctx.Provider>

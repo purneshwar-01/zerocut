@@ -202,3 +202,40 @@ $$;
 
 REVOKE ALL ON FUNCTION public.refund_credit(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.refund_credit(uuid) TO service_role;
+
+-- ============================================================
+-- Phase 5: public.billing_events — webhook idempotency & audit log
+-- RLS enabled with zero client policies: service_role read/write only.
+-- ============================================================
+create table if not exists public.billing_events (
+  id text primary key, -- provider event ID / deterministic idempotency key
+  user_id uuid references public.users(id) on delete set null,
+  provider text not null, -- 'razorpay' | 'lemonsqueezy' | 'google_play'
+  event_type text not null,
+  payload jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists billing_events_user_id_idx on public.billing_events (user_id, created_at desc);
+
+alter table public.billing_events enable row level security;
+revoke all on public.billing_events from anon, authenticated;
+
+-- ============================================================
+-- Phase 5: public.funnel_events — privacy-safe 5-event funnel metrics
+-- RLS enabled with zero client policies: service_role write only.
+-- ============================================================
+create table if not exists public.funnel_events (
+  id uuid primary key default gen_random_uuid(),
+  event text not null check (
+    event in ('visited', 'uploaded_video', 'generated_preview', 'clicked_export', 'hit_paywall')
+  ),
+  session_id text,
+  meta jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists funnel_events_event_created_idx on public.funnel_events (event, created_at desc);
+
+alter table public.funnel_events enable row level security;
+revoke all on public.funnel_events from anon, authenticated;

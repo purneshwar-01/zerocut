@@ -23,6 +23,11 @@ interface Bindings {
   GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   CEREBRAS_API_KEY?: string;
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
+  RAZORPAY_WEBHOOK_SECRET?: string;
+  LEMONSQUEEZY_WEBHOOK_SECRET?: string;
+  LEMONSQUEEZY_CHECKOUT_URL?: string;
 }
 
 interface Variables {
@@ -145,7 +150,7 @@ app.use("*", async (c, next) => {
       headers: {
         ...securityHeaders,
         ...(ok ? { "Access-Control-Allow-Origin": origin } : {}),
-        "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+        "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
         "Access-Control-Allow-Headers": "Authorization,Content-Type,X-User-Groq-Key,X-User-Gemini-Key",
         "Access-Control-Max-Age": "86400",
         Vary: "Origin",
@@ -974,6 +979,350 @@ app.post("/api/ai/analyze", auth, async (c) => {
       502
     );
   }
+});
+
+/* ============================================================
+   Phase 5: Cryptographic Webhooks, Account Deletion & Funnel Events
+   ============================================================ */
+
+const PRO_MONTHLY_CREDITS = 100;
+
+function hexToBytes(hex: string): Uint8Array | null {
+  const clean = hex.trim().toLowerCase().replace(/^sha256=/, "");
+  if (clean.length === 0 || clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean)) {
+    return null;
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+/** Constant-time byte comparison to prevent timing side-channel attacks. */
+function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function verifyHmacSha256Hex(
+  secret: string,
+  rawBody: string,
+  providedSignatureHex: string
+): Promise<boolean> {
+  const provided = hexToBytes(providedSignatureHex);
+  if (!provided) return false;
+
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sigBuf = await crypto.subtle.sign("HMAC", key, enc.encode(rawBody));
+  const computed = new Uint8Array(sigBuf);
+  return timingSafeEqual(computed, provided);
+}
+
+async function recordBillingEventIfNew(
+  env: Bindings,
+  event: {
+    id: string;
+    user_id: string | null;
+    provider: "razorpay" | "lemonsqueezy" | "google_play";
+    event_type: string;
+    payload: Record<string, unknown>;
+  }
+): Promise<"inserted" | "duplicate" | "error"> {
+  const res = await sbFetchRaw(env, "/rest/v1/billing_events", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify([event]),
+  });
+  if (!res) return "error";
+  if (res.status === 409) return "duplicate";
+  if (res.ok) return "inserted";
+  const body = await res.text().catch(() => "");
+  if (body.includes("23505") || body.toLowerCase().includes("duplicate")) return "duplicate";
+  return "error";
+}
+
+async function upgradeUserToPro(
+  env: Bindings,
+  userId: string,
+  creditsToGrant = PRO_MONTHLY_CREDITS
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await sbFetchRaw(env, `/rest/v1/users?id=eq.${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ plan: "pro", updated_at: nowIso }),
+  });
+
+  const existing = await sbFetch<CreditsRow[]>(
+    env,
+    `/rest/v1/credits?user_id=eq.${encodeURIComponent(userId)}&select=user_id,balance,monthly_allowance`
+  );
+  const currentBalance = existing?.[0]?.balance ?? 0;
+  const nextBalance = Math.max(currentBalance, creditsToGrant);
+  await sbFetchRaw(env, `/rest/v1/credits?user_id=eq.${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      balance: nextBalance,
+      monthly_allowance: creditsToGrant,
+      updated_at: nowIso,
+    }),
+  });
+}
+
+async function findUserIdByEmail(env: Bindings, email: string): Promise<string | null> {
+  const rows = await sbFetch<Array<{ id: string }>>(
+    env,
+    `/rest/v1/users?email=eq.${encodeURIComponent(email.toLowerCase())}&select=id&limit=1`
+  );
+  return rows?.[0]?.id ?? null;
+}
+
+/* ---------- POST /api/webhooks/razorpay ---------- */
+app.post("/api/webhooks/razorpay", async (c) => {
+  const secret = c.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!secret) {
+    return c.json({ ok: false, error: "not_configured", message: "Razorpay webhook secret not set" }, 503);
+  }
+  const signature = c.req.header("X-Razorpay-Signature") ?? "";
+  const rawBody = await c.req.text();
+  if (!signature || !(await verifyHmacSha256Hex(secret, rawBody, signature))) {
+    return c.json({ ok: false, error: "invalid_signature" }, 401);
+  }
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(rawBody) as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, error: "invalid_json" }, 400);
+  }
+
+  const eventType = typeof payload.event === "string" ? payload.event : "unknown";
+  const headerEventId = c.req.header("x-razorpay-event-id");
+  const entityWrap = payload.payload as
+    | {
+        subscription?: { entity?: { id?: string; notes?: Record<string, unknown> } };
+        payment?: { entity?: { id?: string; email?: string; notes?: Record<string, unknown> } };
+      }
+    | undefined;
+  const subEntity = entityWrap?.subscription?.entity;
+  const payEntity = entityWrap?.payment?.entity;
+
+  const eventId =
+    headerEventId ||
+    `rzp:${eventType}:${subEntity?.id ?? payEntity?.id ?? rawBody.slice(0, 48)}`;
+
+  const notesUserId =
+    (typeof subEntity?.notes?.user_id === "string" && subEntity.notes.user_id) ||
+    (typeof payEntity?.notes?.user_id === "string" && payEntity.notes.user_id) ||
+    null;
+  const userEmail = typeof payEntity?.email === "string" ? payEntity.email : null;
+  const userId = notesUserId || (userEmail ? await findUserIdByEmail(c.env, userEmail) : null);
+
+  const inserted = await recordBillingEventIfNew(c.env, {
+    id: eventId,
+    user_id: userId,
+    provider: "razorpay",
+    event_type: eventType,
+    payload: { event: eventType, has_user: Boolean(userId) },
+  });
+
+  if (inserted === "duplicate") {
+    return c.json({ ok: true, duplicate: true });
+  }
+  if (inserted === "error") {
+    return c.json({ ok: false, error: "persistence_error" }, 500);
+  }
+
+  const upgradeEvents = new Set([
+    "subscription.activated",
+    "subscription.charged",
+    "payment.captured",
+  ]);
+  if (userId && upgradeEvents.has(eventType)) {
+    await upgradeUserToPro(c.env, userId, PRO_MONTHLY_CREDITS);
+  }
+
+  return c.json({ ok: true, event: eventType, processed: Boolean(userId && upgradeEvents.has(eventType)) });
+});
+
+/* ---------- POST /api/webhooks/lemonsqueezy ---------- */
+app.post("/api/webhooks/lemonsqueezy", async (c) => {
+  const secret = c.env.LEMONSQUEEZY_WEBHOOK_SECRET;
+  if (!secret) {
+    return c.json({ ok: false, error: "not_configured", message: "LemonSqueezy webhook secret not set" }, 503);
+  }
+  const signature = c.req.header("X-Signature") ?? "";
+  const rawBody = await c.req.text();
+  if (!signature || !(await verifyHmacSha256Hex(secret, rawBody, signature))) {
+    return c.json({ ok: false, error: "invalid_signature" }, 401);
+  }
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(rawBody) as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, error: "invalid_json" }, 400);
+  }
+
+  const meta = payload.meta as
+    | { event_name?: string; webhook_id?: string; custom_data?: Record<string, unknown> }
+    | undefined;
+  const data = payload.data as
+    | { id?: string; attributes?: { user_email?: string; status?: string } }
+    | undefined;
+
+  const eventType = meta?.event_name ?? "unknown";
+  const eventId = `ls:${eventType}:${meta?.webhook_id ?? data?.id ?? rawBody.slice(0, 48)}`;
+  const customUserId =
+    typeof meta?.custom_data?.user_id === "string" ? meta.custom_data.user_id : null;
+  const email =
+    typeof data?.attributes?.user_email === "string" ? data.attributes.user_email : null;
+  const userId = customUserId || (email ? await findUserIdByEmail(c.env, email) : null);
+
+  const inserted = await recordBillingEventIfNew(c.env, {
+    id: eventId,
+    user_id: userId,
+    provider: "lemonsqueezy",
+    event_type: eventType,
+    payload: { event: eventType, has_user: Boolean(userId) },
+  });
+
+  if (inserted === "duplicate") {
+    return c.json({ ok: true, duplicate: true });
+  }
+  if (inserted === "error") {
+    return c.json({ ok: false, error: "persistence_error" }, 500);
+  }
+
+  const upgradeEvents = new Set([
+    "order_created",
+    "subscription_created",
+    "subscription_payment_success",
+    "subscription_resumed",
+  ]);
+  if (userId && upgradeEvents.has(eventType)) {
+    await upgradeUserToPro(c.env, userId, PRO_MONTHLY_CREDITS);
+  }
+
+  return c.json({ ok: true, event: eventType, processed: Boolean(userId && upgradeEvents.has(eventType)) });
+});
+
+/* ---------- POST /api/billing/play/verify (protected shell) ---------- */
+const PlayVerifySchema = z.object({
+  sku: z.enum(["zerocut_pro_monthly", "zerocut_pro_yearly"]),
+  purchaseToken: z.string().min(10).max(2048),
+});
+
+app.post("/api/billing/play/verify", auth, async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: "bad_request", message: "Body must be JSON" }, 400);
+  }
+  const parsed = PlayVerifySchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { ok: false, error: "bad_request", message: parsed.error.issues[0]?.message ?? "invalid payload" },
+      400
+    );
+  }
+  return c.json(
+    {
+      ok: false,
+      error: "not_implemented",
+      message:
+        "Google Play Billing receipt verification is not yet configured. Set Play Console service account credentials in Worker secrets to enable.",
+    },
+    501
+  );
+});
+
+/* ---------- DELETE /api/account (protected — Play Store compliant) ---------- */
+app.delete("/api/account", auth, async (c) => {
+  const userId = c.get("userId");
+  const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } = c.env;
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    return c.json({ ok: false, error: "not_configured", message: "Supabase service role missing" }, 503);
+  }
+
+  // Delete application rows (cascades from public.users as well)
+  await sbFetchRaw(c.env, `/rest/v1/projects?user_id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" });
+  await sbFetchRaw(c.env, `/rest/v1/usage_logs?user_id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" });
+  await sbFetchRaw(c.env, `/rest/v1/credits?user_id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" });
+  await sbFetchRaw(c.env, `/rest/v1/users?id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" });
+
+  // Permanently delete Supabase Auth account using Admin API (service_role)
+  const delRes = await fetch(
+    `${SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/admin/users/${encodeURIComponent(userId)}`,
+    {
+      method: "DELETE",
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+      },
+    }
+  );
+  if (!delRes.ok && delRes.status !== 404) {
+    return c.json({ ok: false, error: "delete_failed", message: "Could not remove auth account" }, 500);
+  }
+
+  return c.json({ ok: true, deleted: true });
+});
+
+/* ---------- POST /api/events — 5-event privacy-safe funnel analytics ---------- */
+const FunnelEventSchema = z.object({
+  event: z.enum([
+    "visited",
+    "uploaded_video",
+    "generated_preview",
+    "clicked_export",
+    "hit_paywall",
+  ]),
+  session_id: z.string().min(4).max(64).optional(),
+  meta: z.record(z.union([z.string().max(80), z.number().finite(), z.boolean()])).optional(),
+});
+
+app.post("/api/events", async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: "bad_request" }, 400);
+  }
+  const parsed = FunnelEventSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ ok: false, error: "bad_request", message: "Invalid funnel event" }, 400);
+  }
+
+  // Best-effort insert (returns 202 even if Supabase isn't configured in local dev)
+  const res = await sbFetchRaw(c.env, "/rest/v1/funnel_events", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify([
+      {
+        event: parsed.data.event,
+        session_id: parsed.data.session_id ?? null,
+        meta: parsed.data.meta ?? null,
+      },
+    ]),
+  });
+
+  if (!res) return c.json({ ok: true, stored: false }, 202);
+  return c.json({ ok: res.ok, stored: res.ok }, res.ok ? 202 : 200);
 });
 
 export default app;

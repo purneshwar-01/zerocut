@@ -931,7 +931,7 @@ function AudioTab() {
 /* ---------------- Export + Brand Kit + Post-Export Copy Pack ---------------- */
 
 function ExportTab() {
-  const { s, setSettings, updateBrandKit, exportNow, cancelExport, showToast } = useStudio();
+  const { s, setSettings, updateBrandKit, exportNow, cancelExport, openUpgrade, showToast } = useStudio();
   const logRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
@@ -1119,9 +1119,13 @@ function ExportTab() {
               Hide &ldquo;ZeroCut&rdquo; watermark
             </span>
             {!s.isPro && (
-              <span className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-widest bg-gold/15 text-gold border border-gold/40">
+              <button
+                type="button"
+                onClick={() => openUpgrade("Upgrade to Pro for watermark-free 1080p/4K exports and Brand Kits.")}
+                className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-widest bg-gold/15 text-gold border border-gold/40 hover:bg-gold/25 transition-colors"
+              >
                 Pro
-              </span>
+              </button>
             )}
           </label>
         </div>
@@ -1197,7 +1201,7 @@ function ExportTab() {
 /* ---------------- Library ---------------- */
 
 function LibraryTab() {
-  const { s, openProject, removeProject } = useStudio();
+  const { s, openProject, removeProject, openUpgrade } = useStudio();
 
   return (
     <div>
@@ -1224,9 +1228,13 @@ function LibraryTab() {
       <Section
         title="Batch queue"
         right={
-          <span className="rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-widest bg-gold/15 text-gold border border-gold/40">
+          <button
+            type="button"
+            onClick={() => openUpgrade("Priority batch queue ships with ZeroCut Pro.")}
+            className="rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-widest bg-gold/15 text-gold border border-gold/40 hover:bg-gold/25 transition-colors"
+          >
             Pro — coming soon
-          </span>
+          </button>
         }
       >
         <div className="card p-4">

@@ -5,18 +5,22 @@ import { AuthProvider } from "@/lib/auth";
 import Landing from "@/pages/Landing";
 import NotFound from "@/pages/NotFound";
 
-// Lazy-load the heavy Studio bundle so Landing stays ultra-lightweight
+// Lazy-load secondary routes so the Landing bundle stays ultra-lightweight
 const Studio = lazy(() => import("@/pages/Studio"));
+const Privacy = lazy(() => import("@/pages/Privacy"));
+const Terms = lazy(() => import("@/pages/Terms"));
+const DeleteAccount = lazy(() => import("@/pages/DeleteAccount"));
 
-function StudioLoadingFallback() {
+function RouteFallback({ dark = false }: { dark?: boolean }) {
   return (
-    <div className="min-h-screen bg-ink text-cream flex flex-col items-center justify-center gap-3 p-6">
+    <div
+      className={`min-h-screen flex flex-col items-center justify-center gap-3 p-6 ${
+        dark ? "bg-ink text-cream" : "bg-paper text-ink"
+      }`}
+    >
       <img src="/icon.svg" alt="ZeroCut" className="w-10 h-10" />
       <div className="font-display font-bold text-lg tracking-tight">
-        Opening Zero<span className="text-accent">Cut</span> Studio…
-      </div>
-      <div className="font-mono text-xs text-dune-400">
-        Loading local editor — nothing is uploaded
+        Loading Zero<span className={dark ? "text-accent" : "text-brand"}>Cut</span>…
       </div>
     </div>
   );
@@ -32,8 +36,32 @@ export default function App() {
             <Route
               path="/studio"
               element={
-                <Suspense fallback={<StudioLoadingFallback />}>
+                <Suspense fallback={<RouteFallback dark />}>
                   <Studio />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/privacy"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <Privacy />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/terms"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <Terms />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/delete-account"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <DeleteAccount />
                 </Suspense>
               }
             />

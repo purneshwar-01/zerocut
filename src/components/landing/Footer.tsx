@@ -30,8 +30,11 @@ export default function Footer() {
             </ul>
           </div>
           <div className="text-base">
-            <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Open source</div>
+            <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Legal &amp; Open source</div>
             <ul className="space-y-3 text-dune-300">
+              <li><Link to="/privacy" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Privacy Policy</Link></li>
+              <li><Link to="/terms" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Terms of Service</Link></li>
+              <li><Link to="/delete-account" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Delete Account</Link></li>
               <li>
                 <a
                   href="https://github.com/purneshwar-01/zerocut"
@@ -42,8 +45,6 @@ export default function Footer() {
                   GitHub — purneshwar-01/zerocut
                 </a>
               </li>
-              <li>MIT License</li>
-              <li>Built with React + Vite, Web Audio, Whisper &amp; ffmpeg.wasm</li>
             </ul>
           </div>
         </div>
