@@ -230,6 +230,18 @@ const auth: MiddlewareHandler<Env> = async (c, next) => {
 };
 
 /* ---------- Supabase REST helper (service role, server-only) ---------- */
+function supabaseServiceHeaders(serviceKey: string): Record<string, string> {
+  // New opaque Supabase secret keys ("sb_...") must be sent via `apikey` only;
+  // legacy JWT service_role keys also require `Authorization: Bearer <key>`.
+  if (serviceKey.startsWith("sb_")) {
+    return { apikey: serviceKey };
+  }
+  return {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+  };
+}
+
 async function sbFetchRaw(
   env: Bindings,
   path: string,
@@ -240,8 +252,7 @@ async function sbFetchRaw(
   return fetch(`${SUPABASE_URL.replace(/\/+$/, "")}${path}`, {
     ...init,
     headers: {
-      apikey: SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+      ...supabaseServiceHeaders(SUPABASE_SERVICE_ROLE_KEY),
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
     },
@@ -1270,10 +1281,7 @@ app.delete("/api/account", auth, async (c) => {
     `${SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/admin/users/${encodeURIComponent(userId)}`,
     {
       method: "DELETE",
-      headers: {
-        apikey: SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-      },
+      headers: supabaseServiceHeaders(SUPABASE_SERVICE_ROLE_KEY),
     }
   );
   if (!delRes.ok && delRes.status !== 404) {
