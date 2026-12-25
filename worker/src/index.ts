@@ -41,51 +41,109 @@ const PROD_ORIGINS = [
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB strict audio cap
 const MAX_MULTIPART_BYTES = MAX_AUDIO_BYTES + 512 * 1024; // allow small multipart envelope overhead
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 6;
-const RATE_LIMIT_MAX_USERS = 10_000;
+const USER_RATE_LIMIT_MAX = 6;
+const IP_RATE_LIMIT_MAX = 30;
+const RATE_LIMIT_MAX_KEYS = 10_000;
 
-/* ---------- per-user sliding-window rate limiter ---------- */
-const rateBuckets = new Map<string, number[]>();
+/* ---------- dual sliding-window rate limiter (per-IP & per-user) ---------- */
+const userRateBuckets = new Map<string, number[]>();
+const ipRateBuckets = new Map<string, number[]>();
 
-function checkRateLimit(userId: string): { allowed: boolean; retryAfterSec: number } {
+function checkBucket(
+  store: Map<string, number[]>,
+  key: string,
+  maxRequests: number
+): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
   const cutoff = now - RATE_LIMIT_WINDOW_MS;
 
-  // Bounded map hygiene
-  if (rateBuckets.size > RATE_LIMIT_MAX_USERS) {
-    for (const [uid, stamps] of rateBuckets) {
+  if (store.size > RATE_LIMIT_MAX_KEYS) {
+    for (const [k, stamps] of store) {
       const fresh = stamps.filter((t) => t > cutoff);
-      if (fresh.length === 0) rateBuckets.delete(uid);
-      else rateBuckets.set(uid, fresh);
+      if (fresh.length === 0) store.delete(k);
+      else store.set(k, fresh);
     }
   }
 
-  const prev = rateBuckets.get(userId) ?? [];
+  const prev = store.get(key) ?? [];
   const recent = prev.filter((t) => t > cutoff);
-  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
+  if (recent.length >= maxRequests) {
     const oldest = recent[0];
     const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
-    rateBuckets.set(userId, recent);
+    store.set(key, recent);
     return { allowed: false, retryAfterSec };
   }
   recent.push(now);
-  rateBuckets.set(userId, recent);
+  store.set(key, recent);
   return { allowed: true, retryAfterSec: 0 };
+}
+
+function getClientIp(req: Request): string {
+  return (
+    req.headers.get("CF-Connecting-IP") ??
+    req.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ??
+    "unknown"
+  );
+}
+
+/** Validate audio container magic bytes before deducting credits or invoking Groq Whisper. */
+async function hasValidAudioMagicBytes(blob: Blob): Promise<boolean> {
+  const headLen = Math.min(16, blob.size);
+  if (headLen < 4) return false;
+  const bytes = new Uint8Array(await blob.slice(0, headLen).arrayBuffer());
+
+  // WAV: "RIFF"
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+    return true;
+  }
+  // WebM / Matroska / Opus: 0x1A 0x45 0xDF 0xA3
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return true;
+  }
+  // OGG: "OggS"
+  if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+    return true;
+  }
+  // MP3: "ID3" tag OR MPEG frame sync (0xFF 0xFB / 0xF3 / 0xF2 / 0xFA)
+  if (
+    (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+    (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
+  ) {
+    return true;
+  }
+  // M4A / MP4: "ftyp" at byte offset 4
+  if (
+    bytes.length >= 8 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const app = new Hono<Env>();
 
-/* ---------- strict origin CORS ---------- */
+/* ---------- security headers + strict origin CORS ---------- */
 app.use("*", async (c, next) => {
   const allowed = [...PROD_ORIGINS];
   if (c.env.ALLOWED_ORIGIN) allowed.push(c.env.ALLOWED_ORIGIN);
   const origin = c.req.header("Origin") ?? "";
   const ok = origin !== "" && allowed.includes(origin);
 
+  const securityHeaders: Record<string, string> = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+  };
+
   if (c.req.method === "OPTIONS") {
     return new Response(null, {
       status: 204,
       headers: {
+        ...securityHeaders,
         ...(ok ? { "Access-Control-Allow-Origin": origin } : {}),
         "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
         "Access-Control-Allow-Headers": "Authorization,Content-Type,X-User-Groq-Key,X-User-Gemini-Key",
@@ -96,10 +154,27 @@ app.use("*", async (c, next) => {
   }
 
   await next();
+  for (const [k, v] of Object.entries(securityHeaders)) {
+    c.res.headers.set(k, v);
+  }
   if (ok) {
     c.res.headers.set("Access-Control-Allow-Origin", origin);
     c.res.headers.set("Vary", "Origin");
   }
+});
+
+/* ---------- per-IP sliding-window rate limit on all /api/* routes ---------- */
+app.use("/api/*", async (c, next) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = checkBucket(ipRateBuckets, ip, IP_RATE_LIMIT_MAX);
+  if (!rl.allowed) {
+    c.header("Retry-After", String(rl.retryAfterSec));
+    return c.json(
+      { ok: false, error: "rate_limited", message: `Too many requests from this IP. Retry in ${rl.retryAfterSec}s.` },
+      429
+    );
+  }
+  await next();
 });
 
 /* ---------- error handler ---------- */
@@ -682,7 +757,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
   const userId = c.get("userId");
 
   // 1) Sliding-window per-user rate limit
-  const rl = checkRateLimit(userId);
+  const rl = checkBucket(userRateBuckets, userId, USER_RATE_LIMIT_MAX);
   if (!rl.allowed) {
     c.header("Retry-After", String(rl.retryAfterSec));
     await logUsage(c.env, {
@@ -733,6 +808,18 @@ app.post("/api/ai/analyze", auth, async (c) => {
     return c.json(
       { ok: false, error: "payload_too_large", message: "Extracted audio exceeds the 15 MB limit." },
       413
+    );
+  }
+
+  // 3b) Validate audio container magic bytes BEFORE deducting credits or calling Groq
+  if (!(await hasValidAudioMagicBytes(audioBlob))) {
+    return c.json(
+      {
+        ok: false,
+        error: "invalid_audio_format",
+        message: "Unsupported or invalid audio file header. Expected WAV, WebM/Opus, MP3, OGG, or M4A.",
+      },
+      400
     );
   }
 

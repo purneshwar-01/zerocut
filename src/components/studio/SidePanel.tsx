@@ -8,6 +8,7 @@ import { PACING_PRESETS, fmtBytes, fmtTime } from "@/lib/types";
 import type { BrandFontWeight, CaptionStyleName, Cut, MusicTrackId, PacingPresetId } from "@/lib/types";
 import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
+import { checkExportDurationGuard } from "@/lib/deviceGuardrails";
 import { MUSIC_TRACKS, playPreviewMusicNote, playPreviewSfx } from "@/lib/audioStudio";
 import { MODEL_INFO, type WhisperModel } from "@/lib/transcript";
 
@@ -955,16 +956,51 @@ function ExportTab() {
   };
 
   const fastModeOn = s.settings.fastMode;
+  const outputSec = keepSegments(s.cuts, s.duration).reduce((a, k) => a + (k.end - k.start), 0);
+  const durationGuard = checkExportDurationGuard(outputSec, s.deviceProfile);
   const activeEngineLabel = fastModeOn
     ? "ffmpeg.wasm (stream copy)"
     : s.webcodecsSupported === true
-      ? "WebCodecs Hardware MP4 (30fps CFR)"
+      ? `WebCodecs (${s.deviceProfile.maxExportEdge >= 3840 ? "4K" : s.deviceProfile.maxExportEdge >= 1920 ? "1080p" : "720p"} · 30fps)`
       : s.webcodecsSupported === false
         ? "ffmpeg.wasm fallback"
         : "Detecting engine…";
 
   return (
     <div>
+      {/* Device Hardware Guardrail Banner */}
+      <div
+        className={`mb-4 rounded-xl border p-2.5 text-[11px] leading-relaxed ${
+          !durationGuard.allowed
+            ? "border-cut/60 bg-cut/10 text-cut"
+            : durationGuard.warning
+              ? "border-gold/50 bg-gold/10 text-gold"
+              : "border-line bg-panel2/70 text-dune-400"
+        }`}
+      >
+        <div className="font-mono font-bold uppercase tracking-wider text-[10px] mb-0.5">
+          {s.deviceProfile.tier === "budget_mobile"
+            ? "Mobile / ≤4 GB Guardrail"
+            : s.deviceProfile.allow4k
+              ? "Desktop Pro Export"
+              : "Device Export Profile"}
+        </div>
+        <div>{durationGuard.warning ?? s.deviceProfile.note}</div>
+      </div>
+
+      {/* Mid-export WebCodecs failure -> 1-click FFmpeg.wasm fallback notice */}
+      {s.exportFallbackError && !s.exporting.active && (
+        <div className="mb-4 rounded-xl border border-gold/60 bg-gold/10 p-3 text-xs">
+          <div className="font-bold text-gold mb-1">WebCodecs stopped mid-export</div>
+          <p className="text-[11px] text-dune-300 leading-relaxed mb-2.5">{s.exportFallbackError}</p>
+          <button
+            onClick={() => void exportNow("ffmpeg")}
+            className="w-full rounded-lg border border-gold bg-panel2 hover:bg-gold/20 text-gold text-xs font-bold py-2 transition-colors"
+          >
+            Retry with FFmpeg.wasm fallback
+          </button>
+        </div>
+      )}
       <Section
         title="Output"
         right={
@@ -1095,9 +1131,9 @@ function ExportTab() {
         <button
           onClick={() => void exportNow()}
           className="btn-accent w-full font-semibold rounded-xl py-3 text-sm disabled:opacity-40"
-          disabled={!s.file}
+          disabled={!s.file || !durationGuard.allowed}
         >
-          Export MP4 — {fmtTime(keepSegments(s.cuts, s.duration).reduce((a, k) => a + (k.end - k.start), 0))} final
+          Export MP4 — {fmtTime(outputSec)} final
         </button>
       )}
       {s.exporting.active && (

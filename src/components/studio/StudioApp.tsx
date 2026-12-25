@@ -17,6 +17,7 @@ import { DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, uid } from "@/lib/types";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
 import { analyzeAudio, clampCrossfadeMs, decodeAudio, detectSilence, detectSilentBRoll } from "@/lib/audio";
+import { checkExportDurationGuard, detectDeviceProfile, type DeviceProfile } from "@/lib/deviceGuardrails";
 import { ensureDevanagariFont } from "@/lib/overlayRenderer";
 import { AudioExtractError, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
 import { AIAnalyzeError, requestAIAnalyze } from "@/lib/aiClient";
@@ -29,7 +30,7 @@ import {
   microCut as libMicroCut,
   toggleRegion,
 } from "@/lib/cuts";
-import { buildSrt, buildVtt, cuesFromTranscript, transcribe as whisperTranscribe, toWhisperAudio, type WhisperModel } from "@/lib/transcript";
+import { buildSrt, buildVtt, cuesFromTranscript, parseSrt, transcribe as whisperTranscribe, toWhisperAudio, type WhisperModel } from "@/lib/transcript";
 import {
   deleteProject,
   getAICache,
@@ -81,6 +82,8 @@ export interface StudioState {
   toast: string;
   exporting: { active: boolean; pct: number; stage: string; logs: string[]; engine?: "webcodecs" | "ffmpeg" };
   exportResult: { url: string; name: string; size: number; engine?: "webcodecs" | "ffmpeg"; usedOpfs?: boolean } | null;
+  exportFallbackError: string | null;
+  deviceProfile: DeviceProfile;
   customMusicName: string | null;
   webcodecsSupported: boolean | null;
   isPro: boolean;
@@ -130,7 +133,7 @@ interface StudioApi {
   setCaptionsOn: (v: boolean) => void;
   setCurrentTime: (t: number) => void;
   setPlaying: (p: boolean) => void;
-  exportNow: () => Promise<void>;
+  exportNow: (forceEngine?: "ffmpeg") => Promise<void>;
   cancelExport: () => void;
   saveNow: () => Promise<void>;
   openProject: (id: string) => Promise<void>;
@@ -199,6 +202,8 @@ export default function StudioApp() {
     toast: "",
     exporting: { active: false, pct: 0, stage: "", logs: [] },
     exportResult: null,
+    exportFallbackError: null,
+    deviceProfile: detectDeviceProfile(false),
     customMusicName: null,
     webcodecsSupported: null,
     isPro: false,
@@ -207,9 +212,14 @@ export default function StudioApp() {
     relinkMode: false,
   });
 
-  // Sync Pro flag from auth plan
+  // Sync Pro flag + hardware profile from auth plan
   useEffect(() => {
-    setS((prev) => (prev.isPro === isPro ? prev : { ...prev, isPro }));
+    const profile = detectDeviceProfile(isPro);
+    setS((prev) =>
+      prev.isPro === isPro && prev.deviceProfile.maxExportEdge === profile.maxExportEdge
+        ? prev
+        : { ...prev, isPro, deviceProfile: profile }
+    );
   }, [isPro]);
 
   // Detect WebCodecs hardware MP4 export availability once
@@ -256,6 +266,10 @@ export default function StudioApp() {
   const loadFile = useCallback(
     async (f: File) => {
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      if (exportUrlRef.current) {
+        URL.revokeObjectURL(exportUrlRef.current);
+        exportUrlRef.current = null;
+      }
       const url = URL.createObjectURL(f);
       urlRef.current = url;
       historyRef.current = [];
@@ -293,6 +307,7 @@ export default function StudioApp() {
         aiBlueprint: null,
         aiProvider: null,
         exportResult: null,
+        exportFallbackError: null,
         projectId: newProjectId,
         relinkMode: false,
       }));
@@ -746,7 +761,6 @@ export default function StudioApp() {
       if (!s.file) return;
       patch({ transcribing: { active: true, pct: 0, stage: "Preparing audio…" } });
       try {
-        const { decodeAudio } = await import("@/lib/audio");
         const buffer = await decodeAudio(s.file);
         const audio16k = toWhisperAudio(buffer, (pct) =>
           setS((prev) => ({ ...prev, transcribing: { active: true, pct: 5 + Math.round(pct * 0.1), stage: "Resampling…" } }))
@@ -799,7 +813,6 @@ export default function StudioApp() {
     setS((prev) => ({ ...prev, captions: [...prev.captions, { id: uid(), start: at, end: at + 1.4, text: "New caption" }].sort((a, b) => a.start - b.start) }));
   }, []);
   const importSrt = useCallback(async (f: File) => {
-    const { parseSrt } = await import("@/lib/transcript");
     const cues = parseSrt(await f.text());
     if (!cues.length) return showToast("No cues found in that SRT");
     patch({ captions: cues, captionsOn: true });
@@ -819,10 +832,17 @@ export default function StudioApp() {
 
   /* ---------- export (WebCodecs primary -> ffmpeg.wasm fallback) ---------- */
 
-  const exportNow = useCallback(async () => {
+  const exportNow = useCallback(async (forceEngine?: "ffmpeg") => {
     if (!s.file) return;
     const keeps = keepSegments(s.cuts, s.duration);
     if (!keeps.length) return showToast("Nothing to export — your cuts remove the whole video");
+
+    const outDuration = keeps.reduce((a, k) => a + (k.end - k.start), 0);
+    const guard = checkExportDurationGuard(outDuration, s.deviceProfile);
+    if (!guard.allowed) {
+      showToast(guard.warning ?? "Export exceeds device duration limit");
+      return;
+    }
 
     // Revoke previous export blob URL immediately to free memory
     if (exportUrlRef.current) {
@@ -833,11 +853,12 @@ export default function StudioApp() {
     const abort = new AbortController();
     exportAbortRef.current = abort;
 
-    const useWebCodecs = !s.settings.fastMode && s.webcodecsSupported === true;
+    const useWebCodecs = forceEngine !== "ffmpeg" && !s.settings.fastMode && s.webcodecsSupported === true;
     const engine: "webcodecs" | "ffmpeg" = useWebCodecs ? "webcodecs" : "ffmpeg";
     patch({
       exporting: { active: true, pct: 0, stage: useWebCodecs ? "Starting WebCodecs…" : "Loading ffmpeg…", logs: [], engine },
       exportResult: null,
+      exportFallbackError: null,
     });
 
     try {
@@ -859,7 +880,8 @@ export default function StudioApp() {
               aiHookText: s.aiBlueprint?.hook_text,
               customMusicBuffer: customMusicBufRef.current,
               showWatermark,
-              fps: 30,
+              fps: s.deviceProfile.maxExportFps,
+              maxEdge: s.deviceProfile.maxExportEdge,
               signal: abort.signal,
             },
             (pct, stage) =>
@@ -873,45 +895,14 @@ export default function StudioApp() {
           finalEngine = "webcodecs";
         } catch (err) {
           if ((err as Error).name === "AbortError") throw err;
-          // Graceful automatic fallback to fixed ffmpeg.wasm
-          finalEngine = "ffmpeg";
-          setS((prev) => ({
-            ...prev,
-            exporting: {
-              ...prev.exporting,
-              pct: 2,
-              stage: "WebCodecs unavailable — falling back to ffmpeg.wasm…",
-              engine: "ffmpeg",
-              logs: [...prev.exporting.logs, `WebCodecs fallback: ${(err as Error).message}`],
-            },
-          }));
-          const { exportVideo } = await import("@/lib/ffmpeg");
-          const res = await exportVideo(
-            s.file,
-            {
-              keeps,
-              cutsRemoved: mergedForExport(s.cuts),
-              ratio: s.settings.ratio,
-              crf: s.settings.crf,
-              fastMode: s.settings.fastMode,
-              cues: s.captionsOn ? s.captions : [],
-              burnCaptions: s.settings.burnCaptions,
-              captionPos: s.settings.captionPos,
-              captionSizePct: s.settings.captionSize,
-            },
-            (pct, stage, log) =>
-              setS((prev) => ({
-                ...prev,
-                exporting: {
-                  active: true,
-                  pct: Math.max(prev.exporting.pct, pct),
-                  stage,
-                  engine: "ffmpeg",
-                  logs: log ? [...prev.exporting.logs.slice(-200), log] : prev.exporting.logs,
-                },
-              }))
-          );
-          outBlob = res.blob;
+          // Offer 1-click fallback notice to fixed ffmpeg.wasm on mid-export WebCodecs encoder failure
+          const msg = (err as Error).message || "WebCodecs encoder failed mid-export";
+          patch({
+            exporting: { active: false, pct: 0, stage: "", logs: [msg] },
+            exportFallbackError: msg,
+          });
+          showToast("WebCodecs export stopped — use 1-click FFmpeg.wasm fallback");
+          return;
         }
       } else {
         const { exportVideo } = await import("@/lib/ffmpeg");
@@ -949,6 +940,7 @@ export default function StudioApp() {
         ...prev,
         exporting: { active: false, pct: 100, stage: "", logs: prev.exporting.logs, engine: finalEngine },
         exportResult: { url, name: `${s.name}_cut.mp4`, size: outBlob.size, engine: finalEngine, usedOpfs },
+        exportFallbackError: null,
       }));
       showToast(`Export finished (${finalEngine === "webcodecs" ? "WebCodecs MP4" : "ffmpeg.wasm"})`);
     } catch (e) {
@@ -961,7 +953,7 @@ export default function StudioApp() {
     } finally {
       exportAbortRef.current = null;
     }
-  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, patch, showToast]);
+  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.deviceProfile, patch, showToast]);
 
   const cancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -1040,6 +1032,10 @@ export default function StudioApp() {
       const p = projects.find((x) => x.id === id);
       if (!p) return;
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      if (exportUrlRef.current) {
+        URL.revokeObjectURL(exportUrlRef.current);
+        exportUrlRef.current = null;
+      }
       urlRef.current = null;
       let url: string | null = null;
       let file: File | null = null;
@@ -1087,6 +1083,7 @@ export default function StudioApp() {
         aiBlueprint,
         aiProvider,
         exportResult: null,
+        exportFallbackError: null,
         relinkMode: !file,
       }));
       showToast(file ? `Opened "${p.name}"` : `Opened "${p.name}" — relink the video file below to preview & export (cuts kept)`);

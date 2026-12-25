@@ -1,14 +1,14 @@
-/* Hardware-Accelerated Browser-Native MP4 Exporter (Phase 3 Primary Engine).
+/* Hardware-Accelerated Browser-Native MP4 Exporter (Phase 3 + Phase 4 Hardening).
    Uses WebCodecs (VideoEncoder + AudioEncoder) + mp4-muxer + Canvas 2D
    overlayRenderer.ts so final MP4 matches live preview 1:1.
 
-   Strict OOM & resource hygiene:
-   - CFR 30 fps frame stepping with encoder backpressure control
-   - Calls frame.close() immediately after VideoEncoder.encode() on every frame
-   - Calls audioData.close() immediately after AudioEncoder.encode() on every chunk
-   - Uses OPFS FileSystemWritableFileStreamTarget when available (low RAM on 4GB devices)
-   - Revokes ObjectURLs and removes temp OPFS file in finally
-   - Supports instant Cancel via AbortSignal */
+   Phase 4 VFR-to-CFR & OOM hardening:
+   - Strictly monotonic CFR 30 fps VideoFrame timestamps (frameIdx * Math.round(1_000_000 / fps))
+   - Exact frame count synced to total offline-mixed audio sample duration (zero A/V drift)
+   - 1500ms seeked timeout + single-retry guard for VFR / corrupted phone frames
+   - Device-aware maxEdge cap (1080p budget mobile, up to 4K desktop Pro)
+   - Explicit WebCodecsMidExportError for 1-click FFmpeg.wasm fallback UI
+   - Releases canvas buffers (width=0, height=0), AudioBuffers, ObjectURLs, VideoFrame, AudioData */
 
 import {
   ArrayBufferTarget,
@@ -35,6 +35,7 @@ export interface WebCodecsExportOptions {
   customMusicBuffer: AudioBuffer | null;
   showWatermark: boolean;
   fps?: number;
+  maxEdge?: number; // from deviceGuardrails
   signal?: AbortSignal;
 }
 
@@ -48,11 +49,20 @@ export interface WebCodecsExportResult {
   durationSec: number;
 }
 
+export class WebCodecsMidExportError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WebCodecsMidExportError";
+  }
+}
+
 const H264_CANDIDATES = [
   "avc1.640028", // High Profile Level 4.0
   "avc1.4d0028", // Main Profile Level 4.0
-  "avc1.42001f", // Baseline Profile Level 3.1 (broadest fallback)
+  "avc1.42001f", // Baseline Profile Level 3.1
 ];
+
+const SEEK_TIMEOUT_MS = 1500;
 
 export async function isWebCodecsExportSupported(): Promise<boolean> {
   if (
@@ -103,10 +113,9 @@ async function pickVideoCodec(
 
 function crfToBitrate(crf: number, w: number, h: number): number {
   const pixels = w * h;
-  // CRF 18..30 -> approx 0.14..0.045 bits/pixel/frame @ 30fps
   const t = Math.max(0, Math.min(1, (crf - 18) / 12));
   const bpp = 0.14 - t * 0.095;
-  return Math.round(Math.max(800_000, Math.min(10_000_000, pixels * 30 * bpp)));
+  return Math.round(Math.max(800_000, Math.min(16_000_000, pixels * 30 * bpp)));
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -142,7 +151,7 @@ function loadVideoForExport(url: string): Promise<HTMLVideoElement> {
   });
 }
 
-function seekVideo(video: HTMLVideoElement, time: number, signal?: AbortSignal): Promise<void> {
+function seekOnce(video: HTMLVideoElement, time: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       const err = new Error("Export cancelled");
@@ -153,17 +162,31 @@ function seekVideo(video: HTMLVideoElement, time: number, signal?: AbortSignal):
     if (Math.abs(video.currentTime - clamped) < 0.002 && video.readyState >= 2) {
       return resolve();
     }
+
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("seek_timeout"));
+    }, SEEK_TIMEOUT_MS);
+
     const onSeeked = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       resolve();
     };
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       const err = new Error("Export cancelled");
       err.name = "AbortError";
       reject(err);
     };
     const cleanup = () => {
+      clearTimeout(timer);
       video.removeEventListener("seeked", onSeeked);
       signal?.removeEventListener("abort", onAbort);
     };
@@ -173,10 +196,45 @@ function seekVideo(video: HTMLVideoElement, time: number, signal?: AbortSignal):
   });
 }
 
+/** VFR-safe seek with 1500ms timeout and single-retry nudging past stuck keyframes. */
+async function seekVideoWithRetry(
+  video: HTMLVideoElement,
+  time: number,
+  signal?: AbortSignal
+): Promise<void> {
+  try {
+    await seekOnce(video, time, signal);
+  } catch (err) {
+    if ((err as Error).name === "AbortError") throw err;
+    // Single retry nudging forward by 1 frame (33ms) to step past a corrupted/VFR timestamp
+    try {
+      await seekOnce(video, time + 0.033, signal);
+    } catch (retryErr) {
+      if ((retryErr as Error).name === "AbortError") throw retryErr;
+      // Keep rendering the last decoded frame rather than hanging export forever
+    }
+  }
+}
+
 async function waitForQueueDrain(encoder: VideoEncoder | AudioEncoder, maxQueue = 8): Promise<void> {
   while (encoder.encodeQueueSize > maxQueue && encoder.state === "configured") {
     await new Promise((r) => setTimeout(r, 4));
   }
+}
+
+/** Map a CFR output frame index onto its exact source timestamp across kept segments. */
+function mapOutputFrameToSourceTime(outputTime: number, keeps: KeepSegment[]): number {
+  let acc = 0;
+  for (let i = 0; i < keeps.length; i++) {
+    const k = keeps[i];
+    const len = k.end - k.start;
+    if (outputTime < acc + len || i === keeps.length - 1) {
+      const local = Math.max(0, Math.min(len - 0.001, outputTime - acc));
+      return k.start + local;
+    }
+    acc += len;
+  }
+  return keeps[0]?.start ?? 0;
 }
 
 export async function exportWithWebCodecs(
@@ -185,6 +243,7 @@ export async function exportWithWebCodecs(
   onProgress?: (pct: number, stage: string) => void
 ): Promise<WebCodecsExportResult> {
   const fps = opts.fps ?? 30;
+  const maxEdge = opts.maxEdge ?? 1280;
   const keeps = opts.keeps.filter((k) => k.end - k.start > 0.02);
   if (!keeps.length) throw new Error("Nothing to export — all segments are cut");
 
@@ -195,12 +254,13 @@ export async function exportWithWebCodecs(
   let videoEncoder: VideoEncoder | null = null;
   let audioEncoder: AudioEncoder | null = null;
   let video: HTMLVideoElement | null = null;
+  let canvas: HTMLCanvasElement | null = null;
+  let mixedAudio: AudioBuffer | null = null;
 
   try {
     throwIfAborted(opts.signal);
     onProgress?.(2, "Preparing WebCodecs renderer…");
 
-    // Preload Devanagari font if any caption or hook uses Hindi script
     const allText =
       opts.cues.map((c) => c.text).join(" ") +
       " " +
@@ -212,16 +272,15 @@ export async function exportWithWebCodecs(
       video.videoWidth,
       video.videoHeight,
       opts.settings.ratio,
-      1280
+      maxEdge
     );
     const bitrate = crfToBitrate(opts.settings.crf, outW, outH);
     const videoCodec = await pickVideoCodec(outW, outH, fps, bitrate);
     if (!videoCodec) {
-      throw new Error("Hardware H.264 WebCodecs profile unavailable on this device");
+      throw new WebCodecsMidExportError("Hardware H.264 WebCodecs profile unavailable on this device.");
     }
 
-    const totalDur = getOutputDuration(keeps);
-    const totalFrames = Math.max(1, Math.ceil(totalDur * fps));
+    const keepsDur = getOutputDuration(keeps);
     const frameDurUs = Math.round(1_000_000 / fps);
     const zoomEvents = buildZoomEvents(opts.settings, opts.aiZoomPoints, keeps);
     const hasHook = Boolean(
@@ -231,7 +290,6 @@ export async function exportWithWebCodecs(
     // 1) Decode & mix audio offline with micro-crossfades, Voice Polish, ducked music & SFX
     throwIfAborted(opts.signal);
     onProgress?.(6, "Mixing audio (crossfades + voice polish)…");
-    let mixedAudio: AudioBuffer | null = null;
     try {
       const srcAudio = await decodeAudio(file);
       mixedAudio = await renderMixedAudio(
@@ -244,11 +302,14 @@ export async function exportWithWebCodecs(
         48000
       );
     } catch {
-      // Clip may have no audio track — continue video-only cleanly
       mixedAudio = null;
     }
 
-    // 2) Create mp4-muxer target (prefer OPFS streaming on supporting browsers to save RAM)
+    // Lock CFR total duration precisely to mixed audio duration when present (zero A/V drift!)
+    const exactDurationSec = mixedAudio ? mixedAudio.length / mixedAudio.sampleRate : keepsDur;
+    const totalFrames = Math.max(1, Math.round(exactDurationSec * fps));
+
+    // 2) Create mp4-muxer target (prefer OPFS streaming to keep RAM low on 4GB devices)
     let target: ArrayBufferTarget | FileSystemWritableFileStreamTarget;
     let usedOpfs = false;
     try {
@@ -279,13 +340,15 @@ export async function exportWithWebCodecs(
       fastStart: usedOpfs ? false : "in-memory",
     });
 
-    // 3) Configure VideoEncoder & AudioEncoder
-    let encoderError: Error | null = null;
+    // 3) Configure VideoEncoder & AudioEncoder with explicit mid-export error reporting
+    let encoderError: WebCodecsMidExportError | null = null;
 
     videoEncoder = new VideoEncoder({
       output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
       error: (err) => {
-        encoderError = err instanceof Error ? err : new Error(String(err));
+        encoderError = new WebCodecsMidExportError(
+          `VideoEncoder failed: ${err instanceof Error ? err.message : String(err)}`
+        );
       },
     });
     videoEncoder.configure({
@@ -300,7 +363,9 @@ export async function exportWithWebCodecs(
       audioEncoder = new AudioEncoder({
         output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
         error: (err) => {
-          encoderError = err instanceof Error ? err : new Error(String(err));
+          encoderError = new WebCodecsMidExportError(
+            `AudioEncoder failed: ${err instanceof Error ? err.message : String(err)}`
+          );
         },
       });
       audioEncoder.configure({
@@ -312,58 +377,57 @@ export async function exportWithWebCodecs(
     }
 
     // 4) Canvas 2D renderer (shared 1:1 with StudioPlayer preview)
-    const canvas = document.createElement("canvas");
+    canvas = document.createElement("canvas");
     canvas.width = outW;
     canvas.height = outH;
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("Canvas 2D context unavailable");
 
-    // 5) Encode CFR 30fps frames across kept segments
-    onProgress?.(12, `Encoding ${totalFrames} frames (WebCodecs ${fps}fps)…`);
-    let frameIndex = 0;
+    // 5) Strictly monotonic CFR 30fps loop matched to exact mixed audio duration
+    onProgress?.(12, `Encoding ${totalFrames} frames (CFR ${fps}fps)…`);
 
-    for (const seg of keeps) {
-      const segDur = seg.end - seg.start;
-      const segFrames = Math.max(1, Math.round(segDur * fps));
+    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+      throwIfAborted(opts.signal);
+      if (encoderError) throw encoderError;
 
-      for (let i = 0; i < segFrames; i++) {
-        throwIfAborted(opts.signal);
-        if (encoderError) throw encoderError;
+      const outputTime = frameIdx / fps;
+      const sourceTime = mapOutputFrameToSourceTime(outputTime, keeps);
 
-        const sourceTime = Math.min(seg.end - 0.001, seg.start + i / fps);
-        const outputTime = frameIndex / fps;
+      await seekVideoWithRetry(video, sourceTime, opts.signal);
+      renderVideoFrame(ctx, video, outW, outH, {
+        sourceTime,
+        outputTime,
+        settings: opts.settings,
+        cues: opts.cues,
+        zoomEvents,
+        aiHookText: opts.aiHookText,
+        showWatermark: opts.showWatermark,
+      });
 
-        await seekVideo(video, sourceTime, opts.signal);
-        renderVideoFrame(ctx, video, outW, outH, {
-          sourceTime,
-          outputTime,
-          settings: opts.settings,
-          cues: opts.cues,
-          zoomEvents,
-          aiHookText: opts.aiHookText,
-          showWatermark: opts.showWatermark,
-        });
+      await waitForQueueDrain(videoEncoder, 8);
+      throwIfAborted(opts.signal);
+      if (encoderError) throw encoderError;
 
-        await waitForQueueDrain(videoEncoder, 8);
-        throwIfAborted(opts.signal);
+      // Strictly monotonic CFR timestamp & exact duration
+      const timestampUs = frameIdx * frameDurUs;
+      const isLast = frameIdx === totalFrames - 1;
+      const durationUs = isLast
+        ? Math.max(frameDurUs, Math.round(exactDurationSec * 1_000_000) - timestampUs)
+        : frameDurUs;
 
-        const timestampUs = frameIndex * frameDurUs;
-        const frame = new VideoFrame(canvas, {
-          timestamp: timestampUs,
-          duration: frameDurUs,
-        });
-        try {
-          videoEncoder.encode(frame, { keyFrame: frameIndex % (fps * 2) === 0 });
-        } finally {
-          // Strict OOM hygiene: immediately release every single VideoFrame
-          frame.close();
-        }
+      const frame = new VideoFrame(canvas, {
+        timestamp: timestampUs,
+        duration: durationUs,
+      });
+      try {
+        videoEncoder.encode(frame, { keyFrame: frameIdx % (fps * 2) === 0 });
+      } finally {
+        frame.close();
+      }
 
-        frameIndex++;
-        if (frameIndex % 5 === 0 || frameIndex >= totalFrames) {
-          const pct = 12 + Math.round((Math.min(frameIndex, totalFrames) / totalFrames) * 70);
-          onProgress?.(Math.min(82, pct), `Encoding frame ${frameIndex}/${totalFrames}…`);
-        }
+      if ((frameIdx + 1) % 5 === 0 || isLast) {
+        const pct = 12 + Math.round(((frameIdx + 1) / totalFrames) * 70);
+        onProgress?.(Math.min(82, pct), `Encoding frame ${frameIdx + 1}/${totalFrames}…`);
       }
     }
 
@@ -381,7 +445,6 @@ export async function exportWithWebCodecs(
         if (encoderError) throw encoderError;
 
         const size = Math.min(chunkFrames, totalSamples - offset);
-        // f32-planar layout: channel 0 followed by channel 1
         const planar = new Float32Array(size * 2);
         planar.set(ch0.subarray(offset, offset + size), 0);
         planar.set(ch1.subarray(offset, offset + size), size);
@@ -398,7 +461,6 @@ export async function exportWithWebCodecs(
         try {
           audioEncoder.encode(audioData);
         } finally {
-          // Strict OOM hygiene: immediately release every single AudioData
           audioData.close();
         }
       }
@@ -420,7 +482,6 @@ export async function exportWithWebCodecs(
       }
       const handle = await opfsDir.getFileHandle(opfsFileName);
       const diskFile = await handle.getFile();
-      // Copy into Blob before deleting temporary OPFS handle
       outBlob = new Blob([await diskFile.arrayBuffer()], { type: "video/mp4" });
     } else {
       outBlob = new Blob([(target as ArrayBufferTarget).buffer], { type: "video/mp4" });
@@ -434,9 +495,16 @@ export async function exportWithWebCodecs(
       usedOpfs,
       width: outW,
       height: outH,
-      durationSec: frameIndex / fps,
+      durationSec: exactDurationSec,
     };
   } finally {
+    // Strict RAM cleanup so 3+ consecutive exports never leak memory
+    mixedAudio = null;
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas = null;
+    }
     try {
       if (videoEncoder && videoEncoder.state !== "closed") videoEncoder.close();
     } catch {

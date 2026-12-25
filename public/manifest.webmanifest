@@ -1,0 +1,19 @@
+{
+  "name": "ZeroCut — Browser-Native AI Video Editor",
+  "short_name": "ZeroCut",
+  "description": "Auto-cut silences, filler words and retakes directly in your browser. Free local silence cutting, no watermark on export preview.",
+  "start_url": "/studio",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#171410",
+  "background_color": "#f2eee3",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
