@@ -110,9 +110,13 @@ export interface BRollDetection {
 
 export type CaptionStyleName = "clean" | "karaoke" | "pop" | "minimal";
 export type CaptionPos = "bottom" | "center" | "top";
+export type PresetVibeId = "clean_creator" | "fast_hormozi" | "podcast_chill" | "ugc_ad";
+export type BrandFontWeight = "normal" | "bold" | "black";
+export type MusicTrackId = "none" | "lofi" | "upbeat" | "podcast" | "ad_pulse" | "custom";
 
 export interface Settings {
   // silence detection
+  presetVibe?: PresetVibeId;
   pacingPreset?: PacingPresetId;
   sensitivity: number; // 1..10 (10 = most aggressive cutting, 1 = least aggressive)
   minSilenceMs: number;
@@ -125,6 +129,25 @@ export interface Settings {
   captionStyle: CaptionStyleName;
   captionPos: CaptionPos;
   captionSize: number; // % of video height
+  // retention overlays (Phase 3)
+  safeZoneGuide: boolean;
+  autoZoomEnabled: boolean;
+  autoZoomIntensity: number; // 1.05..1.25
+  autoZoomEvery4s: boolean;
+  hookEnabled: boolean;
+  hookText: string;
+  reframeOffsetX: number; // -1 (left) .. 0 (center) .. +1 (right)
+  // audio studio (Phase 3)
+  voicePolish: boolean;
+  musicTrackId: MusicTrackId;
+  musicVolume: number; // 0..1
+  autoDucking: boolean;
+  sfxEnabled: boolean;
+  sfxVolume: number; // 0..1
+  // brand kit (Phase 3)
+  brandAccent: string;
+  brandFontWeight: BrandFontWeight;
+  hideWatermark: boolean;
   // export
   ratio: "original" | "9:16" | "1:1" | "16:9";
   crf: number;
@@ -134,6 +157,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  presetVibe: "clean_creator",
   pacingPreset: "balanced",
   sensitivity: PACING_PRESETS.balanced.sensitivity,
   minSilenceMs: PACING_PRESETS.balanced.minSilenceMs,
@@ -147,10 +171,26 @@ export const DEFAULT_SETTINGS: Settings = {
   captionStyle: "clean",
   captionPos: "bottom",
   captionSize: 7,
+  safeZoneGuide: false,
+  autoZoomEnabled: true,
+  autoZoomIntensity: 1.12,
+  autoZoomEvery4s: false,
+  hookEnabled: true,
+  hookText: "",
+  reframeOffsetX: 0,
+  voicePolish: true,
+  musicTrackId: "none",
+  musicVolume: 0.35,
+  autoDucking: true,
+  sfxEnabled: true,
+  sfxVolume: 0.45,
+  brandAccent: "#ff5a1f",
+  brandFontWeight: "bold",
+  hideWatermark: false,
   ratio: "original",
   crf: 23,
   fastMode: false,
-  burnCaptions: false,
+  burnCaptions: true,
   highlightSeconds: 30,
 };
 

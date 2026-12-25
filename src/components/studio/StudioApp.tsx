@@ -8,12 +8,16 @@ import type {
   CaptionCue,
   Cut,
   PacingPresetId,
+  PresetVibeId,
   ProjectMeta,
   Settings,
   TranscriptSegment,
 } from "@/lib/types";
 import { DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, uid } from "@/lib/types";
-import { analyzeAudio, clampCrossfadeMs, detectSilence, detectSilentBRoll } from "@/lib/audio";
+import { getPresetVibe } from "@/lib/presets";
+import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
+import { analyzeAudio, clampCrossfadeMs, decodeAudio, detectSilence, detectSilentBRoll } from "@/lib/audio";
+import { ensureDevanagariFont } from "@/lib/overlayRenderer";
 import { AudioExtractError, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
 import { AIAnalyzeError, requestAIAnalyze } from "@/lib/aiClient";
 import { hasActiveByok } from "@/lib/byok";
@@ -75,8 +79,11 @@ export interface StudioState {
   playing: boolean;
   previewCuts: boolean;
   toast: string;
-  exporting: { active: boolean; pct: number; stage: string; logs: string[] };
-  exportResult: { url: string; name: string; size: number } | null;
+  exporting: { active: boolean; pct: number; stage: string; logs: string[]; engine?: "webcodecs" | "ffmpeg" };
+  exportResult: { url: string; name: string; size: number; engine?: "webcodecs" | "ffmpeg"; usedOpfs?: boolean } | null;
+  customMusicName: string | null;
+  webcodecsSupported: boolean | null;
+  isPro: boolean;
   projects: ProjectMeta[];
   batch: { id: string; name: string; status: string; pct: number }[];
   relinkMode: boolean; // a saved project is open but its video blob is missing locally
@@ -90,8 +97,14 @@ interface StudioApi {
   analyze: () => Promise<void>;
   runAIMagicCut: () => Promise<void>;
   applyPreset: (presetId: PacingPresetId) => void;
+  applyPresetVibe: (vibeId: PresetVibeId) => void;
   applyBRollCuts: () => void;
   setSettings: (patch: Partial<Settings>) => void;
+  updateBrandKit: (patch: { brandAccent?: string; brandFontWeight?: Settings["brandFontWeight"]; hideWatermark?: boolean }) => void;
+  uploadCustomMusic: (f: File) => Promise<void>;
+  clearCustomMusic: () => void;
+  cutWordRange: (start: number, end: number, label: string) => void;
+  restoreWordRange: (start: number, end: number) => void;
   recomputeSilence: () => void;
   acceptSilence: () => void;
   applyHighlights: () => void;
@@ -142,18 +155,24 @@ export const useStudio = (): StudioApi => {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
 export default function StudioApp() {
-  const { configured: authConfigured, user, signInWithGoogle, refreshPlan, getAccessToken } = useAuth();
+  const { configured: authConfigured, user, plan, signInWithGoogle, refreshPlan, getAccessToken } = useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const historyRef = useRef<Cut[][]>([]);
   const rmsRef = useRef<Float32Array | null>(null);
   const windowMsRef = useRef<number>(60);
   const batchCancelRef = useRef(false);
   const urlRef = useRef<string | null>(null);
+  const exportUrlRef = useRef<string | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const customMusicBufRef = useRef<AudioBuffer | null>(null);
   // Prevent IndexedDB autosave thrash: track which video blob was already saved & original createdAt
   const savedVideoKeyRef = useRef<string | null>(null);
   const createdAtRef = useRef<number>(Date.now());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [signInPromptOpen, setSignInPromptOpen] = useState(false);
+
+  const initialBrand = useMemo(() => readBrandKit(), []);
+  const isPro = plan?.plan === "pro";
 
   const [s, setS] = useState<StudioState>({
     file: null,
@@ -166,7 +185,7 @@ export default function StudioApp() {
     transcriptWords: [],
     captions: [],
     captionsOn: false,
-    settings: { ...DEFAULT_SETTINGS },
+    settings: { ...DEFAULT_SETTINGS, ...initialBrand },
     analysis: null,
     analyzing: { active: false, pct: 0, stage: "" },
     transcribing: { active: false, pct: 0, stage: "" },
@@ -180,10 +199,40 @@ export default function StudioApp() {
     toast: "",
     exporting: { active: false, pct: 0, stage: "", logs: [] },
     exportResult: null,
+    customMusicName: null,
+    webcodecsSupported: null,
+    isPro: false,
     projects: [],
     batch: [],
     relinkMode: false,
   });
+
+  // Sync Pro flag from auth plan
+  useEffect(() => {
+    setS((prev) => (prev.isPro === isPro ? prev : { ...prev, isPro }));
+  }, [isPro]);
+
+  // Detect WebCodecs hardware MP4 export availability once
+  useEffect(() => {
+    import("@/lib/webcodecsExport")
+      .then(({ isWebCodecsExportSupported }) => isWebCodecsExportSupported())
+      .then((ok) => setS((prev) => ({ ...prev, webcodecsSupported: ok })))
+      .catch(() => setS((prev) => ({ ...prev, webcodecsSupported: false })));
+  }, []);
+
+  // Dynamically load Noto Sans Devanagari ONLY when Hindi/Devanagari captions/hook appear
+  useEffect(() => {
+    const sample = `${s.captions.map((c) => c.text).join(" ")} ${s.settings.hookText} ${s.aiBlueprint?.hook_text ?? ""}`;
+    void ensureDevanagariFont(sample);
+  }, [s.captions, s.settings.hookText, s.aiBlueprint]);
+
+  // Revoke object URLs on unmount to prevent memory leaks
+  useEffect(() => {
+    return () => {
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      if (exportUrlRef.current) URL.revokeObjectURL(exportUrlRef.current);
+    };
+  }, []);
 
   const patch = useCallback((p: Partial<StudioState>) => setS((prev) => ({ ...prev, ...p })), []);
   const showToast = useCallback((m: string) => {
@@ -366,10 +415,15 @@ export default function StudioApp() {
         // Keep manual/silence cuts, replace previous AI retake/filler cuts
         const baseCuts = prev.cuts.filter((c) => c.kind !== "retake" && c.kind !== "filler");
         const nextCuts = [...baseCuts, ...aiCuts].sort((a, b) => a.start - b.start);
+        const nextSettings =
+          !prev.settings.hookText && blueprint.hook_text
+            ? { ...prev.settings, hookText: blueprint.hook_text }
+            : prev.settings;
         return {
           ...prev,
           cuts: nextCuts,
           canUndo: true,
+          settings: nextSettings,
           transcript: transcript.length ? transcript : prev.transcript,
           transcriptWords: words,
           captions: aiCaptions.length ? aiCaptions : prev.captions,
@@ -551,6 +605,114 @@ export default function StudioApp() {
     [showToast]
   );
 
+  /* Apply one of the 4 one-click Preset Vibes — 100% local, 0 API calls! */
+  const applyPresetVibe = useCallback(
+    (vibeId: PresetVibeId) => {
+      const vibe = getPresetVibe(vibeId);
+      setS((prev) => {
+        const nextSettings: Settings = {
+          ...prev.settings,
+          ...vibe.patch,
+        };
+        if (!prev.analysis || !prev.duration) {
+          return { ...prev, settings: nextSettings };
+        }
+        const silence = detectSilence(prev.analysis.rms, prev.analysis.windowMs, prev.duration, nextSettings);
+        const bRoll = detectSilentBRoll(prev.analysis.rms, prev.analysis.windowMs, prev.duration, silence, nextSettings);
+        return {
+          ...prev,
+          settings: nextSettings,
+          analysis: { ...prev.analysis, bRoll },
+          cuts: bRoll.isSilentBRoll
+            ? prev.cuts.filter((c) => c.kind !== "silence")
+            : mergeSilenceIntoCuts(prev.cuts, silence),
+        };
+      });
+      showToast(`${vibe.label} applied (0 API calls)`);
+    },
+    [showToast]
+  );
+
+  const updateBrandKit = useCallback(
+    (patchBrand: { brandAccent?: string; brandFontWeight?: Settings["brandFontWeight"]; hideWatermark?: boolean }) => {
+      setS((prev) => {
+        const nextSettings: Settings = {
+          ...prev.settings,
+          ...patchBrand,
+        };
+        saveBrandKit({
+          brandAccent: nextSettings.brandAccent,
+          brandFontWeight: nextSettings.brandFontWeight,
+          hideWatermark: nextSettings.hideWatermark,
+        });
+        return { ...prev, settings: nextSettings };
+      });
+    },
+    []
+  );
+
+  const uploadCustomMusic = useCallback(
+    async (f: File) => {
+      try {
+        const decoded = await decodeAudio(f);
+        customMusicBufRef.current = decoded;
+        setS((prev) => ({
+          ...prev,
+          customMusicName: f.name,
+          settings: { ...prev.settings, musicTrackId: "custom" },
+        }));
+        showToast(`Loaded custom music: ${f.name}`);
+      } catch {
+        showToast("Could not decode that audio track. Try MP3, WAV, or M4A.");
+      }
+    },
+    [showToast]
+  );
+
+  const clearCustomMusic = useCallback(() => {
+    customMusicBufRef.current = null;
+    setS((prev) => ({
+      ...prev,
+      customMusicName: null,
+      settings: {
+        ...prev.settings,
+        musicTrackId: prev.settings.musicTrackId === "custom" ? "none" : prev.settings.musicTrackId,
+      },
+    }));
+  }, []);
+
+  /* Text-Based Editing: cut a word/phrase or restore any cut covering it (integrated with Undo). */
+  const cutWordRange = useCallback(
+    (start: number, end: number, label: string) => {
+      const safeStart = Math.max(0, start);
+      const safeEnd = Math.max(safeStart + 0.08, end);
+      mutateCuts((cur) => [
+        ...cur,
+        {
+          id: uid(),
+          start: safeStart,
+          end: safeEnd,
+          kind: "manual",
+          label: `Word: "${label.slice(0, 28)}"`,
+          crossfadeMs: clampCrossfadeMs(s.settings.crossfadeMs),
+        },
+      ]);
+      showToast(`Cut "${label.slice(0, 24)}"`);
+    },
+    [mutateCuts, s.settings.crossfadeMs, showToast]
+  );
+
+  const restoreWordRange = useCallback(
+    (start: number, end: number) => {
+      const pad = 0.02;
+      mutateCuts((cur) =>
+        cur.filter((c) => c.disabled || !(c.start < end + pad && c.end > start - pad))
+      );
+      showToast("Restored to timeline");
+    },
+    [mutateCuts, showToast]
+  );
+
   const applyBRollCuts = useCallback(() => {
     const suggested = s.analysis?.bRoll?.suggestedCuts;
     if (!suggested || !suggested.length) {
@@ -655,48 +817,154 @@ export default function StudioApp() {
     downloadBlob(new Blob([str], { type: "text/vtt" }), `${s.name}.vtt`);
   }, [s.captions, s.cuts, s.name]);
 
-  /* ---------- export ---------- */
+  /* ---------- export (WebCodecs primary -> ffmpeg.wasm fallback) ---------- */
 
   const exportNow = useCallback(async () => {
     if (!s.file) return;
     const keeps = keepSegments(s.cuts, s.duration);
     if (!keeps.length) return showToast("Nothing to export — your cuts remove the whole video");
-    patch({ exporting: { active: true, pct: 0, stage: "Loading engine…", logs: [] }, exportResult: null });
+
+    // Revoke previous export blob URL immediately to free memory
+    if (exportUrlRef.current) {
+      URL.revokeObjectURL(exportUrlRef.current);
+      exportUrlRef.current = null;
+    }
+
+    const abort = new AbortController();
+    exportAbortRef.current = abort;
+
+    const useWebCodecs = !s.settings.fastMode && s.webcodecsSupported === true;
+    const engine: "webcodecs" | "ffmpeg" = useWebCodecs ? "webcodecs" : "ffmpeg";
+    patch({
+      exporting: { active: true, pct: 0, stage: useWebCodecs ? "Starting WebCodecs…" : "Loading ffmpeg…", logs: [], engine },
+      exportResult: null,
+    });
+
     try {
-      const { exportVideo } = await import("@/lib/ffmpeg");
-      const res = await exportVideo(
-        s.file,
-        {
-          keeps,
-          ratio: s.settings.ratio,
-          crf: s.settings.crf,
-          fastMode: s.settings.fastMode,
-          cues: s.captionsOn ? s.captions : [],
-          burnCaptions: s.settings.burnCaptions,
-          captionPos: s.settings.captionPos,
-          captionSizePct: s.settings.captionSize,
-        },
-        (pct, stage, log) =>
+      let outBlob: Blob;
+      let usedOpfs = false;
+      let finalEngine: "webcodecs" | "ffmpeg" = engine;
+
+      if (useWebCodecs) {
+        try {
+          const { exportWithWebCodecs } = await import("@/lib/webcodecsExport");
+          const showWatermark = !(s.isPro && s.settings.hideWatermark);
+          const res = await exportWithWebCodecs(
+            s.file,
+            {
+              keeps,
+              settings: s.settings,
+              cues: s.captionsOn ? s.captions : [],
+              aiZoomPoints: s.aiBlueprint?.zoom_points ?? [],
+              aiHookText: s.aiBlueprint?.hook_text,
+              customMusicBuffer: customMusicBufRef.current,
+              showWatermark,
+              fps: 30,
+              signal: abort.signal,
+            },
+            (pct, stage) =>
+              setS((prev) => ({
+                ...prev,
+                exporting: { ...prev.exporting, active: true, pct: Math.max(prev.exporting.pct, pct), stage, engine: "webcodecs" },
+              }))
+          );
+          outBlob = res.blob;
+          usedOpfs = res.usedOpfs;
+          finalEngine = "webcodecs";
+        } catch (err) {
+          if ((err as Error).name === "AbortError") throw err;
+          // Graceful automatic fallback to fixed ffmpeg.wasm
+          finalEngine = "ffmpeg";
           setS((prev) => ({
             ...prev,
             exporting: {
-              active: true,
-              pct: Math.max(prev.exporting.pct, pct),
-              stage,
-              logs: log ? [...prev.exporting.logs.slice(-200), log] : prev.exporting.logs,
+              ...prev.exporting,
+              pct: 2,
+              stage: "WebCodecs unavailable — falling back to ffmpeg.wasm…",
+              engine: "ffmpeg",
+              logs: [...prev.exporting.logs, `WebCodecs fallback: ${(err as Error).message}`],
             },
-          }))
-      );
-      const url = URL.createObjectURL(res.blob);
-      setS((prev) => ({ ...prev, exporting: { active: false, pct: 100, stage: "", logs: prev.exporting.logs }, exportResult: { url, name: `${s.name}_cut.mp4`, size: res.blob.size } }));
-      showToast("Export finished — download ready");
+          }));
+          const { exportVideo } = await import("@/lib/ffmpeg");
+          const res = await exportVideo(
+            s.file,
+            {
+              keeps,
+              cutsRemoved: mergedForExport(s.cuts),
+              ratio: s.settings.ratio,
+              crf: s.settings.crf,
+              fastMode: s.settings.fastMode,
+              cues: s.captionsOn ? s.captions : [],
+              burnCaptions: s.settings.burnCaptions,
+              captionPos: s.settings.captionPos,
+              captionSizePct: s.settings.captionSize,
+            },
+            (pct, stage, log) =>
+              setS((prev) => ({
+                ...prev,
+                exporting: {
+                  active: true,
+                  pct: Math.max(prev.exporting.pct, pct),
+                  stage,
+                  engine: "ffmpeg",
+                  logs: log ? [...prev.exporting.logs.slice(-200), log] : prev.exporting.logs,
+                },
+              }))
+          );
+          outBlob = res.blob;
+        }
+      } else {
+        const { exportVideo } = await import("@/lib/ffmpeg");
+        const res = await exportVideo(
+          s.file,
+          {
+            keeps,
+            cutsRemoved: mergedForExport(s.cuts),
+            ratio: s.settings.ratio,
+            crf: s.settings.crf,
+            fastMode: s.settings.fastMode,
+            cues: s.captionsOn ? s.captions : [],
+            burnCaptions: s.settings.burnCaptions,
+            captionPos: s.settings.captionPos,
+            captionSizePct: s.settings.captionSize,
+          },
+          (pct, stage, log) =>
+            setS((prev) => ({
+              ...prev,
+              exporting: {
+                active: true,
+                pct: Math.max(prev.exporting.pct, pct),
+                stage,
+                engine: "ffmpeg",
+                logs: log ? [...prev.exporting.logs.slice(-200), log] : prev.exporting.logs,
+              },
+            }))
+        );
+        outBlob = res.blob;
+      }
+
+      const url = URL.createObjectURL(outBlob);
+      exportUrlRef.current = url;
+      setS((prev) => ({
+        ...prev,
+        exporting: { active: false, pct: 100, stage: "", logs: prev.exporting.logs, engine: finalEngine },
+        exportResult: { url, name: `${s.name}_cut.mp4`, size: outBlob.size, engine: finalEngine, usedOpfs },
+      }));
+      showToast(`Export finished (${finalEngine === "webcodecs" ? "WebCodecs MP4" : "ffmpeg.wasm"})`);
     } catch (e) {
       patch({ exporting: { active: false, pct: 0, stage: "", logs: [] } });
-      showToast(`Export failed: ${(e as Error).message}`);
+      if ((e as Error).name === "AbortError") {
+        showToast("Export cancelled");
+      } else {
+        showToast(`Export failed: ${(e as Error).message}`);
+      }
+    } finally {
+      exportAbortRef.current = null;
     }
-  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, patch, showToast]);
+  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, patch, showToast]);
 
   const cancelExport = useCallback(() => {
+    exportAbortRef.current?.abort();
     import("@/lib/ffmpeg").then(({ terminateFFmpeg }) => {
       terminateFFmpeg();
       patch({ exporting: { active: false, pct: 0, stage: "", logs: [] } });
@@ -989,8 +1257,14 @@ export default function StudioApp() {
       analyze,
       runAIMagicCut,
       applyPreset,
+      applyPresetVibe,
       applyBRollCuts,
       setSettings: (p) => setS((prev) => ({ ...prev, settings: { ...prev.settings, ...p } })),
+      updateBrandKit,
+      uploadCustomMusic,
+      clearCustomMusic,
+      cutWordRange,
+      restoreWordRange,
       recomputeSilence,
       acceptSilence: () => {
         showToast("Silence cuts are already applied to the timeline");
@@ -1045,7 +1319,9 @@ export default function StudioApp() {
       rename: (n: string) => setS((prev) => ({ ...prev, name: n })),
     }),
     [
-      s, loadFile, relinkFile, analyze, runAIMagicCut, applyPreset, applyBRollCuts, recomputeSilence, mutateCuts, undo, transcribe, detectFillersRetakes,
+      s, loadFile, relinkFile, analyze, runAIMagicCut, applyPreset, applyPresetVibe, applyBRollCuts,
+      updateBrandKit, uploadCustomMusic, clearCustomMusic, cutWordRange, restoreWordRange,
+      recomputeSilence, mutateCuts, undo, transcribe, detectFillersRetakes,
       rebuildCaptions, setCueText, setCueTime, removeCue, addCue, importSrt, downloadSrt, downloadVtt,
       seek, togglePlay, togglePreviewCuts, setCaptionsOn, setCurrentTime, setPlaying, exportNow, cancelExport,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
