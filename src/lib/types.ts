@@ -1,6 +1,6 @@
 /* ZeroCut shared types */
 
-export type CutKind = "silence" | "filler" | "retake" | "manual" | "highlight";
+export type CutKind = "silence" | "filler" | "retake" | "manual" | "highlight" | "broll";
 
 export interface Cut {
   id: string;
@@ -9,6 +9,13 @@ export interface Cut {
   kind: CutKind;
   label?: string;
   disabled?: boolean; // user can toggle a cut off without deleting it
+  crossfadeMs?: number; // 5..10ms micro-crossfade metadata to prevent audio clicks/pops
+}
+
+export interface AIWordTimestamp {
+  word: string;
+  start: number;
+  end: number;
 }
 
 export interface TranscriptSegment {
@@ -17,6 +24,7 @@ export interface TranscriptSegment {
   text: string;
   flagged?: "filler" | "retake" | null;
   matchedWith?: number; // index of the similar (kept) segment for retakes
+  words?: AIWordTimestamp[];
 }
 
 export interface CaptionCue {
@@ -24,6 +32,80 @@ export interface CaptionCue {
   start: number;
   end: number;
   text: string;
+  words?: AIWordTimestamp[];
+}
+
+export interface AIZoomPoint {
+  time: number;
+  scale: number;
+  duration: number;
+  reason?: string;
+}
+
+export interface AICopyPack {
+  titles: string[];
+  caption: string;
+  hashtags: string[];
+}
+
+export interface AIBlueprint {
+  keep_segments: { start: number; end: number }[];
+  removed_retakes: { start: number; end: number; reason?: string }[];
+  removed_fillers: { start: number; end: number; text: string }[];
+  captions: { start: number; end: number; text: string; words?: AIWordTimestamp[] }[];
+  zoom_points: AIZoomPoint[];
+  hook_text: string;
+  copy_pack: AICopyPack;
+}
+
+export type PacingPresetId = "chill" | "balanced" | "aggressive";
+
+export interface PacingPreset {
+  id: PacingPresetId;
+  label: string;
+  desc: string;
+  sensitivity: number; // 1..10 (10 = MOST aggressive, 1 = LEAST aggressive)
+  minSilenceMs: number;
+  paddingMs: number; // strictly 40..60ms
+  crossfadeMs: number; // strictly 5..10ms
+}
+
+export const PACING_PRESETS: Record<PacingPresetId, PacingPreset> = {
+  chill: {
+    id: "chill",
+    label: "Chill",
+    desc: "Natural pauses",
+    sensitivity: 4,
+    minSilenceMs: 750,
+    paddingMs: 60,
+    crossfadeMs: 10,
+  },
+  balanced: {
+    id: "balanced",
+    label: "Balanced",
+    desc: "Creator standard",
+    sensitivity: 6,
+    minSilenceMs: 450,
+    paddingMs: 50,
+    crossfadeMs: 8,
+  },
+  aggressive: {
+    id: "aggressive",
+    label: "Aggressive",
+    desc: "Tight Reels/Shorts",
+    sensitivity: 9,
+    minSilenceMs: 250,
+    paddingMs: 40,
+    crossfadeMs: 5,
+  },
+};
+
+export interface BRollDetection {
+  isSilentBRoll: boolean;
+  reason: string;
+  speechRatio: number; // 0..1 fraction of windows with speech-level energy
+  peakEnergy: number;
+  suggestedCuts: Cut[];
 }
 
 export type CaptionStyleName = "clean" | "karaoke" | "pop" | "minimal";
@@ -31,9 +113,11 @@ export type CaptionPos = "bottom" | "center" | "top";
 
 export interface Settings {
   // silence detection
-  sensitivity: number; // 1..10 (higher = more aggressive cutting)
+  pacingPreset?: PacingPresetId;
+  sensitivity: number; // 1..10 (10 = most aggressive cutting, 1 = least aggressive)
   minSilenceMs: number;
-  paddingMs: number;
+  paddingMs: number; // default 40..60ms
+  crossfadeMs?: number; // 5..10ms micro-crossfade metadata
   // transcript features
   fillerWords: string[];
   retakeSimilarity: number; // 0..1
@@ -50,10 +134,15 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  sensitivity: 6,
-  minSilenceMs: 600,
-  paddingMs: 120,
-  fillerWords: ["um", "uh", "erm", "hmm", "mmm", "umm", "uhh", "you know", "like"],
+  pacingPreset: "balanced",
+  sensitivity: PACING_PRESETS.balanced.sensitivity,
+  minSilenceMs: PACING_PRESETS.balanced.minSilenceMs,
+  paddingMs: PACING_PRESETS.balanced.paddingMs,
+  crossfadeMs: PACING_PRESETS.balanced.crossfadeMs,
+  fillerWords: [
+    "um", "uh", "erm", "hmm", "mmm", "umm", "uhh", "you know", "like",
+    "matlab", "toh na", "basically", "arre",
+  ],
   retakeSimilarity: 0.72,
   captionStyle: "clean",
   captionPos: "bottom",
@@ -69,8 +158,9 @@ export interface AudioAnalysis {
   duration: number;
   rms: Float32Array; // one value per window
   windowMs: number;
-  peaks: Float32Array; // downsampled min/max pair buckets for waveform
+  peaks: Float32Array; // downsampled peak buckets for waveform
   sampleRate: number;
+  bRoll?: BRollDetection;
 }
 
 export interface ProjectMeta {
@@ -78,6 +168,7 @@ export interface ProjectMeta {
   name: string;
   fileName: string;
   fileSize: number;
+  fileFingerprint?: string;
   duration: number;
   createdAt: number;
   updatedAt: number;
@@ -88,6 +179,8 @@ export interface ProjectMeta {
   hasVideo: boolean; // video blob stored (small files)
   analyzeDone: boolean;
   transcribeDone: boolean;
+  aiDone?: boolean;
+  aiBlueprint?: AIBlueprint | null;
 }
 
 export interface KeepSegment {

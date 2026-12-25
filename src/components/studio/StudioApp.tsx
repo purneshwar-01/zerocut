@@ -1,9 +1,23 @@
 /* ZeroCut Studio — central state + actions. Everything client-side. */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { CaptionCue, Cut, ProjectMeta, Settings, TranscriptSegment } from "@/lib/types";
-import { DEFAULT_SETTINGS, fmtTime, uid } from "@/lib/types";
-import { analyzeAudio, detectSilence } from "@/lib/audio";
+import type {
+  AIBlueprint,
+  AIWordTimestamp,
+  BRollDetection,
+  CaptionCue,
+  Cut,
+  PacingPresetId,
+  ProjectMeta,
+  Settings,
+  TranscriptSegment,
+} from "@/lib/types";
+import { DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, uid } from "@/lib/types";
+import { analyzeAudio, clampCrossfadeMs, detectSilence, detectSilentBRoll } from "@/lib/audio";
+import { AudioExtractError, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
+import { AIAnalyzeError, requestAIAnalyze } from "@/lib/aiClient";
+import { hasActiveByok } from "@/lib/byok";
+import { useAuth } from "@/lib/auth";
 import {
   flagTranscript,
   highlightCuts,
@@ -12,11 +26,21 @@ import {
   toggleRegion,
 } from "@/lib/cuts";
 import { buildSrt, buildVtt, cuesFromTranscript, transcribe as whisperTranscribe, toWhisperAudio, type WhisperModel } from "@/lib/transcript";
-import { deleteProject, getVideo, listProjects, saveProject, saveVideo } from "@/lib/db";
+import {
+  deleteProject,
+  getAICache,
+  getVideo,
+  listProjects,
+  saveAICache,
+  saveProject,
+  saveVideo,
+} from "@/lib/db";
 import Uploader from "./Uploader";
 import StudioPlayer from "./StudioPlayer";
 import Timeline from "./Timeline";
 import SidePanel from "./SidePanel";
+import SettingsModal from "./SettingsModal";
+import SignInPromptModal from "./SignInPromptModal";
 import AuthButton from "@/components/AuthButton";
 
 interface AnalysisStore {
@@ -25,6 +49,7 @@ interface AnalysisStore {
   peaks: Float32Array;
   deadTime: number;
   speechTime: number;
+  bRoll?: BRollDetection;
 }
 
 export interface StudioState {
@@ -35,12 +60,16 @@ export interface StudioState {
   cuts: Cut[];
   canUndo: boolean;
   transcript: TranscriptSegment[];
+  transcriptWords: AIWordTimestamp[];
   captions: CaptionCue[];
   captionsOn: boolean;
   settings: Settings;
   analysis: AnalysisStore | null;
   analyzing: { active: boolean; pct: number; stage: string };
   transcribing: { active: boolean; pct: number; stage: string };
+  aiAnalyzing: { active: boolean; pct: number; stage: string };
+  aiBlueprint: AIBlueprint | null;
+  aiProvider: string | null;
   projectId: string | null;
   currentTime: number;
   playing: boolean;
@@ -59,6 +88,9 @@ interface StudioApi {
   loadFile: (f: File) => Promise<void>;
   relinkFile: (f: File) => void;
   analyze: () => Promise<void>;
+  runAIMagicCut: () => Promise<void>;
+  applyPreset: (presetId: PacingPresetId) => void;
+  applyBRollCuts: () => void;
   setSettings: (patch: Partial<Settings>) => void;
   recomputeSilence: () => void;
   acceptSilence: () => void;
@@ -110,12 +142,18 @@ export const useStudio = (): StudioApi => {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
 export default function StudioApp() {
+  const { configured: authConfigured, user, signInWithGoogle, refreshPlan, getAccessToken } = useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const historyRef = useRef<Cut[][]>([]);
   const rmsRef = useRef<Float32Array | null>(null);
   const windowMsRef = useRef<number>(60);
   const batchCancelRef = useRef(false);
   const urlRef = useRef<string | null>(null);
+  // Prevent IndexedDB autosave thrash: track which video blob was already saved & original createdAt
+  const savedVideoKeyRef = useRef<string | null>(null);
+  const createdAtRef = useRef<number>(Date.now());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [signInPromptOpen, setSignInPromptOpen] = useState(false);
 
   const [s, setS] = useState<StudioState>({
     file: null,
@@ -125,12 +163,16 @@ export default function StudioApp() {
     cuts: [],
     canUndo: false,
     transcript: [],
+    transcriptWords: [],
     captions: [],
     captionsOn: false,
     settings: { ...DEFAULT_SETTINGS },
     analysis: null,
     analyzing: { active: false, pct: 0, stage: "" },
     transcribing: { active: false, pct: 0, stage: "" },
+    aiAnalyzing: { active: false, pct: 0, stage: "" },
+    aiBlueprint: null,
+    aiProvider: null,
     projectId: null,
     currentTime: 0,
     playing: false,
@@ -169,6 +211,20 @@ export default function StudioApp() {
       urlRef.current = url;
       historyRef.current = [];
       rmsRef.current = null;
+      const newProjectId = uid();
+      const now = Date.now();
+      createdAtRef.current = now;
+      savedVideoKeyRef.current = null;
+
+      // Save video blob ONCE immediately on load (never rewritten on 1.2s autosave ticks)
+      const videoKey = `${newProjectId}::${getFileFingerprint(f)}`;
+      try {
+        await saveVideo(newProjectId, f);
+        savedVideoKeyRef.current = videoKey;
+      } catch {
+        /* ignore IDB quota errors */
+      }
+
       setS((prev) => ({
         ...prev,
         file: f,
@@ -178,13 +234,17 @@ export default function StudioApp() {
         cuts: [],
         canUndo: false,
         transcript: [],
+        transcriptWords: [],
         captions: [],
         captionsOn: false,
         analysis: null,
         analyzing: { active: false, pct: 0, stage: "" },
         transcribing: { active: false, pct: 0, stage: "" },
+        aiAnalyzing: { active: false, pct: 0, stage: "" },
+        aiBlueprint: null,
+        aiProvider: null,
         exportResult: null,
-        projectId: uid(),
+        projectId: newProjectId,
         relinkMode: false,
       }));
     },
@@ -199,14 +259,25 @@ export default function StudioApp() {
       const url = URL.createObjectURL(f);
       urlRef.current = url;
       rmsRef.current = null;
-      setS((prev) => ({
-        ...prev,
-        file: f,
-        videoUrl: url,
-        relinkMode: false,
-        analysis: null,
-        analyzing: { active: false, pct: 0, stage: "" },
-      }));
+      savedVideoKeyRef.current = null;
+      setS((prev) => {
+        if (prev.projectId) {
+          const videoKey = `${prev.projectId}::${getFileFingerprint(f)}`;
+          void saveVideo(prev.projectId, f)
+            .then(() => {
+              savedVideoKeyRef.current = videoKey;
+            })
+            .catch(() => {});
+        }
+        return {
+          ...prev,
+          file: f,
+          videoUrl: url,
+          relinkMode: false,
+          analysis: null,
+          analyzing: { active: false, pct: 0, stage: "" },
+        };
+      });
       showToast("Video relinked — cuts, transcript & captions kept");
     },
     [showToast]
@@ -227,26 +298,283 @@ export default function StudioApp() {
         ...prev,
         analyzing: { active: false, pct: 100, stage: "" },
         duration: res.duration,
-        cuts: mergeSilenceIntoCuts(prev.cuts, res.cuts),
-        analysis: { rms: res.rms, windowMs: res.windowMs, peaks: res.peaks, deadTime: res.deadTime, speechTime: res.speechTime },
+        cuts: res.bRoll.isSilentBRoll
+          ? prev.cuts.filter((c) => c.kind !== "silence")
+          : mergeSilenceIntoCuts(prev.cuts, res.cuts),
+        analysis: {
+          rms: res.rms,
+          windowMs: res.windowMs,
+          peaks: res.peaks,
+          deadTime: res.deadTime,
+          speechTime: res.speechTime,
+          bRoll: res.bRoll,
+        },
       }));
-      showToast(`Found ${res.cuts.length} silent stretches — ${fmtTime(res.deadTime)} of dead air`);
+      if (res.bRoll.isSilentBRoll) {
+        showToast("Silent / B-Roll clip detected — use Beat Pacing cuts instead of wiping audio");
+      } else {
+        showToast(`Found ${res.cuts.length} silent stretches — ${fmtTime(res.deadTime)} of dead air`);
+      }
     } catch (e) {
       patch({ analyzing: { active: false, pct: 0, stage: "" } });
       showToast(`Analysis failed: ${(e as Error).message}`);
     }
   }, [s.file, s.settings, patch, showToast]);
 
+  /* Apply a cached or freshly returned AI blueprint to studio state without extra API calls. */
+  const applyAIBlueprint = useCallback(
+    (
+      blueprint: AIBlueprint,
+      transcript: TranscriptSegment[],
+      words: AIWordTimestamp[],
+      provider: string,
+      crossfadeMs: number
+    ) => {
+      const cf = clampCrossfadeMs(crossfadeMs);
+      const aiCuts: Cut[] = [];
+
+      for (const r of blueprint.removed_retakes) {
+        aiCuts.push({
+          id: uid(),
+          start: r.start,
+          end: r.end,
+          kind: "retake",
+          label: r.reason ? `Retake: ${r.reason.slice(0, 40)}` : "Retake",
+          crossfadeMs: cf,
+        });
+      }
+      for (const f of blueprint.removed_fillers) {
+        aiCuts.push({
+          id: uid(),
+          start: f.start,
+          end: f.end,
+          kind: "filler",
+          label: `Filler: "${f.text.slice(0, 24)}"`,
+          crossfadeMs: cf,
+        });
+      }
+
+      const aiCaptions: CaptionCue[] = blueprint.captions.map((c) => ({
+        id: uid(),
+        start: c.start,
+        end: c.end,
+        text: c.text,
+        words: c.words,
+      }));
+
+      setS((prev) => {
+        // Keep manual/silence cuts, replace previous AI retake/filler cuts
+        const baseCuts = prev.cuts.filter((c) => c.kind !== "retake" && c.kind !== "filler");
+        const nextCuts = [...baseCuts, ...aiCuts].sort((a, b) => a.start - b.start);
+        return {
+          ...prev,
+          cuts: nextCuts,
+          canUndo: true,
+          transcript: transcript.length ? transcript : prev.transcript,
+          transcriptWords: words,
+          captions: aiCaptions.length ? aiCaptions : prev.captions,
+          captionsOn: aiCaptions.length > 0 ? true : prev.captionsOn,
+          aiBlueprint: blueprint,
+          aiProvider: provider,
+          aiAnalyzing: { active: false, pct: 100, stage: "" },
+        };
+      });
+    },
+    []
+  );
+
+  /* AI Magic Cut — guest-first, IndexedDB-cached, 16kHz mono audio only (<= 15 MB). */
+  const runAIMagicCut = useCallback(async () => {
+    if (!s.file) {
+      showToast("Drop a video first to run AI Magic Cut");
+      return;
+    }
+
+    const byokActive = hasActiveByok();
+    if (!user && !byokActive) {
+      setSignInPromptOpen(true);
+      return;
+    }
+
+    const fingerprint = getFileFingerprint(s.file);
+
+    // 1) Check local IndexedDB cache first -> ZERO repeat API calls!
+    try {
+      const cached = await getAICache(s.projectId, fingerprint);
+      if (cached) {
+        applyAIBlueprint(
+          cached.blueprint,
+          cached.transcript,
+          cached.words,
+          `${cached.provider} (cached)`,
+          s.settings.crossfadeMs ?? 8
+        );
+        showToast("Loaded cached AI Magic Cut — 0 credits used");
+        return;
+      }
+    } catch {
+      /* proceed without cache */
+    }
+
+    const token = await getAccessToken();
+    if (!token) {
+      setSignInPromptOpen(true);
+      return;
+    }
+
+    patch({ aiAnalyzing: { active: true, pct: 5, stage: "Extracting 16 kHz audio…" } });
+
+    try {
+      const extracted = await extractAudioForAI(s.file, (pct, stage) => {
+        setS((prev) => ({
+          ...prev,
+          aiAnalyzing: { active: true, pct: Math.round(pct * 0.45), stage },
+        }));
+      });
+
+      setS((prev) => ({
+        ...prev,
+        aiAnalyzing: { active: true, pct: 55, stage: "Running Whisper STT + AI Blueprint…" },
+      }));
+
+      const result = await requestAIAnalyze(extracted, token);
+
+      // Persist in IndexedDB keyed by projectId + file fingerprint
+      if (s.projectId) {
+        try {
+          await saveAICache({
+            projectId: s.projectId,
+            fingerprint,
+            provider: result.provider,
+            language: result.language,
+            audioSec: result.audioSec,
+            blueprint: result.blueprint,
+            transcript: result.transcript.segments,
+            words: result.transcript.words,
+            createdAt: Date.now(),
+          });
+        } catch {
+          /* non-fatal cache write */
+        }
+      }
+
+      historyRef.current = [...historyRef.current.slice(-49), s.cuts];
+      applyAIBlueprint(
+        result.blueprint,
+        result.transcript.segments,
+        result.transcript.words,
+        result.provider,
+        s.settings.crossfadeMs ?? 8
+      );
+
+      // Also run local silence pass if not done yet so dead air + retakes combine seamlessly
+      if (!s.analysis) {
+        void analyze();
+      }
+      if (!result.byok) {
+        void refreshPlan();
+      }
+
+      const rCount = result.blueprint.removed_retakes.length;
+      const fCount = result.blueprint.removed_fillers.length;
+      showToast(
+        `AI Magic Cut done — ${rCount} retakes, ${fCount} fillers, ${result.blueprint.captions.length} captions`
+      );
+    } catch (e) {
+      patch({ aiAnalyzing: { active: false, pct: 0, stage: "" } });
+      if (e instanceof AudioExtractError) {
+        showToast(e.message);
+        return;
+      }
+      if (e instanceof AIAnalyzeError) {
+        showToast(e.message);
+        if (
+          e.code === "ai_unavailable" ||
+          e.code === "insufficient_credits" ||
+          e.code === "network_error" ||
+          e.code === "not_configured"
+        ) {
+          // Graceful fallback to local silence-only mode
+          if (!s.analysis) void analyze();
+        }
+        return;
+      }
+      showToast(`AI Magic Cut failed: ${(e as Error).message}`);
+      if (!s.analysis) void analyze();
+    }
+  }, [
+    s.file,
+    s.projectId,
+    s.settings.crossfadeMs,
+    s.cuts,
+    s.analysis,
+    user,
+    getAccessToken,
+    applyAIBlueprint,
+    analyze,
+    refreshPlan,
+    patch,
+    showToast,
+  ]);
+
+  /* Apply one of the 3 pacing presets (Chill / Balanced / Aggressive) with 40–60ms pad + 5–10ms crossfade. */
+  const applyPreset = useCallback(
+    (presetId: PacingPresetId) => {
+      const preset = PACING_PRESETS[presetId];
+      setS((prev) => {
+        const nextSettings: Settings = {
+          ...prev.settings,
+          pacingPreset: preset.id,
+          sensitivity: preset.sensitivity,
+          minSilenceMs: preset.minSilenceMs,
+          paddingMs: preset.paddingMs,
+          crossfadeMs: preset.crossfadeMs,
+        };
+        if (!prev.analysis || !prev.duration) {
+          return { ...prev, settings: nextSettings };
+        }
+        const silence = detectSilence(prev.analysis.rms, prev.analysis.windowMs, prev.duration, nextSettings);
+        const bRoll = detectSilentBRoll(prev.analysis.rms, prev.analysis.windowMs, prev.duration, silence, nextSettings);
+        return {
+          ...prev,
+          settings: nextSettings,
+          analysis: { ...prev.analysis, bRoll },
+          cuts: bRoll.isSilentBRoll
+            ? prev.cuts.filter((c) => c.kind !== "silence")
+            : mergeSilenceIntoCuts(prev.cuts, silence),
+        };
+      });
+      showToast(
+        `${preset.label} preset — ${preset.paddingMs}ms pad · ${preset.crossfadeMs}ms crossfade`
+      );
+    },
+    [showToast]
+  );
+
+  const applyBRollCuts = useCallback(() => {
+    const suggested = s.analysis?.bRoll?.suggestedCuts;
+    if (!suggested || !suggested.length) {
+      showToast("Clip is too short for beat pacing cuts");
+      return;
+    }
+    mutateCuts((cur) => [...cur.filter((c) => c.kind !== "broll" && c.kind !== "silence"), ...suggested]);
+    showToast(`Applied ${suggested.length} B-Roll energy-pacing cuts`);
+  }, [s.analysis, mutateCuts, showToast]);
+
   /* live recompute when sliders move */
   const recomputeSilence = useCallback(() => {
     if (!s.analysis || !s.duration) return;
-    setS((prev) => ({
-      ...prev,
-      cuts: mergeSilenceIntoCuts(
-        prev.cuts,
-        detectSilence(prev.analysis!.rms, prev.analysis!.windowMs, prev.duration, prev.settings)
-      ),
-    }));
+    setS((prev) => {
+      const silence = detectSilence(prev.analysis!.rms, prev.analysis!.windowMs, prev.duration, prev.settings);
+      const bRoll = detectSilentBRoll(prev.analysis!.rms, prev.analysis!.windowMs, prev.duration, silence, prev.settings);
+      return {
+        ...prev,
+        analysis: { ...prev.analysis!, bRoll },
+        cuts: bRoll.isSilentBRoll
+          ? prev.cuts.filter((c) => c.kind !== "silence")
+          : mergeSilenceIntoCuts(prev.cuts, silence),
+      };
+    });
   }, [s.analysis, s.duration]);
 
   /* ---------- transcript ---------- */
@@ -322,9 +650,10 @@ export default function StudioApp() {
     downloadBlob(new Blob([str], { type: "text/plain" }), `${s.name}.srt`);
   }, [s.captions, s.cuts, s.name]);
   const downloadVtt = useCallback(() => {
-    const str = buildVtt(s.captions);
+    const merged = mergedForExport(s.cuts);
+    const str = buildVtt(s.captions, merged);
     downloadBlob(new Blob([str], { type: "text/vtt" }), `${s.name}.vtt`);
-  }, [s.captions, s.name]);
+  }, [s.captions, s.cuts, s.name]);
 
   /* ---------- export ---------- */
 
@@ -389,15 +718,17 @@ export default function StudioApp() {
     void refreshProjects();
   }, [refreshProjects]);
 
-  const saveNow = useCallback(async () => {
+  const saveNow = useCallback(async (forceVideo = false) => {
     if (!s.projectId) return;
+    const fingerprint = s.file ? getFileFingerprint(s.file) : undefined;
     const meta: ProjectMeta = {
       id: s.projectId,
       name: s.name,
       fileName: s.file?.name ?? "",
       fileSize: s.file?.size ?? 0,
+      fileFingerprint: fingerprint,
       duration: s.duration,
-      createdAt: Date.now(),
+      createdAt: createdAtRef.current, // Preserve original createdAt on updates
       updatedAt: Date.now(),
       cuts: s.cuts,
       transcript: s.transcript,
@@ -406,25 +737,34 @@ export default function StudioApp() {
       hasVideo: !!s.file && s.file.size < 220 * 1024 * 1024,
       analyzeDone: !!s.analysis,
       transcribeDone: s.transcript.length > 0,
+      aiDone: !!s.aiBlueprint,
+      aiBlueprint: s.aiBlueprint,
     };
     try {
       await saveProject(meta);
-      if (s.file) await saveVideo(s.projectId, s.file);
+      // Save video blob ONCE per project+file — NEVER rewrite 200MB blob on every 1.2s autosave!
+      if (s.file && fingerprint) {
+        const videoKey = `${s.projectId}::${fingerprint}`;
+        if (forceVideo || savedVideoKeyRef.current !== videoKey) {
+          await saveVideo(s.projectId, s.file);
+          savedVideoKeyRef.current = videoKey;
+        }
+      }
       await refreshProjects();
     } catch {
       showToast("Could not save project locally");
     }
-  }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, refreshProjects, showToast]);
+  }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, refreshProjects, showToast]);
 
-  // debounced autosave
+  // debounced autosave (metadata only — video blob is saved once on load)
   useEffect(() => {
     if (!s.file || !s.projectId) return;
     if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => void saveNow(), 1200);
+    saveTimer = setTimeout(() => void saveNow(false), 1200);
     return () => {
       if (saveTimer) clearTimeout(saveTimer);
     };
-  }, [s.cuts, s.transcript, s.captions, s.settings, s.name, s.file, s.projectId, saveNow]);
+  }, [s.cuts, s.transcript, s.captions, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
 
   const openProject = useCallback(
     async (id: string) => {
@@ -441,6 +781,26 @@ export default function StudioApp() {
         urlRef.current = url;
         file = new File([blob], p.fileName || `${p.name}.mp4`, { type: blob.type || "video/mp4" });
       }
+      createdAtRef.current = p.createdAt || Date.now();
+      savedVideoKeyRef.current = file ? `${p.id}::${getFileFingerprint(file)}` : null;
+
+      // Restore cached AI blueprint if present (0 repeat API calls)
+      let aiBlueprint: AIBlueprint | null = p.aiBlueprint ?? null;
+      let aiWords: AIWordTimestamp[] = [];
+      let aiProvider: string | null = null;
+      if (p.fileFingerprint || file) {
+        try {
+          const cached = await getAICache(p.id, p.fileFingerprint ?? getFileFingerprint(file!));
+          if (cached) {
+            aiBlueprint = aiBlueprint ?? cached.blueprint;
+            aiWords = cached.words;
+            aiProvider = `${cached.provider} (cached)`;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+
       rmsRef.current = null;
       setS((prev) => ({
         ...prev,
@@ -451,10 +811,13 @@ export default function StudioApp() {
         duration: p.duration,
         cuts: p.cuts,
         transcript: p.transcript,
+        transcriptWords: aiWords,
         captions: p.captions,
         captionsOn: p.captions.length > 0,
-        settings: p.settings,
+        settings: { ...DEFAULT_SETTINGS, ...p.settings },
         analysis: null,
+        aiBlueprint,
+        aiProvider,
         exportResult: null,
         relinkMode: !file,
       }));
@@ -624,6 +987,9 @@ export default function StudioApp() {
       loadFile,
       relinkFile,
       analyze,
+      runAIMagicCut,
+      applyPreset,
+      applyBRollCuts,
       setSettings: (p) => setS((prev) => ({ ...prev, settings: { ...prev.settings, ...p } })),
       recomputeSilence,
       acceptSilence: () => {
@@ -665,7 +1031,7 @@ export default function StudioApp() {
       setPlaying,
       exportNow,
       cancelExport,
-      saveNow,
+      saveNow: () => saveNow(false),
       openProject,
       removeProject,
       refreshProjects,
@@ -679,7 +1045,7 @@ export default function StudioApp() {
       rename: (n: string) => setS((prev) => ({ ...prev, name: n })),
     }),
     [
-      s, loadFile, relinkFile, analyze, recomputeSilence, mutateCuts, undo, transcribe, detectFillersRetakes,
+      s, loadFile, relinkFile, analyze, runAIMagicCut, applyPreset, applyBRollCuts, recomputeSilence, mutateCuts, undo, transcribe, detectFillersRetakes,
       rebuildCaptions, setCueText, setCueTime, removeCue, addCue, importSrt, downloadSrt, downloadVtt,
       seek, togglePlay, togglePreviewCuts, setCaptionsOn, setCurrentTime, setPlaying, exportNow, cancelExport,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
@@ -740,7 +1106,7 @@ export default function StudioApp() {
     <Ctx.Provider value={api}>
       {/* mobile: clean stacked, page scrolls · lg: locked split-pane, no page scroll */}
       <div className="min-h-screen lg:h-screen flex flex-col bg-ink text-cream">
-        <StudioHeader />
+        <StudioHeader onOpenSettings={() => setSettingsOpen(true)} />
         {!s.file && !s.videoUrl ? (
           <Uploader />
         ) : (
@@ -753,22 +1119,40 @@ export default function StudioApp() {
           </div>
         )}
         {s.toast && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-panel2 border border-line rounded-xl px-4 py-2.5 text-sm shadow-xl max-w-[90vw]">
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-panel2 border border-line rounded-xl px-4 py-2.5 text-sm shadow-xl max-w-[90vw]"
+          >
             {s.toast}
           </div>
         )}
+        <SettingsModal
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={showToast}
+        />
+        <SignInPromptModal
+          open={signInPromptOpen}
+          configured={authConfigured}
+          onClose={() => setSignInPromptOpen(false)}
+          onSignIn={() => void signInWithGoogle()}
+          onLocalFallback={() => {
+            if (s.file && !s.analysis) void analyze();
+          }}
+        />
       </div>
     </Ctx.Provider>
   );
 }
 
-function StudioHeader() {
-  const { s, undo, togglePreviewCuts, saveNow, doMicroCut, rename } = useStudio();
+function StudioHeader({ onOpenSettings }: { onOpenSettings: () => void }) {
+  const { s, undo, togglePreviewCuts, saveNow, doMicroCut, rename, runAIMagicCut } = useStudio();
   const activeCuts = s.cuts.filter((c) => !c.disabled).length;
   const kept = keepSegments(s.cuts, s.duration).reduce((a, k) => a + (k.end - k.start), 0);
   const noVideo = !s.file && !s.videoUrl;
   return (
-    <header className="glass h-14 shrink-0 flex items-center gap-3 px-4 z-40">
+    <header className="glass h-14 shrink-0 flex items-center gap-2.5 px-4 z-40">
       <a href="/" className="flex items-center gap-2 shrink-0">
         <img src="/icon.svg" alt="ZeroCut" className="w-7 h-7" />
         <span className="font-display font-bold hidden sm:inline">Zero<span className="text-accent">Cut</span></span>
@@ -777,20 +1161,33 @@ function StudioHeader() {
       <input
         value={s.name}
         onChange={(e) => rename(e.target.value)}
-        className="bg-transparent border border-line rounded-lg px-2.5 py-1.5 text-sm font-medium focus:outline-none focus:border-accent w-44 sm:w-64"
+        className="bg-transparent border border-line rounded-lg px-2.5 py-1.5 text-sm font-medium focus:outline-none focus:border-accent w-36 sm:w-56"
         aria-label="Project name"
       />
-      <div className="hidden md:flex items-center gap-2 text-xs text-dune-400">
-        <span className="chip rounded-md px-2 py-1">{fmtTime(s.duration)}</span>
-        <span className="chip rounded-md px-2 py-1">{activeCuts} {activeCuts === 1 ? "cut" : "cuts"}</span>
-        <span className="chip rounded-md px-2 py-1 text-keep">final {fmtTime(kept)}</span>
+      <div className="hidden xl:flex items-center gap-2 text-xs text-dune-400">
+        <span className="chip rounded-md px-2 py-1 font-mono tabular-nums">{fmtTime(s.duration)}</span>
+        <span className="chip rounded-md px-2 py-1 font-mono tabular-nums">{activeCuts} {activeCuts === 1 ? "cut" : "cuts"}</span>
+        <span className="chip rounded-md px-2 py-1 text-keep font-mono tabular-nums">final {fmtTime(kept)}</span>
       </div>
       <div className="flex-1" />
+      <button
+        onClick={() => void runAIMagicCut()}
+        disabled={noVideo || s.aiAnalyzing.active}
+        aria-label="Run AI Magic Cut"
+        className="btn-accent px-3 py-1.5 text-xs flex items-center gap-1.5 disabled:opacity-40"
+      >
+        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true">
+          <path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7L12 2z" />
+        </svg>
+        <span className="hidden sm:inline">
+          {s.aiAnalyzing.active ? `${s.aiAnalyzing.pct}%` : "AI Magic Cut"}
+        </span>
+      </button>
       <button
         onClick={undo}
         disabled={!s.canUndo}
         aria-label="Undo last cut (Z)"
-        className="chip rounded-lg px-3 py-1.5 text-xs disabled:opacity-40 hover:border-accent"
+        className="chip rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 hover:border-accent"
       >
         Undo
       </button>
@@ -798,24 +1195,35 @@ function StudioHeader() {
         onClick={doMicroCut}
         disabled={noVideo}
         aria-label="Jump cut at playhead (D)"
-        className="chip rounded-lg px-3 py-1.5 text-xs hover:border-accent disabled:opacity-40 disabled:hover:border-line hidden sm:block"
+        className="chip rounded-lg px-2.5 py-1.5 text-xs hover:border-accent disabled:opacity-40 disabled:hover:border-line hidden sm:block"
       >
         Jump cut
       </button>
       <button
         onClick={togglePreviewCuts}
-        className={`rounded-lg px-3 py-1.5 text-xs font-bold border ${s.previewCuts ? "bg-accent text-ink border-accent" : "chip text-dune-400"}`}
+        className={`rounded-lg px-2.5 py-1.5 text-xs font-bold border hidden md:block ${s.previewCuts ? "bg-accent text-ink border-accent" : "chip text-dune-400"}`}
         aria-label="Preview with cuts applied (C)"
       >
-        Preview cuts {s.previewCuts ? "ON" : "OFF"}
+        {s.previewCuts ? "After" : "Before"}
       </button>
       <button
         onClick={() => void saveNow()}
         disabled={noVideo}
         aria-label="Save project locally"
-        className="chip rounded-lg px-3 py-1.5 text-xs hover:border-accent disabled:opacity-40 disabled:hover:border-line"
+        className="chip rounded-lg px-2.5 py-1.5 text-xs hover:border-accent disabled:opacity-40 disabled:hover:border-line"
       >
         Save
+      </button>
+      <button
+        onClick={onOpenSettings}
+        aria-label="Open Studio Settings"
+        title="Settings"
+        className="chip rounded-lg w-8 h-8 grid place-items-center text-dune-300 hover:text-cream hover:border-accent"
+      >
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" />
+        </svg>
       </button>
       <div className="h-6 w-px bg-line hidden md:block" />
       <AuthButton variant="dark" />

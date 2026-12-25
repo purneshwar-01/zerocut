@@ -166,3 +166,39 @@ create policy projects_delete_own on public.projects
 drop policy if exists usage_logs_select_own on public.usage_logs;
 create policy usage_logs_select_own on public.usage_logs
   for select using (auth.uid() = user_id);
+
+-- ============================================================
+-- Phase 1 security locks — least privilege enforcement
+-- Prevent anon/authenticated clients from invoking deduct_credit
+-- directly or escalating their own plan column.
+-- ============================================================
+REVOKE ALL ON FUNCTION public.deduct_credit(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.deduct_credit(uuid) TO service_role;
+
+REVOKE UPDATE (plan) ON public.users FROM authenticated, anon;
+
+-- ============================================================
+-- Atomic credit refund RPC (service_role only).
+-- Call from the API worker if all AI providers fail after deduction.
+-- Returns the updated balance (or NULL if the credits row is missing).
+-- ============================================================
+create or replace function public.refund_credit(p_user_id uuid)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  new_balance int;
+begin
+  update public.credits
+  set balance = balance + 1, updated_at = now()
+  where user_id = p_user_id
+  returning balance into new_balance;
+
+  return new_balance;
+end;
+$$;
+
+REVOKE ALL ON FUNCTION public.refund_credit(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.refund_credit(uuid) TO service_role;

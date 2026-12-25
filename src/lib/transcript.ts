@@ -150,41 +150,79 @@ export function parseSrt(content: string): CaptionCue[] {
 }
 
 const srtTime = (s: number): string => {
-  const ms = Math.floor((s % 1) * 1000);
-  const sec = Math.floor(s) % 60;
-  const min = Math.floor(s / 60) % 60;
-  const hr = Math.floor(s / 3600);
+  const safe = Math.max(0, s);
+  const ms = Math.floor((safe % 1) * 1000);
+  const sec = Math.floor(safe) % 60;
+  const min = Math.floor(safe / 60) % 60;
+  const hr = Math.floor(safe / 3600);
   return `${String(hr).padStart(2, "0")}:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
 };
 
-export function buildSrt(cues: CaptionCue[], cutsRemoved: { start: number; end: number }[]): string {
-  // Shift cue times by removed cut time so the SRT matches the exported video.
-  const shifted = cues.map((c) => {
-    let s = c.start;
-    let e = c.end;
-    for (const cut of cutsRemoved) {
-      if (cut.end <= s) { s -= cut.end - cut.start; e -= cut.end - cut.start; }
-      else if (cut.start < e) { // partial overlap: clamp
-        s = Math.max(cut.start, s - Math.max(0, cut.end - s));
-        e = Math.max(s, Math.min(cut.start, e));
-      }
+/** Merge & sort unshifted cut intervals so projection has zero drift. */
+function normalizeCutIntervals(cuts: { start: number; end: number }[]): { start: number; end: number }[] {
+  const sorted = cuts
+    .filter((c) => isFinite(c.start) && isFinite(c.end) && c.end > c.start)
+    .map((c) => ({ start: Math.max(0, c.start), end: Math.max(0, c.end) }))
+    .sort((a, b) => a.start - b.start);
+  const merged: { start: number; end: number }[] = [];
+  for (const c of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && c.start <= last.end + 0.001) {
+      if (c.end > last.end) last.end = c.end;
+    } else {
+      merged.push(c);
     }
-    return { ...c, start: Math.max(0, s), end: Math.max(0.2, e) };
-  });
+  }
+  return merged;
+}
+
+/** Map an original timeline timestamp onto the exported (cut-removed) timeline. */
+function projectTimestamp(t: number, mergedCuts: { start: number; end: number }[]): number {
+  let removed = 0;
+  for (const cut of mergedCuts) {
+    if (cut.end <= t) {
+      removed += cut.end - cut.start;
+    } else if (cut.start < t) {
+      removed += t - cut.start;
+      break;
+    } else {
+      break;
+    }
+  }
+  return Math.max(0, t - removed);
+}
+
+/** Shift caption cues accurately against original unshifted cut intervals (zero progressive drift). */
+export function shiftCuesForCuts(
+  cues: CaptionCue[],
+  cutsRemoved: { start: number; end: number }[]
+): CaptionCue[] {
+  const merged = normalizeCutIntervals(cutsRemoved);
+  const shifted: CaptionCue[] = [];
+  for (const c of cues) {
+    if (!c.text.trim()) continue;
+    const start = merged.length ? projectTimestamp(c.start, merged) : Math.max(0, c.start);
+    const end = merged.length ? projectTimestamp(c.end, merged) : Math.max(0, c.end);
+    // Drop cues fully deleted by cuts (or collapsing under 50ms)
+    if (end - start < 0.05) continue;
+    shifted.push({ ...c, start, end });
+  }
+  return shifted.sort((a, b) => a.start - b.start);
+}
+
+export function buildSrt(cues: CaptionCue[], cutsRemoved: { start: number; end: number }[] = []): string {
+  const shifted = shiftCuesForCuts(cues, cutsRemoved);
   return shifted
-    .filter((c) => c.end > c.start && c.text.trim())
-    .sort((a, b) => a.start - b.start)
     .map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`)
     .join("\n");
 }
 
-export function buildVtt(cues: CaptionCue[]): string {
+export function buildVtt(cues: CaptionCue[], cutsRemoved: { start: number; end: number }[] = []): string {
   const srtTimeVtt = (s: number): string => srtTime(s).replace(",", ".");
+  const shifted = shiftCuesForCuts(cues, cutsRemoved);
   return (
     "WEBVTT\n\n" +
-    cues
-      .filter((c) => c.text.trim())
-      .sort((a, b) => a.start - b.start)
+    shifted
       .map((c, i) => `${i + 1}\n${srtTimeVtt(c.start)} --> ${srtTimeVtt(c.end)}\n${c.text}\n`)
       .join("\n")
   );

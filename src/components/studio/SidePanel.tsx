@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments } from "@/lib/cuts";
-import { fmtBytes, fmtTime } from "@/lib/types";
+import { PACING_PRESETS, fmtBytes, fmtTime } from "@/lib/types";
 import { MODEL_INFO, type WhisperModel } from "@/lib/transcript";
-import type { CaptionStyleName, Cut } from "@/lib/types";
+import type { CaptionStyleName, Cut, PacingPresetId } from "@/lib/types";
 
 const TABS = ["Cuts", "Words", "Captions", "Export", "Library"] as const;
 type Tab = (typeof TABS)[number];
@@ -41,7 +41,21 @@ export default function SidePanel() {
 /* ---------------- Cuts ---------------- */
 
 function CutsTab() {
-  const { s, analyze, setSettings, recomputeSilence, clearCuts, toggleCut, removeCut, seek, undo } = useStudio();
+  const {
+    s,
+    analyze,
+    runAIMagicCut,
+    applyPreset,
+    applyBRollCuts,
+    setSettings,
+    recomputeSilence,
+    clearCuts,
+    toggleCut,
+    removeCut,
+    seek,
+    undo,
+    showToast,
+  } = useStudio();
   const active = s.cuts.filter((c) => !c.disabled);
   const totalCut = active.reduce((a, c) => a + (c.end - c.start), 0);
   const keptTotal = Math.max(0, s.duration - totalCut);
@@ -50,7 +64,7 @@ function CutsTab() {
     <div className="mb-3">
       <div className="flex justify-between text-xs mb-1.5">
         <span className="text-dune-400">{label}</span>
-        <span className="text-accent font-mono">{fmt(value)}</span>
+        <span className="text-accent font-mono tabular-nums">{fmt(value)}</span>
       </div>
       <input
         type="range"
@@ -65,6 +79,11 @@ function CutsTab() {
     </div>
   );
 
+  const copyText = (text: string, label: string) => {
+    void navigator.clipboard?.writeText(text);
+    showToast(`${label} copied`);
+  };
+
   return (
     <div>
       <div className="grid grid-cols-3 gap-2 mb-4">
@@ -73,31 +92,158 @@ function CutsTab() {
         <Stat label="Final" value={fmtTime(keptTotal)} tone="keep" />
       </div>
 
-      {!s.analyzing.active && !s.analysis && (
-        <button onClick={() => void analyze()} className="btn-primary w-full text-white font-semibold rounded-xl py-2.5 text-sm">
-          Analyze audio — find dead air
-        </button>
-      )}
-      {s.analyzing.active && (
-        <div className="mb-4">
-          <div className="h-2 rounded-full bg-panel2 overflow-hidden mb-2">
-            <div className="h-full bg-accent transition-all" style={{ width: `${s.analyzing.pct}%` }} />
+      {/* Primary AI Magic Cut + Local Silence Cut actions */}
+      <div className="space-y-2 mb-4">
+        {!s.aiAnalyzing.active ? (
+          <button
+            onClick={() => void runAIMagicCut()}
+            disabled={!s.file}
+            className="btn-accent w-full rounded-xl py-2.5 text-sm flex items-center justify-center gap-2 disabled:opacity-40"
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor" aria-hidden="true">
+              <path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7L12 2z" />
+            </svg>
+            {s.aiBlueprint ? "AI Magic Cut (cached)" : "AI Magic Cut — retakes, fillers & captions"}
+          </button>
+        ) : (
+          <div className="card p-3">
+            <div className="h-2 rounded-full bg-panel2 overflow-hidden mb-1.5">
+              <div className="h-full bg-accent transition-all" style={{ width: `${s.aiAnalyzing.pct}%` }} />
+            </div>
+            <p className="text-xs text-dune-300 font-mono">{s.aiAnalyzing.stage} {s.aiAnalyzing.pct}%</p>
           </div>
-          <p className="text-xs text-dune-400">{s.analyzing.stage} {s.analyzing.pct}%</p>
+        )}
+
+        {!s.analyzing.active && !s.analysis && (
+          <button onClick={() => void analyze()} className="chip w-full font-semibold rounded-xl py-2.5 text-xs hover:border-accent">
+            Analyze audio locally — find dead air (free)
+          </button>
+        )}
+        {s.analyzing.active && (
+          <div>
+            <div className="h-2 rounded-full bg-panel2 overflow-hidden mb-2">
+              <div className="h-full bg-accent transition-all" style={{ width: `${s.analyzing.pct}%` }} />
+            </div>
+            <p className="text-xs text-dune-400">{s.analyzing.stage} {s.analyzing.pct}%</p>
+          </div>
+        )}
+      </div>
+
+      {/* Silent / B-Roll Mode card */}
+      {s.analysis?.bRoll?.isSilentBRoll && (
+        <div className="mb-4 rounded-xl border border-gold/50 bg-gold/10 p-3">
+          <div className="text-[11px] font-bold uppercase tracking-widest text-gold mb-1">
+            Silent / B-Roll Mode
+          </div>
+          <p className="text-xs text-dune-200 leading-relaxed mb-2.5">
+            {s.analysis.bRoll.reason}
+          </p>
+          <button
+            onClick={applyBRollCuts}
+            className="w-full rounded-lg border border-gold bg-panel2 hover:bg-gold/20 text-gold text-xs font-bold py-2 transition-colors"
+          >
+            Apply beat-sync / energy pacing ({s.analysis.bRoll.suggestedCuts.length} cuts)
+          </button>
         </div>
       )}
 
+      {/* 3 One-Click Pacing Presets */}
+      <Section title="Pacing preset">
+        <div className="grid grid-cols-3 gap-2">
+          {(["chill", "balanced", "aggressive"] as PacingPresetId[]).map((id) => {
+            const p = PACING_PRESETS[id];
+            const selected = s.settings.pacingPreset === id;
+            return (
+              <button
+                key={id}
+                onClick={() => applyPreset(id)}
+                className={`rounded-lg px-2 py-2 text-left transition-colors ${
+                  selected ? "bg-accent text-ink border border-accent" : "chip hover:border-accent"
+                }`}
+              >
+                <div className="text-xs font-bold">{p.label}</div>
+                <div className={`text-[10px] font-mono tabular-nums ${selected ? "text-ink/80" : "text-dune-500"}`}>
+                  {p.paddingMs}ms · {p.crossfadeMs}ms
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </Section>
+
       {s.analysis && (
-        <>
-          <Section title="Silence detection" right={<button onClick={recomputeSilence} className="text-[11px] text-accent hover:underline">recompute</button>}>
-            {slider("Sensitivity", s.settings.sensitivity, 1, 10, 1, (v) => `${v}/10`, () => recomputeSilence(), (v) => setSettings({ sensitivity: v }))}
-            {slider("Min silence", s.settings.minSilenceMs, 200, 2000, 50, (v) => `${v} ms`, () => recomputeSilence(), (v) => setSettings({ minSilenceMs: v }))}
-            {slider("Keep padding", s.settings.paddingMs, 0, 400, 20, (v) => `${v} ms`, () => recomputeSilence(), (v) => setSettings({ paddingMs: v }))}
-            <div className="flex items-center gap-2 text-[11px] text-dune-500 mb-1">
-              <span>Sliders apply when you release or hit recompute.</span>
-            </div>
-          </Section>
-        </>
+        <Section title="Silence detection" right={<button onClick={recomputeSilence} className="text-[11px] text-accent hover:underline">recompute</button>}>
+          {slider("Sensitivity (10 = most aggressive)", s.settings.sensitivity, 1, 10, 1, (v) => `${v}/10`, () => recomputeSilence(), (v) => setSettings({ sensitivity: v, pacingPreset: undefined }))}
+          {slider("Min silence", s.settings.minSilenceMs, 200, 2000, 50, (v) => `${v} ms`, () => recomputeSilence(), (v) => setSettings({ minSilenceMs: v, pacingPreset: undefined }))}
+          {slider("Audio padding", s.settings.paddingMs, 40, 60, 5, (v) => `${v} ms`, () => recomputeSilence(), (v) => setSettings({ paddingMs: v, pacingPreset: undefined }))}
+          <div className="flex items-center justify-between text-[11px] text-dune-500 mb-1">
+            <span>Micro-crossfade metadata</span>
+            <span className="font-mono text-dune-300">{s.settings.crossfadeMs ?? 8} ms (prevents clicks)</span>
+          </div>
+        </Section>
+      )}
+
+      {/* AI Hook + Copy Pack summary when available */}
+      {s.aiBlueprint && (
+        <Section
+          title="AI Hook & Copy Pack"
+          right={
+            s.aiProvider ? (
+              <span className="text-[10px] font-mono text-dune-500 truncate max-w-[160px]" title={s.aiProvider}>
+                {s.aiProvider}
+              </span>
+            ) : undefined
+          }
+        >
+          <div className="rounded-xl border border-line bg-panel2 p-3 space-y-2.5 text-xs">
+            {s.aiBlueprint.hook_text && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[10px] uppercase tracking-widest text-gold font-bold">Opening hook</span>
+                  <button onClick={() => copyText(s.aiBlueprint!.hook_text, "Hook")} className="text-[10px] text-accent hover:underline">copy</button>
+                </div>
+                <div className="font-semibold text-cream">{s.aiBlueprint.hook_text}</div>
+              </div>
+            )}
+            {s.aiBlueprint.copy_pack.titles.length > 0 && (
+              <div>
+                <span className="block text-[10px] uppercase tracking-widest text-dune-400 font-bold mb-1">Titles</span>
+                <ul className="space-y-1">
+                  {s.aiBlueprint.copy_pack.titles.map((title, i) => (
+                    <li key={i} className="flex items-start justify-between gap-2 text-dune-200">
+                      <span>{title}</span>
+                      <button onClick={() => copyText(title, "Title")} className="text-[10px] text-accent shrink-0 hover:underline">copy</button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {s.aiBlueprint.copy_pack.caption && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[10px] uppercase tracking-widest text-dune-400 font-bold">Caption</span>
+                  <button
+                    onClick={() =>
+                      copyText(
+                        `${s.aiBlueprint!.copy_pack.caption}\n\n${s.aiBlueprint!.copy_pack.hashtags.join(" ")}`.trim(),
+                        "Caption & hashtags"
+                      )
+                    }
+                    className="text-[10px] text-accent hover:underline"
+                  >
+                    copy all
+                  </button>
+                </div>
+                <p className="text-dune-300 leading-relaxed">{s.aiBlueprint.copy_pack.caption}</p>
+                {s.aiBlueprint.copy_pack.hashtags.length > 0 && (
+                  <p className="text-[11px] font-mono text-dune-500 mt-1 break-words">
+                    {s.aiBlueprint.copy_pack.hashtags.join(" ")}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </Section>
       )}
 
       <Section title={`Cut list (${active.length})`} right={
@@ -106,7 +252,7 @@ function CutsTab() {
           <button onClick={() => clearCuts()} className="text-[11px] text-cut hover:underline">clear all</button>
         </span>
       }>
-        {active.length === 0 && <p className="text-xs text-dune-500">No cuts yet. Analyze the audio or drag on the timeline.</p>}
+        {active.length === 0 && <p className="text-xs text-dune-500">No cuts yet. Analyze the audio, run AI Magic Cut, or drag on the timeline.</p>}
         <div className="space-y-1.5">
           {s.cuts.map((c) => (
             <CutRow key={c.id} cut={c} onJump={() => seek(Math.max(0, c.start - 1))} onToggle={() => toggleCut(c.id)} onRemove={() => removeCut(c.id)} />
@@ -124,16 +270,17 @@ function CutRow({ cut, onJump, onToggle, onRemove }: { cut: Cut; onJump: () => v
     retake: "text-cut",
     manual: "text-dune-300",
     highlight: "text-accent",
+    broll: "text-gold",
   };
   return (
     <div className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs ${cut.disabled ? "opacity-40" : "bg-panel2"}`}>
-      <span className={`font-semibold ${color[cut.kind]}`}>{cut.label ?? cut.kind}</span>
-      <span className="font-mono text-dune-500">{fmtTime(cut.start, true)}–{fmtTime(cut.end, true)}</span>
-      <span className="text-dune-600">{(cut.end - cut.start).toFixed(1)}s</span>
+      <span className={`font-semibold truncate max-w-[120px] ${color[cut.kind]}`}>{cut.label ?? cut.kind}</span>
+      <span className="font-mono tabular-nums text-dune-500">{fmtTime(cut.start, true)}–{fmtTime(cut.end, true)}</span>
+      <span className="text-dune-600 font-mono tabular-nums">{(cut.end - cut.start).toFixed(1)}s</span>
       <div className="flex-1" />
-      <button onClick={onJump} className="text-accent hover:underline" title="Jump here">→</button>
-      <button onClick={onToggle} className="text-dune-400 hover:text-white" title={cut.disabled ? "Enable cut" : "Disable cut"}>{cut.disabled ? "○" : "◉"}</button>
-      <button onClick={onRemove} className="text-cut hover:underline" title="Delete cut">✕</button>
+      <button onClick={onJump} className="text-accent hover:underline" title="Jump here" aria-label="Jump to cut">→</button>
+      <button onClick={onToggle} className="text-dune-400 hover:text-white" title={cut.disabled ? "Enable cut" : "Disable cut"} aria-label={cut.disabled ? "Enable cut" : "Disable cut"}>{cut.disabled ? "○" : "◉"}</button>
+      <button onClick={onRemove} className="text-cut hover:underline" title="Delete cut" aria-label="Delete cut">✕</button>
     </div>
   );
 }

@@ -15,3 +15,10 @@ SUPABASE_JWT_SECRET=your-jwt-secret
 
 # CORS: extra allowed origin (the frontend origin), e.g.
 ALLOWED_ORIGIN=http://localhost:5173
+
+# AI provider secrets (Phase 2 — set via `wrangler secret put <NAME>` in prod)
+# NEVER commit real keys or expose them to the frontend.
+GROQ_API_KEY=your-groq-api-key
+GEMINI_API_KEY=your-gemini-api-key
+OPENROUTER_API_KEY=your-openrouter-api-key
+CEREBRAS_API_KEY=your-cerebras-api-key
