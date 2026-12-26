@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments, mergeCuts } from "@/lib/cuts";
 import { fmtTime, clampCaptionPos, normalizeCaptionPos } from "@/lib/types";
-import type { CaptionCoords, CaptionStyleName } from "@/lib/types";
+import type { BrollClip, CaptionCoords, CaptionStyleName } from "@/lib/types";
 import {
   buildZoomEvents,
   captionFontFamily,
@@ -200,6 +200,14 @@ export default function StudioPlayer() {
     [s.previewCuts, outputTime, s.settings, s.aiBlueprint?.hook_text]
   );
 
+  const activeBroll = useMemo(
+    () =>
+      s.previewCuts
+        ? s.brollClips.find((b) => s.currentTime >= b.start && s.currentTime <= b.end) ?? null
+        : null,
+    [s.previewCuts, s.brollClips, s.currentTime]
+  );
+
   const jump = (dir: 1 | -1) => {
     const t = videoRef.current?.currentTime ?? 0;
     if (dir === 1) {
@@ -267,6 +275,15 @@ export default function StudioPlayer() {
             onClick={togglePlay}
             playsInline
           />
+
+          {/* Active B-Roll Cutaway / Floating Card (muted, captions sit ON TOP) */}
+          {activeBroll && (
+            <BrollPreviewLayer
+              clip={activeBroll}
+              currentTime={s.currentTime}
+              playing={s.playing}
+            />
+          )}
 
           {/* Flashing skip feedback pill */}
           {skipFlashLabel && (
@@ -413,6 +430,76 @@ export default function StudioPlayer() {
       </div>
     </div>
   );
+}
+
+function BrollPreviewLayer({
+  clip,
+  currentTime,
+  playing,
+}: {
+  clip: BrollClip;
+  currentTime: number;
+  playing: boolean;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const localTime = Math.max(0, currentTime - clip.start);
+  const dur = Math.max(0.5, clip.end - clip.start);
+  const imgScale = 1 + Math.min(1, localTime / dur) * 0.07;
+
+  useEffect(() => {
+    const v = ref.current;
+    if (!v || clip.mediaType !== "video") return;
+    const sync = () => {
+      const vDur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const target = vDur > 0 ? localTime % vDur : localTime;
+      if (Math.abs(v.currentTime - target) > (playing ? 0.22 : 0.04)) {
+        try {
+          v.currentTime = target;
+        } catch {
+          /* ignore seek error before metadata */
+        }
+      }
+      if (playing && v.paused) void v.play().catch(() => undefined);
+      if (!playing && !v.paused) v.pause();
+    };
+    if (v.readyState >= 1) sync();
+    else v.addEventListener("loadedmetadata", sync, { once: true });
+    return () => v.removeEventListener("loadedmetadata", sync);
+  }, [clip.id, clip.mediaType, localTime, playing]);
+
+  const inner =
+    clip.mediaType === "image" ? (
+      <img
+        crossOrigin="anonymous"
+        src={clip.url}
+        alt={clip.query || "B-roll"}
+        className="w-full h-full object-cover pointer-events-none"
+        style={{ transform: `scale(${imgScale})` }}
+      />
+    ) : (
+      <video
+        ref={ref}
+        crossOrigin="anonymous"
+        src={clip.url}
+        muted
+        playsInline
+        loop
+        className="w-full h-full object-cover pointer-events-none"
+      />
+    );
+
+  if (clip.layout === "card") {
+    return (
+      <div
+        className="absolute left-1/2 -translate-x-1/2 w-[74%] max-h-[42%] aspect-video rounded-xl overflow-hidden border-2 border-ink pointer-events-none"
+        style={{ top: "10%", boxShadow: "4px 4px 0 0 #171410" }}
+      >
+        {inner}
+      </div>
+    );
+  }
+
+  return <div className="absolute inset-0 overflow-hidden pointer-events-none">{inner}</div>;
 }
 
 function SafeZoneOverlay({ ratio }: { ratio: "original" | "9:16" | "1:1" | "16:9" }) {

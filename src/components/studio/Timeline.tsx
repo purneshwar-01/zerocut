@@ -1,19 +1,23 @@
 "use client";
 
-/* Multi-Track Visual Timeline (Sprint 1B):
-   - Fixes Playhead Bug: dedicated Top Time Ruler + draggable Playhead Handle ALWAYS scrub
-   - Tool Mode toggle: Scrub / Select (V) default vs Cut / Razor (C) — or Shift+Drag
-   - Timeline Zoom slider (1x–6x) with smooth horizontal scrolling + "+ Zoom" button
-   - 3 synced interactive tracks:
+/* Multi-Track Visual Timeline (Sprint 2B):
+   - Top Time Ruler + draggable Playhead Handle ALWAYS scrub
+   - Tool Mode toggle: Scrub (V) vs Cut (C) — or Shift+Drag
+   - Timeline Zoom slider (1x–6x) + "+ Zoom"
+   - 4 synced tracks:
      1. Video + Waveform + Kept/Cut regions + draggable gold diamond Zoom keyframes
-     2. Captions (clickable pill blocks -> seeks & opens Step 2 Captions)
-     3. Audio & SFX (background music bar + SFX tick markers aligned with zoom/hook) */
+     2. B-ROLL (warm gold #e8a33d blocks with thumbnail, click for Layout/Swap/Trim/Delete popover)
+     3. Captions (clickable pill blocks -> seeks & opens Step 2 Captions)
+     4. Audio & SFX (background music bar + SFX tick markers)
+   - Bottom minimal CapCut-style "+ Add" bar: "+ Add B-Roll" (Stock Pexels / Upload Local) & "+ Add Audio" */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments } from "@/lib/cuts";
-import { fmtTime } from "@/lib/types";
+import { fmtTime, uid } from "@/lib/types";
+import type { BrollStockItem } from "@/lib/types";
 import { MUSIC_TRACKS } from "@/lib/audioStudio";
+import { getProxiedBrollUrl, searchBrollStock } from "@/lib/aiClient";
 
 export default function Timeline() {
   const {
@@ -25,15 +29,25 @@ export default function Timeline() {
     setTimelineZoom,
     setSelectedCueId,
     setSelectedZoomIdx,
+    setSelectedBrollId,
+    addBrollClip,
+    updateBrollClip,
+    removeBrollClip,
+    addLocalBrollFile,
+    uploadCustomMusic,
     setActiveStep,
     addZoomAt,
     updateZoomTime,
     removeZoom,
+    showToast,
   } = useStudio();
 
   const innerRef = useRef<HTMLDivElement>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
   const [cutDrag, setCutDrag] = useState<{ aPct: number; bPct: number; aSec: number; bSec: number } | null>(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [swapOpen, setSwapOpen] = useState(false);
   const scrubbingRef = useRef(false);
   const cutDragStartRef = useRef<number | null>(null);
   const draggingZoomIdxRef = useRef<number | null>(null);
@@ -47,8 +61,15 @@ export default function Timeline() {
     () => MUSIC_TRACKS.find((t) => t.id === s.settings.musicTrackId),
     [s.settings.musicTrackId]
   );
+  const selectedBroll = useMemo(
+    () => s.brollClips.find((b) => b.id === s.selectedBrollId) ?? null,
+    [s.brollClips, s.selectedBrollId]
+  );
 
-  // Convert clientX anywhere inside innerRef into timeline seconds
+  useEffect(() => {
+    setSwapOpen(false);
+  }, [s.selectedBrollId]);
+
   const timeFromClientX = useCallback(
     (clientX: number): number => {
       const el = innerRef.current;
@@ -60,14 +81,13 @@ export default function Timeline() {
     [s.duration]
   );
 
-  // Draw crisp waveform + cut/keep tint inside Track 1 canvas
   const drawWaveform = useCallback(() => {
     const canvas = waveCanvasRef.current;
     const inner = innerRef.current;
     if (!canvas || !inner) return;
     const dpr = window.devicePixelRatio || 1;
     const W = Math.max(1, inner.clientWidth);
-    const H = Math.max(1, canvas.clientHeight || 52);
+    const H = Math.max(1, canvas.clientHeight || 48);
     if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
       canvas.width = Math.round(W * dpr);
       canvas.height = Math.round(H * dpr);
@@ -80,7 +100,6 @@ export default function Timeline() {
     ctx.fillStyle = "#171410";
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle green kept background strip
     for (const k of keeps) {
       const x0 = (k.start / dur) * W;
       const x1 = (k.end / dur) * W;
@@ -88,7 +107,6 @@ export default function Timeline() {
       ctx.fillRect(x0, 0, Math.max(1, x1 - x0), H);
     }
 
-    // Waveform peaks
     const peaks = s.analysis?.peaks;
     if (peaks && peaks.length > 0) {
       ctx.fillStyle = "#857a63";
@@ -105,7 +123,6 @@ export default function Timeline() {
       ctx.fillText("Run Smart Cut (Step 1) to render audio waveform", 14, H / 2 + 4);
     }
 
-    // Red / gold cut overlays
     for (const c of activeCuts) {
       const x0 = (c.start / dur) * W;
       const x1 = (c.end / dur) * W;
@@ -130,7 +147,6 @@ export default function Timeline() {
     return () => ro.disconnect();
   }, [drawWaveform, s.timelineZoom]);
 
-  // Global pointer handlers for ruler scrubbing & zoom diamond dragging
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       if (scrubbingRef.current) {
@@ -151,7 +167,6 @@ export default function Timeline() {
     };
   }, [seek, timeFromClientX, updateZoomTime]);
 
-  // Tick marks along ruler
   const ticks = useMemo(() => {
     if (s.duration <= 0) return [];
     const count = Math.max(6, Math.round(8 * s.timelineZoom));
@@ -163,7 +178,6 @@ export default function Timeline() {
   }, [s.duration, s.timelineZoom]);
 
   const onTrack1PointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Only create cuts when Cut (C) tool is active OR Shift+Drag! Otherwise scrub cleanly.
     const wantsCut = s.timelineTool === "cut" || e.shiftKey;
     const t = timeFromClientX(e.clientX);
     if (!wantsCut) {
@@ -192,11 +206,8 @@ export default function Timeline() {
     const end = timeFromClientX(e.clientX);
     const a = Math.min(start, end);
     const b = Math.max(start, end);
-    if (b - a > 0.08) {
-      addRegionCut(a, b);
-    } else {
-      seek(end);
-    }
+    if (b - a > 0.08) addRegionCut(a, b);
+    else seek(end);
   };
 
   const onTrack1DoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -207,8 +218,10 @@ export default function Timeline() {
     if (hit[0]) removeCut(hit[0].id);
   };
 
+  const orientation = s.settings.ratio === "16:9" ? "landscape" : "portrait";
+
   return (
-    <div className="shrink-0 h-full min-h-[175px] flex flex-col bg-panel border-t border-line select-none overflow-hidden">
+    <div className="shrink-0 h-full min-h-[210px] flex flex-col bg-panel border-t border-line select-none overflow-hidden relative">
       {/* Compact Timeline Toolbar */}
       <div className="shrink-0 h-9 flex items-center gap-2 px-3 border-b border-line bg-panel2/60">
         <div
@@ -268,7 +281,6 @@ export default function Timeline() {
 
         <div className="flex-1" />
 
-        {/* Zoom slider (1x–6x) */}
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="text-[10px] font-mono text-dune-500">Zoom</span>
           <input
@@ -287,14 +299,95 @@ export default function Timeline() {
         </div>
       </div>
 
+      {/* Selected B-Roll Compact Inspector Strip */}
+      {selectedBroll && (
+        <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-1.5 border-b border-gold/40 bg-panel2 text-[11px]">
+          <span className="font-mono font-bold text-gold uppercase tracking-wider text-[10px] truncate max-w-[140px]">
+            B-ROLL: {selectedBroll.query || "clip"}
+          </span>
+          <div className="inline-flex rounded border border-line bg-ink p-0.5">
+            {(["full", "card"] as const).map((layout) => (
+              <button
+                key={layout}
+                type="button"
+                onClick={() => updateBrollClip(selectedBroll.id, { layout })}
+                className={`px-2 py-0.5 rounded text-[10px] font-bold capitalize ${
+                  selectedBroll.layout === layout ? "bg-gold text-ink" : "text-dune-400 hover:text-cream"
+                }`}
+              >
+                {layout}
+              </button>
+            ))}
+          </div>
+          <label className="flex items-center gap-1 text-dune-400 font-mono text-[10px]">
+            In
+            <input
+              type="number"
+              step="0.1"
+              min={0}
+              max={Math.max(0, selectedBroll.end - 0.5)}
+              value={selectedBroll.start.toFixed(1)}
+              onChange={(e) =>
+                updateBrollClip(selectedBroll.id, {
+                  start: Math.max(0, Math.min(selectedBroll.end - 0.5, +e.target.value)),
+                })
+              }
+              className="w-12 bg-ink border border-line rounded px-1 py-0.5 text-cream"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-dune-400 font-mono text-[10px]">
+            Out
+            <input
+              type="number"
+              step="0.1"
+              min={selectedBroll.start + 0.5}
+              max={Math.max(selectedBroll.start + 0.5, s.duration || selectedBroll.end + 10)}
+              value={selectedBroll.end.toFixed(1)}
+              onChange={(e) =>
+                updateBrollClip(selectedBroll.id, {
+                  end: Math.max(selectedBroll.start + 0.5, +e.target.value),
+                })
+              }
+              className="w-12 bg-ink border border-line rounded px-1 py-0.5 text-cream"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => setSwapOpen(true)}
+            className="chip rounded px-2 py-0.5 text-[10px] font-semibold hover:border-gold text-cream"
+          >
+            Swap clip
+          </button>
+          <div className="flex-1" />
+          <button
+            type="button"
+            onClick={() => removeBrollClip(selectedBroll.id)}
+            className="text-cut font-bold text-[10px] hover:underline"
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedBrollId(null)}
+            className="text-dune-400 hover:text-cream text-xs px-1"
+            aria-label="Close B-roll inspector"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Multi-Track Scrollable Timeline */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Track Labels Column */}
         <div className="w-16 shrink-0 border-r border-line bg-ink/80 flex flex-col text-[9px] font-mono uppercase tracking-wider text-dune-500">
           <div className="h-6 border-b border-line/60 flex items-center justify-center">Time</div>
-          <div className="h-[54px] border-b border-line/60 flex flex-col items-center justify-center gap-0.5 text-dune-300">
+          <div className="h-[48px] border-b border-line/60 flex flex-col items-center justify-center gap-0.5 text-dune-300">
             <span>Video</span>
             <span className="text-[8px] text-gold">◆ Zoom</span>
+          </div>
+          <div className="h-7 border-b border-line/60 flex items-center justify-center text-gold font-bold">
+            B-ROLL
           </div>
           <div className="h-7 border-b border-line/60 flex items-center justify-center text-accent">
             Caps
@@ -311,7 +404,7 @@ export default function Timeline() {
             className="relative min-w-full flex flex-col"
             style={{ width: `${s.timelineZoom * 100}%` }}
           >
-            {/* Dedicated Top Time Ruler — ALWAYS scrubs, NEVER cuts */}
+            {/* Time Ruler */}
             <div
               onPointerDown={(e) => {
                 scrubbingRef.current = true;
@@ -335,19 +428,18 @@ export default function Timeline() {
               ))}
             </div>
 
-            {/* Track 1: Video + Waveform + Cuts + Gold Diamond Zoom Keyframes */}
+            {/* Track 1: Video + Waveform + Cuts + Zoom Keyframes */}
             <div
               onPointerDown={onTrack1PointerDown}
               onPointerMove={onTrack1PointerMove}
               onPointerUp={onTrack1PointerUp}
               onDoubleClick={onTrack1DoubleClick}
-              className={`relative h-[54px] border-b border-line/60 ${
+              className={`relative h-[48px] border-b border-line/60 ${
                 s.timelineTool === "cut" ? "cursor-crosshair" : "cursor-ew-resize"
               }`}
             >
               <canvas ref={waveCanvasRef} className="w-full h-full block pointer-events-none" />
 
-              {/* Cut drag preview */}
               {cutDrag && (
                 <div
                   className="absolute inset-y-0 bg-cut/45 border-x-2 border-cut pointer-events-none flex items-center justify-center"
@@ -362,7 +454,6 @@ export default function Timeline() {
                 </div>
               )}
 
-              {/* Gold diamond Zoom keyframes (hover scale, click select, drag to move) */}
               {s.zoomPoints.map((z, idx) => {
                 const selected = s.selectedZoomIdx === idx;
                 return (
@@ -392,7 +483,42 @@ export default function Timeline() {
               })}
             </div>
 
-            {/* Track 2: Captions (clickable pill blocks) */}
+            {/* Track 2: B-ROLL blocks in warm gold #e8a33d */}
+            <div className="relative h-7 border-b border-line/60 bg-panel/30">
+              {s.brollClips.map((b) => {
+                const left = pct(b.start);
+                const width = Math.max(1.2, pct(b.end) - left);
+                const selected = s.selectedBrollId === b.id;
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      seek(b.start);
+                      setSelectedBrollId(selected ? null : b.id);
+                    }}
+                    title={`${b.query || "B-roll"} (${b.layout}) · ${fmtTime(b.start, true)}–${fmtTime(b.end, true)}`}
+                    className={`absolute top-1 bottom-1 rounded px-1 flex items-center gap-1 overflow-hidden border text-[9px] font-mono font-bold transition-colors ${
+                      selected
+                        ? "bg-gold text-ink border-cream z-20"
+                        : "bg-gold/80 text-ink border-ink/80 hover:bg-gold z-10"
+                    }`}
+                    style={{ left: `${left}%`, width: `${width}%` }}
+                  >
+                    {b.thumbnail && (
+                      <img
+                        src={b.thumbnail}
+                        alt=""
+                        className="w-3.5 h-3.5 rounded-[2px] object-cover shrink-0 border border-ink/40"
+                      />
+                    )}
+                    <span className="truncate">{b.query || "B-roll"}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Track 3: Captions */}
             <div className="relative h-7 border-b border-line/60 bg-panel/40">
               {s.captions.map((c) => {
                 const left = pct(c.start);
@@ -421,21 +547,12 @@ export default function Timeline() {
               })}
             </div>
 
-            {/* Track 3: Audio Music Bed + SFX Ticks */}
+            {/* Track 4: Audio Music Bed + SFX Ticks */}
             <div className="relative h-7 bg-panel/25">
               {s.settings.musicTrackId !== "none" && s.duration > 0 && (
-                <div
-                  className="absolute inset-x-0 top-1.5 bottom-1.5 rounded bg-keep/25 border border-keep/60 px-2 flex items-center text-[9px] font-mono text-keep truncate pointer-events-none"
-                >
+                <div className="absolute inset-x-0 top-1.5 bottom-1.5 rounded bg-keep/25 border border-keep/60 px-2 flex items-center text-[9px] font-mono text-keep truncate pointer-events-none">
                   ♪ {activeMusic?.label ?? "Music"} ({Math.round(s.settings.musicVolume * 100)}%{s.settings.autoDucking ? " · -22dB duck" : ""})
                 </div>
-              )}
-              {s.settings.sfxEnabled && s.settings.hookEnabled && (s.settings.hookText || s.aiBlueprint?.hook_text) && (
-                <span
-                  className="absolute top-1 bottom-1 w-[3px] rounded bg-gold pointer-events-none"
-                  style={{ left: "0.2%" }}
-                  title="SFX: flash (3s hook)"
-                />
               )}
               {s.settings.sfxEnabled &&
                 s.zoomPoints.map((z, i) => (
@@ -448,7 +565,7 @@ export default function Timeline() {
                 ))}
             </div>
 
-            {/* Global Playhead + Draggable Handle */}
+            {/* Playhead */}
             <div
               className="absolute top-0 bottom-0 w-[2px] bg-cream pointer-events-none z-30"
               style={{ left: `${pct(s.currentTime)}%` }}
@@ -464,6 +581,263 @@ export default function Timeline() {
               />
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Minimal CapCut-style "+ Add" Bar */}
+      <div className="shrink-0 h-8 flex items-center gap-2 px-3 border-t border-line bg-panel2/80">
+        <button
+          type="button"
+          onClick={() => setAddModalOpen(true)}
+          className="chip rounded-md px-2.5 py-0.5 text-[10px] font-mono font-bold text-gold hover:border-gold"
+        >
+          + Add B-Roll
+        </button>
+        <button
+          type="button"
+          onClick={() => audioInputRef.current?.click()}
+          className="chip rounded-md px-2.5 py-0.5 text-[10px] font-mono font-bold text-keep hover:border-keep"
+        >
+          + Add Audio
+        </button>
+        <input
+          ref={audioInputRef}
+          type="file"
+          accept=".mp3,.wav,.m4a,.ogg,audio/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void uploadCustomMusic(f);
+            e.target.value = "";
+          }}
+        />
+        <div className="flex-1" />
+        <span className="text-[10px] font-mono text-dune-500">
+          {s.brollClips.length} B-roll
+        </span>
+      </div>
+
+      {/* Add B-Roll Modal (Stock Pexels + Upload Local) */}
+      {addModalOpen && (
+        <BrollPickerModal
+          title="Add B-Roll at Playhead"
+          orientation={orientation}
+          allowLocal
+          onClose={() => setAddModalOpen(false)}
+          onPickStock={(item, query) => {
+            const start = Math.max(0, s.currentTime);
+            const maxEnd = s.duration > start + 0.5 ? Math.min(s.duration, start + 3.5) : start + 3.5;
+            addBrollClip({
+              id: uid(),
+              start: Math.round(start * 100) / 100,
+              end: Math.round(Math.max(start + 0.5, maxEnd) * 100) / 100,
+              source: "pexels",
+              mediaType: "video",
+              url: getProxiedBrollUrl(item.videoUrl),
+              thumbnail: item.thumbnail,
+              query,
+              layout: "full",
+              author: item.author,
+            });
+            setAddModalOpen(false);
+          }}
+          onPickLocal={(file) => {
+            addLocalBrollFile(file, s.currentTime);
+            setAddModalOpen(false);
+          }}
+        />
+      )}
+
+      {/* Swap B-Roll Modal */}
+      {swapOpen && selectedBroll && (
+        <BrollPickerModal
+          title="Swap B-Roll Clip"
+          initialQuery={selectedBroll.query ?? ""}
+          orientation={orientation}
+          allowLocal={false}
+          onClose={() => setSwapOpen(false)}
+          onPickStock={(item, query) => {
+            updateBrollClip(selectedBroll.id, {
+              source: "pexels",
+              mediaType: "video",
+              url: getProxiedBrollUrl(item.videoUrl),
+              thumbnail: item.thumbnail,
+              query,
+              author: item.author,
+            });
+            showToast(`Swapped B-roll to "${query}"`);
+            setSwapOpen(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function BrollPickerModal({
+  title,
+  initialQuery = "",
+  orientation,
+  allowLocal,
+  onClose,
+  onPickStock,
+  onPickLocal,
+}: {
+  title: string;
+  initialQuery?: string;
+  orientation: "portrait" | "landscape" | "square";
+  allowLocal: boolean;
+  onClose: () => void;
+  onPickStock: (item: BrollStockItem, query: string) => void;
+  onPickLocal?: (file: File) => void;
+}) {
+  const [tab, setTab] = useState<"stock" | "local">("stock");
+  const [query, setQuery] = useState(initialQuery);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [configured, setConfigured] = useState(true);
+  const [items, setItems] = useState<BrollStockItem[]>([]);
+  const localRef = useRef<HTMLInputElement>(null);
+
+  const runSearch = useCallback(
+    async (qRaw: string) => {
+      const q = qRaw.trim();
+      if (!q) return;
+      setLoading(true);
+      setError("");
+      try {
+        const res = await searchBrollStock(q, orientation, 6);
+        setConfigured(res.configured);
+        setItems(res.items);
+        if (res.configured && res.items.length === 0) {
+          setError("No stock clips matched that query.");
+        }
+      } catch (e) {
+        setError((e as Error).message || "Search failed.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [orientation]
+  );
+
+  useEffect(() => {
+    if (initialQuery.trim()) void runSearch(initialQuery);
+  }, [initialQuery, runSearch]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-2xl bg-panel border-2 border-line shadow-[6px_6px_0_0_#0b0a08] overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-4 py-3 border-b border-line bg-panel2">
+          <h3 className="font-display font-bold text-sm text-cream">{title}</h3>
+          <button type="button" onClick={onClose} className="text-dune-400 hover:text-cream text-sm px-1">
+            ✕
+          </button>
+        </div>
+
+        {allowLocal && (
+          <div className="flex border-b border-line text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setTab("stock")}
+              className={`flex-1 py-2 ${tab === "stock" ? "bg-panel text-gold border-b-2 border-gold" : "text-dune-400 hover:text-cream"}`}
+            >
+              Stock (Pexels)
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("local")}
+              className={`flex-1 py-2 ${tab === "local" ? "bg-panel text-accent border-b-2 border-accent" : "text-dune-400 hover:text-cream"}`}
+            >
+              Upload Local
+            </button>
+          </div>
+        )}
+
+        <div className="p-4">
+          {tab === "stock" ? (
+            <div className="space-y-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runSearch(query);
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search Pexels (e.g. coffee desk, coding laptop)…"
+                  className="flex-1 bg-ink border border-line rounded-lg px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
+                />
+                <button
+                  type="submit"
+                  disabled={loading || !query.trim()}
+                  className="btn-accent rounded-lg px-3.5 py-2 text-xs disabled:opacity-40"
+                >
+                  {loading ? "…" : "Search"}
+                </button>
+              </form>
+
+              {!configured && (
+                <p className="text-xs text-gold bg-gold/10 border border-gold/40 rounded-lg p-2.5">
+                  Pexels stock search isn&apos;t configured yet on the server. Use Upload Local to add B-roll now.
+                </p>
+              )}
+              {error && <p className="text-xs text-cut">{error}</p>}
+
+              <div className="grid grid-cols-3 gap-2 max-h-[260px] overflow-y-auto">
+                {items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onPickStock(item, query.trim())}
+                    className="group relative aspect-video rounded-lg overflow-hidden border-2 border-line hover:border-gold bg-ink text-left"
+                  >
+                    <img
+                      src={item.thumbnail}
+                      alt={item.author}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                    />
+                    <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-ink/85 text-[9px] font-mono text-cream">
+                      {Math.round(item.duration)}s
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="py-6 text-center space-y-3">
+              <input
+                ref={localRef}
+                type="file"
+                accept=".mp4,.webm,.mov,.jpg,.jpeg,.png,.webp,video/*,image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f && onPickLocal) onPickLocal(f);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => localRef.current?.click()}
+                className="btn-accent rounded-xl px-5 py-2.5 text-xs"
+              >
+                Choose video or image
+              </button>
+              <p className="text-[11px] font-mono text-dune-500">
+                MP4, WebM, MOV, JPG, PNG, WebP · inserts 3.5s at playhead
+              </p>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -15,6 +15,7 @@ import type {
   AIWordTimestamp,
   AIZoomPoint,
   BrandFontWeight,
+  BrollClip,
   CaptionCue,
   CaptionPos,
   CaptionStyleName,
@@ -305,6 +306,12 @@ export function captionAnchorCoords(pos: CaptionPos | unknown): { x: number; y: 
 
 /* ---------- Unified Canvas 2D Frame Renderer (used by WebCodecs Export) ---------- */
 
+export interface ActiveBrollFrame {
+  clip: BrollClip;
+  media: HTMLVideoElement | HTMLImageElement;
+  localTime: number;
+}
+
 export interface RenderFrameParams {
   sourceTime: number;
   outputTime: number;
@@ -313,6 +320,93 @@ export interface RenderFrameParams {
   zoomEvents: ZoomEvent[];
   aiHookText?: string;
   showWatermark: boolean;
+  activeBroll?: ActiveBrollFrame | null;
+}
+
+function drawMediaCover(
+  ctx: CanvasRenderingContext2D,
+  media: HTMLVideoElement | HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  zoom = 1
+): void {
+  const mw = media instanceof HTMLVideoElement ? media.videoWidth : media.naturalWidth;
+  const mh = media instanceof HTMLVideoElement ? media.videoHeight : media.naturalHeight;
+  if (mw <= 0 || mh <= 0) return;
+
+  const srcAspect = mw / mh;
+  const dstAspect = dw / dh;
+  let sw = mw;
+  let sh = mh;
+  let sx = 0;
+  let sy = 0;
+  if (srcAspect > dstAspect) {
+    sw = mh * dstAspect;
+    sx = (mw - sw) / 2;
+  } else if (srcAspect < dstAspect) {
+    sh = mw / dstAspect;
+    sy = (mh - sh) / 2;
+  }
+
+  ctx.save();
+  if (zoom > 1.001) {
+    ctx.translate(dx + dw / 2, dy + dh / 2);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-(dx + dw / 2), -(dy + dh / 2));
+  }
+  ctx.drawImage(media, sx, sy, sw, sh, dx, dy, dw, dh);
+  ctx.restore();
+}
+
+function drawBrollOverlay(
+  ctx: CanvasRenderingContext2D,
+  outW: number,
+  outH: number,
+  active: ActiveBrollFrame
+): void {
+  const { clip, media, localTime } = active;
+  const dur = Math.max(0.5, clip.end - clip.start);
+  const progress = Math.max(0, Math.min(1, localTime / dur));
+  const imgZoom = clip.mediaType === "image" ? 1 + progress * 0.07 : 1;
+
+  if (clip.layout === "card") {
+    let cardW = Math.round(outW * 0.74);
+    let cardH = Math.round((cardW * 9) / 16);
+    const maxCardH = Math.round(outH * 0.42);
+    if (cardH > maxCardH) {
+      cardH = maxCardH;
+      cardW = Math.round((cardH * 16) / 9);
+    }
+    const cardX = Math.round((outW - cardW) / 2);
+    const cardY = Math.round(outH * 0.1);
+    const radius = Math.max(10, Math.round(Math.min(cardW, cardH) * 0.06));
+
+    ctx.save();
+    // Hard Paper & Ink offset shadow
+    ctx.fillStyle = "#171410";
+    roundRectPath(ctx, cardX + 4, cardY + 4, cardW, cardH, radius);
+    ctx.fill();
+
+    ctx.save();
+    roundRectPath(ctx, cardX, cardY, cardW, cardH, radius);
+    ctx.clip();
+    drawMediaCover(ctx, media, cardX, cardY, cardW, cardH, imgZoom);
+    ctx.restore();
+
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#171410";
+    roundRectPath(ctx, cardX, cardY, cardW, cardH, radius);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // Full-screen B-roll cutaway
+  ctx.save();
+  drawMediaCover(ctx, media, 0, 0, outW, outH, imgZoom);
+  ctx.restore();
 }
 
 export function renderVideoFrame(
@@ -322,7 +416,7 @@ export function renderVideoFrame(
   outH: number,
   params: RenderFrameParams
 ): void {
-  const { sourceTime, outputTime, settings, cues, zoomEvents, aiHookText, showWatermark } = params;
+  const { sourceTime, outputTime, settings, cues, zoomEvents, aiHookText, showWatermark, activeBroll } = params;
 
   ctx.save();
   ctx.fillStyle = "#000000";
@@ -344,6 +438,11 @@ export function renderVideoFrame(
   }
   ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
   ctx.restore();
+
+  // 1b) Active B-Roll Cutaway / Floating Card (drawn below captions & watermark)
+  if (activeBroll) {
+    drawBrollOverlay(ctx, outW, outH, activeBroll);
+  }
 
   // 2) 3-Second Top Hook Banner (only when user manually enables it — sleek translucent pill)
   const hook = getActiveHookText(outputTime, settings, aiHookText);

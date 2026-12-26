@@ -2037,4 +2037,56 @@ app.get("/api/broll/search", auth, async (c) => {
   });
 });
 
+/* ---------- GET /api/broll/media — CORS-safe Pexels/Vimeo media streaming proxy ---------- */
+app.get("/api/broll/media", async (c) => {
+  const raw = (c.req.query("url") ?? "").trim();
+  if (!raw || raw.length > 2048) {
+    return c.json({ ok: false, error: "bad_request", message: "Missing or invalid 'url' parameter." }, 400);
+  }
+  let target: URL;
+  try {
+    target = new URL(raw);
+  } catch {
+    return c.json({ ok: false, error: "bad_request", message: "Invalid URL." }, 400);
+  }
+
+  const host = target.hostname.toLowerCase();
+  const hostAllowed =
+    host === "player.vimeo.com" ||
+    host === "pexels.com" ||
+    host.endsWith(".pexels.com");
+  if (target.protocol !== "https:" || !hostAllowed) {
+    return c.json({ ok: false, error: "forbidden_host", message: "Only Pexels / Vimeo HTTPS media URLs are allowed." }, 400);
+  }
+
+  const upstreamHeaders: Record<string, string> = {};
+  const range = c.req.header("Range");
+  if (range) upstreamHeaders["Range"] = range;
+
+  let res: Response;
+  try {
+    res = await fetch(target.toString(), { headers: upstreamHeaders });
+  } catch {
+    return c.json({ ok: false, error: "upstream_error", message: "Could not fetch B-roll media." }, 502);
+  }
+
+  if (!res.ok && res.status !== 206) {
+    return c.json({ ok: false, error: "upstream_error", message: `Media upstream returned HTTP ${res.status}.` }, 502);
+  }
+
+  const outHeaders = new Headers();
+  outHeaders.set("Content-Type", res.headers.get("Content-Type") || "video/mp4");
+  const contentRange = res.headers.get("Content-Range");
+  if (contentRange) outHeaders.set("Content-Range", contentRange);
+  const contentLength = res.headers.get("Content-Length");
+  if (contentLength) outHeaders.set("Content-Length", contentLength);
+  outHeaders.set("Accept-Ranges", res.headers.get("Accept-Ranges") || "bytes");
+  outHeaders.set("Cache-Control", "public, max-age=86400");
+
+  return new Response(res.body, {
+    status: res.status,
+    headers: outHeaders,
+  });
+});
+
 export default app;

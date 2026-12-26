@@ -6,6 +6,7 @@ import type {
   AIWordTimestamp,
   AIZoomPoint,
   BRollDetection,
+  BrollClip,
   CaptionCue,
   CaptionLanguage,
   Cut,
@@ -24,7 +25,7 @@ import { checkExportDurationGuard, detectDeviceProfile, type DeviceProfile } fro
 import { ensureDevanagariFont } from "@/lib/overlayRenderer";
 import { AudioExtractError, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
 import { extractVideoTelemetry, type VideoTelemetryResult } from "@/lib/videoTelemetry";
-import { AIAnalyzeError, requestAIAnalyze } from "@/lib/aiClient";
+import { AIAnalyzeError, getProxiedBrollUrl, requestAIAnalyze, searchBrollStock } from "@/lib/aiClient";
 import { hasActiveByok } from "@/lib/byok";
 import { useAuth } from "@/lib/auth";
 import {
@@ -76,6 +77,7 @@ export interface DirectorConfig {
     captions: boolean;
     zooms: boolean;
     audio: boolean;
+    broll: boolean;
   };
 }
 
@@ -97,6 +99,7 @@ const DEFAULT_DIRECTOR_CONFIG: DirectorConfig = {
     captions: true,
     zooms: true,
     audio: true,
+    broll: true,
   },
 };
 
@@ -130,6 +133,8 @@ export interface StudioState {
   selectedCueId: string | null;
   zoomPoints: AIZoomPoint[];
   selectedZoomIdx: number | null;
+  brollClips: BrollClip[];
+  selectedBrollId: string | null;
   settings: Settings;
   analysis: AnalysisStore | null;
   analyzing: { active: boolean; pct: number; stage: string };
@@ -177,6 +182,11 @@ interface StudioApi {
   addZoomAt: (time: number) => void;
   updateZoomTime: (idx: number, newTime: number) => void;
   removeZoom: (idx: number) => void;
+  setSelectedBrollId: (id: string | null) => void;
+  addBrollClip: (clip: BrollClip) => void;
+  updateBrollClip: (id: string, patch: Partial<BrollClip>) => void;
+  removeBrollClip: (id: string) => void;
+  addLocalBrollFile: (file: File, atTime: number) => void;
   setRemoveDeadAir: (enabled: boolean) => void;
   setDirectorConfig: (patch: Partial<DirectorConfig>) => void;
   runDirectorAutoEdit: () => Promise<void>;
@@ -248,6 +258,7 @@ export default function StudioApp() {
   const exportUrlRef = useRef<string | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const customMusicBufRef = useRef<AudioBuffer | null>(null);
+  const localBrollUrlsRef = useRef<string[]>([]);
   // Prevent IndexedDB autosave thrash & empty project spam:
   // track which video blob was saved, original createdAt, and whether user actually edited.
   const savedVideoKeyRef = useRef<string | null>(null);
@@ -259,7 +270,7 @@ export default function StudioApp() {
   const [upgradeState, setUpgradeState] = useState<{ open: boolean; reason?: string }>({ open: false });
   // Resizable CapCut-style splitters (persisted softly in memory)
   const [inspectorWidth, setInspectorWidth] = useState(360); // 300..520
-  const [timelineHeight, setTimelineHeight] = useState(225); // 175..360
+  const [timelineHeight, setTimelineHeight] = useState(268); // 210..400
   const workspaceRef = useRef<HTMLDivElement>(null);
   const centerColRef = useRef<HTMLDivElement>(null);
 
@@ -294,6 +305,8 @@ export default function StudioApp() {
     selectedCueId: null,
     zoomPoints: [],
     selectedZoomIdx: null,
+    brollClips: [],
+    selectedBrollId: null,
     settings: { ...DEFAULT_SETTINGS, ...initialBrand },
     analysis: null,
     analyzing: { active: false, pct: 0, stage: "" },
@@ -358,6 +371,8 @@ export default function StudioApp() {
     return () => {
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       if (exportUrlRef.current) URL.revokeObjectURL(exportUrlRef.current);
+      for (const u of localBrollUrlsRef.current) URL.revokeObjectURL(u);
+      localBrollUrlsRef.current = [];
     };
   }, []);
 
@@ -445,6 +460,8 @@ export default function StudioApp() {
         selectedCueId: null,
         zoomPoints: [],
         selectedZoomIdx: null,
+        brollClips: [],
+        selectedBrollId: null,
         settings: {
           ...prev.settings,
           hookEnabled: false,
@@ -1055,6 +1072,7 @@ export default function StudioApp() {
               cues: s.captionsOn ? s.captions : [],
               aiZoomPoints: s.zoomPoints,
               aiHookText: s.aiBlueprint?.hook_text,
+              brollClips: s.brollClips,
               customMusicBuffer: customMusicBufRef.current,
               showWatermark,
               fps: s.deviceProfile.maxExportFps,
@@ -1185,6 +1203,7 @@ export default function StudioApp() {
       transcribeDone: s.transcript.length > 0,
       aiDone: !!s.aiBlueprint,
       aiBlueprint: s.aiBlueprint,
+      brollClips: s.brollClips.filter((b) => b.source !== "local"),
     };
     try {
       await saveProject(meta);
@@ -1219,7 +1238,7 @@ export default function StudioApp() {
     return () => {
       if (saveTimer) clearTimeout(saveTimer);
     };
-  }, [s.cuts, s.transcript, s.captions, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
+  }, [s.cuts, s.transcript, s.captions, s.brollClips, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
 
   const openProject = useCallback(
     async (id: string) => {
@@ -1278,6 +1297,8 @@ export default function StudioApp() {
         zoomPoints: aiBlueprint?.zoom_points ?? [],
         selectedZoomIdx: null,
         selectedCueId: null,
+        brollClips: (p.brollClips ?? []).filter((b) => b.source !== "local" || b.url.startsWith("https://")),
+        selectedBrollId: null,
         settings: {
           ...DEFAULT_SETTINGS,
           ...p.settings,
@@ -1520,6 +1541,59 @@ export default function StudioApp() {
     [showToast]
   );
 
+  const setSelectedBrollId = useCallback((id: string | null) => {
+    setS((prev) => ({ ...prev, selectedBrollId: id }));
+  }, []);
+
+  const addBrollClip = useCallback((clip: BrollClip) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      brollClips: [...prev.brollClips, clip].sort((a, b) => a.start - b.start),
+      selectedBrollId: clip.id,
+    }));
+    showToast(`Added B-roll "${clip.query || "clip"}"`);
+  }, [showToast]);
+
+  const updateBrollClip = useCallback((id: string, patchClip: Partial<BrollClip>) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      brollClips: prev.brollClips
+        .map((b) => (b.id === id ? { ...b, ...patchClip } : b))
+        .sort((a, b) => a.start - b.start),
+    }));
+  }, []);
+
+  const removeBrollClip = useCallback((id: string) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      brollClips: prev.brollClips.filter((b) => b.id !== id),
+      selectedBrollId: prev.selectedBrollId === id ? null : prev.selectedBrollId,
+    }));
+    showToast("B-roll clip removed");
+  }, [showToast]);
+
+  const addLocalBrollFile = useCallback((file: File, atTime: number) => {
+    const isImg = file.type.startsWith("image/") || /\.(jpe?g|png|webp)$/i.test(file.name);
+    const url = URL.createObjectURL(file);
+    localBrollUrlsRef.current.push(url);
+    const start = Math.max(0, atTime);
+    const maxEnd = s.duration > start + 0.5 ? Math.min(s.duration, start + 3.5) : start + 3.5;
+    addBrollClip({
+      id: uid(),
+      start: Math.round(start * 100) / 100,
+      end: Math.round(Math.max(start + 0.5, maxEnd) * 100) / 100,
+      source: "local",
+      mediaType: isImg ? "image" : "video",
+      url,
+      thumbnail: isImg ? url : undefined,
+      query: file.name.replace(/\.[^.]+$/, "").slice(0, 32),
+      layout: "full",
+    });
+  }, [s.duration, addBrollClip]);
+
   const setRemoveDeadAir = useCallback(
     (enabled: boolean) => {
       hasUserEditRef.current = true;
@@ -1723,8 +1797,8 @@ export default function StudioApp() {
       return;
     }
 
-    // Step 3: Directing cuts, captions & zooms (real blueprint counts)
-    setStep(2, { status: "active", detail: "Reviewing retakes, fillers & framing…" });
+    // Step 3: Directing cuts, captions, zooms & optional auto B-roll (real blueprint counts)
+    setStep(2, { status: "active", detail: "Reviewing retakes, fillers, zooms & B-roll…" });
     const rawCutSec = [...blueprint.removed_retakes, ...blueprint.removed_fillers]
       .sort((a, b) => a.start - b.start)
       .reduce<Array<{ start: number; end: number }>>((acc, cur) => {
@@ -1740,9 +1814,43 @@ export default function StudioApp() {
     const retakeCount = blueprint.removed_retakes.length;
     const zoomCount = blueprint.zoom_points.length;
 
+    let resolvedBroll: BrollClip[] = [];
+    if (cfg.autoApply.broll && blueprint.brollSuggestions && blueprint.brollSuggestions.length > 0) {
+      const orientation = await probeVideoOrientation(file);
+      const settled = await Promise.all(
+        blueprint.brollSuggestions.map(async (sug) => {
+          try {
+            const res = await searchBrollStock(sug.query, orientation, 4);
+            const first = res.configured ? res.items[0] : undefined;
+            if (!first?.videoUrl) return null;
+            const clip: BrollClip = {
+              id: uid(),
+              start: sug.start,
+              end: sug.end,
+              source: "pexels",
+              mediaType: "video",
+              url: getProxiedBrollUrl(first.videoUrl),
+              thumbnail: first.thumbnail,
+              query: sug.query,
+              layout: sug.layout === "card" ? "card" : "full",
+              author: first.author,
+            };
+            return clip;
+          } catch {
+            return null;
+          }
+        })
+      );
+      resolvedBroll = settled.filter((c): c is BrollClip => c !== null);
+    }
+
+    const brollSummary =
+      resolvedBroll.length > 0
+        ? ` · ${resolvedBroll.length} B-roll clip${resolvedBroll.length === 1 ? "" : "s"}`
+        : "";
     setStep(2, {
       status: "done",
-      detail: `Cut ${rawCutSec.toFixed(1)}s · ${retakeCount} ${retakeCount === 1 ? "retake" : "retakes"} · ${zoomCount} ${zoomCount === 1 ? "zoom" : "zooms"}`,
+      detail: `Cut ${rawCutSec.toFixed(1)}s · ${retakeCount} ${retakeCount === 1 ? "retake" : "retakes"} · ${zoomCount} ${zoomCount === 1 ? "zoom" : "zooms"}${brollSummary}`,
     });
 
     // Step 4: Build edited timeline honoring ONLY the user's Auto-Apply toggles & Hook Banner OFF
@@ -1803,6 +1911,8 @@ export default function StudioApp() {
       captionsOn: cfg.autoApply.captions && aiCaptions.length > 0,
       zoomPoints: cfg.autoApply.zooms ? blueprint.zoom_points : [],
       selectedZoomIdx: null,
+      brollClips: resolvedBroll,
+      selectedBrollId: null,
       aiBlueprint: blueprint,
       aiProvider: provider,
       settings: {
@@ -1875,6 +1985,11 @@ export default function StudioApp() {
       addZoomAt,
       updateZoomTime,
       removeZoom,
+      setSelectedBrollId,
+      addBrollClip,
+      updateBrollClip,
+      removeBrollClip,
+      addLocalBrollFile,
       setRemoveDeadAir,
       setDirectorConfig,
       runDirectorAutoEdit,
@@ -1949,7 +2064,9 @@ export default function StudioApp() {
       rebuildCaptions, setCueText, setCueTime, removeCue, addCue, importSrt, downloadSrt, downloadVtt,
       seek, togglePlay, togglePreviewCuts, setCaptionsOn, setCurrentTime, setPlaying, exportNow, cancelExport,
       setActiveStep, setTimelineTool, setTimelineZoom, setSelectedCueId, setSelectedZoomIdx,
-      addZoomAt, updateZoomTime, removeZoom, setRemoveDeadAir,
+      addZoomAt, updateZoomTime, removeZoom,
+      setSelectedBrollId, addBrollClip, updateBrollClip, removeBrollClip, addLocalBrollFile,
+      setRemoveDeadAir,
       setDirectorConfig, runDirectorAutoEdit, skipDirectorToStudio, changeVideoToUpload,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
       batchAdd, batchAnalyzeAll, showToast, keptTimeAt, patch, openUpgrade,
@@ -2043,7 +2160,7 @@ export default function StudioApp() {
       if (!col) return;
       const rect = col.getBoundingClientRect();
       const rawH = rect.bottom - ev.clientY;
-      setTimelineHeight(Math.max(175, Math.min(360, Math.round(rawH))));
+      setTimelineHeight(Math.max(210, Math.min(420, Math.round(rawH))));
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
@@ -2373,4 +2490,28 @@ function downloadBlob(blob: Blob, name: string): void {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function probeVideoOrientation(file: File): Promise<"portrait" | "landscape"> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    const done = (o: "portrait" | "landscape") => {
+      v.removeAttribute("src");
+      v.load();
+      URL.revokeObjectURL(url);
+      resolve(o);
+    };
+    const timer = setTimeout(() => done("portrait"), 2500);
+    v.onloadedmetadata = () => {
+      clearTimeout(timer);
+      done(v.videoHeight > v.videoWidth ? "portrait" : "landscape");
+    };
+    v.onerror = () => {
+      clearTimeout(timer);
+      done("portrait");
+    };
+    v.src = url;
+  });
 }

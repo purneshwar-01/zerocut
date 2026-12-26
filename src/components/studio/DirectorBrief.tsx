@@ -23,13 +23,14 @@ const VIBES: Array<{ id: DirectorVibe; label: string }> = [
 ];
 
 const AUTO_APPLY_ITEMS: Array<{
-  key: "cuts" | "captions" | "zooms" | "audio";
+  key: "cuts" | "captions" | "zooms" | "audio" | "broll";
   label: string;
 }> = [
   { key: "cuts", label: "Cuts & Retakes" },
   { key: "captions", label: "Captions" },
   { key: "zooms", label: "Smart Zooms" },
   { key: "audio", label: "Audio Polish" },
+  { key: "broll", label: "Auto B-Roll" },
 ];
 
 const STAGE2_LABELS = [

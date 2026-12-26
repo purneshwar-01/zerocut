@@ -274,3 +274,34 @@ export async function searchBrollStock(
     items: Array.isArray(payload.items) ? payload.items : [],
   };
 }
+
+/**
+ * Wrap external Pexels / Vimeo MP4 URLs through zerocut-api's CORS-safe media proxy
+ * so <video crossOrigin="anonymous"> and Canvas MP4 export never hit CORS taint errors.
+ * Passes blob:, data:, and local URLs through untouched.
+ */
+export function getProxiedBrollUrl(rawUrl: string): string {
+  if (!rawUrl) return "";
+  if (
+    rawUrl.startsWith("blob:") ||
+    rawUrl.startsWith("data:") ||
+    rawUrl.startsWith("/")
+  ) {
+    return rawUrl;
+  }
+  const base = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
+  if (!base) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === "https:" &&
+      (host === "player.vimeo.com" || host === "pexels.com" || host.endsWith(".pexels.com"))
+    ) {
+      return `${base}/api/broll/media?url=${encodeURIComponent(rawUrl)}`;
+    }
+  } catch {
+    return rawUrl;
+  }
+  return rawUrl;
+}

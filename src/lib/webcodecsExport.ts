@@ -15,7 +15,7 @@ import {
   FileSystemWritableFileStreamTarget,
   Muxer,
 } from "mp4-muxer";
-import type { AIZoomPoint, CaptionCue, KeepSegment, Settings } from "./types";
+import type { AIZoomPoint, BrollClip, CaptionCue, KeepSegment, Settings } from "./types";
 import { decodeAudio } from "./audio";
 import { renderMixedAudio } from "./audioStudio";
 import {
@@ -24,6 +24,7 @@ import {
   getOutputDims,
   getOutputDuration,
   renderVideoFrame,
+  type ActiveBrollFrame,
 } from "./overlayRenderer";
 
 export interface WebCodecsExportOptions {
@@ -32,6 +33,7 @@ export interface WebCodecsExportOptions {
   cues: CaptionCue[];
   aiZoomPoints: AIZoomPoint[];
   aiHookText?: string;
+  brollClips?: BrollClip[];
   customMusicBuffer: AudioBuffer | null;
   showWatermark: boolean;
   fps?: number;
@@ -237,6 +239,57 @@ function mapOutputFrameToSourceTime(outputTime: number, keeps: KeepSegment[]): n
   return keeps[0]?.start ?? 0;
 }
 
+async function loadBrollMedia(clip: BrollClip): Promise<HTMLVideoElement | HTMLImageElement | null> {
+  if (!clip.url) return null;
+  const TIMEOUT_MS = 6000;
+  if (clip.mediaType === "image") {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      const timer = setTimeout(() => resolve(null), TIMEOUT_MS);
+      img.onload = () => {
+        clearTimeout(timer);
+        resolve(img);
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        resolve(null);
+      };
+      img.src = clip.url;
+    });
+  }
+
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    v.crossOrigin = "anonymous";
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    const timer = setTimeout(() => {
+      v.pause();
+      v.removeAttribute("src");
+      v.load();
+      resolve(null);
+    }, TIMEOUT_MS);
+    const cleanup = () => {
+      clearTimeout(timer);
+      v.removeEventListener("loadeddata", onOk);
+      v.removeEventListener("error", onErr);
+    };
+    const onOk = () => {
+      cleanup();
+      resolve(v);
+    };
+    const onErr = () => {
+      cleanup();
+      resolve(null);
+    };
+    v.addEventListener("loadeddata", onOk, { once: true });
+    v.addEventListener("error", onErr, { once: true });
+    v.src = clip.url;
+  });
+}
+
 export async function exportWithWebCodecs(
   file: Blob,
   opts: WebCodecsExportOptions,
@@ -256,6 +309,7 @@ export async function exportWithWebCodecs(
   let video: HTMLVideoElement | null = null;
   let canvas: HTMLCanvasElement | null = null;
   let mixedAudio: AudioBuffer | null = null;
+  const brollMediaMap = new Map<string, HTMLVideoElement | HTMLImageElement>();
 
   try {
     throwIfAborted(opts.signal);
@@ -286,6 +340,18 @@ export async function exportWithWebCodecs(
     const hasHook = Boolean(
       opts.settings.hookEnabled && (opts.settings.hookText || opts.aiHookText || "").trim()
     );
+
+    // Preload B-roll media (skip any clip that fails cleanly without crashing export)
+    const activeClips = (opts.brollClips ?? []).filter((b) => b.end > b.start + 0.1 && b.url);
+    if (activeClips.length > 0) {
+      onProgress?.(4, `Preloading ${activeClips.length} B-roll clip${activeClips.length === 1 ? "" : "s"}…`);
+      await Promise.all(
+        activeClips.map(async (clip) => {
+          const loaded = await loadBrollMedia(clip);
+          if (loaded) brollMediaMap.set(clip.id, loaded);
+        })
+      );
+    }
 
     // 1) Decode & mix audio offline with micro-crossfades, Voice Polish, ducked music & SFX
     throwIfAborted(opts.signal);
@@ -394,6 +460,24 @@ export async function exportWithWebCodecs(
       const sourceTime = mapOutputFrameToSourceTime(outputTime, keeps);
 
       await seekVideoWithRetry(video, sourceTime, opts.signal);
+
+      let activeBroll: ActiveBrollFrame | null = null;
+      if (brollMediaMap.size > 0 && activeClips.length > 0) {
+        const hit = activeClips.find((b) => sourceTime >= b.start && sourceTime <= b.end);
+        if (hit) {
+          const media = brollMediaMap.get(hit.id);
+          if (media) {
+            const localTime = Math.max(0, sourceTime - hit.start);
+            if (media instanceof HTMLVideoElement) {
+              const bDur = isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
+              const seekT = bDur > 0 ? localTime % bDur : localTime;
+              await seekVideoWithRetry(media, seekT, opts.signal);
+            }
+            activeBroll = { clip: hit, media, localTime };
+          }
+        }
+      }
+
       renderVideoFrame(ctx, video, outW, outH, {
         sourceTime,
         outputTime,
@@ -402,6 +486,7 @@ export async function exportWithWebCodecs(
         zoomEvents,
         aiHookText: opts.aiHookText,
         showWatermark: opts.showWatermark,
+        activeBroll,
       });
 
       await waitForQueueDrain(videoEncoder, 8);
@@ -532,6 +617,14 @@ export async function exportWithWebCodecs(
       video.removeAttribute("src");
       video.load();
     }
+    for (const m of brollMediaMap.values()) {
+      if (m instanceof HTMLVideoElement) {
+        m.pause();
+        m.removeAttribute("src");
+        m.load();
+      }
+    }
+    brollMediaMap.clear();
     URL.revokeObjectURL(videoUrl);
   }
 }
