@@ -1,14 +1,12 @@
 "use client";
 
-/* Player with memoized cut-aware playback & 1:1 Retention Overlay Preview:
-   - Zero-allocation requestAnimationFrame timestamp-skipping loop
-   - Clear Before / After toggle + Safe-Zone Guide toggle
-   - Live impact stats (Dead Air Removed, Retakes/Fillers Cut, Pacing Boost %)
-   - Unified overlay math shared with WebCodecs export via overlayRenderer.ts:
-     kinetic word-by-word EN/HI/Hinglish captions, smooth auto punch-in zooms,
-     3s top hook banner, smart auto-reframe crop, and subtle watermark preview. */
+/* Center Video Preview Pane (Sprint 1B):
+   - Scales cleanly (object-contain) for 16:9, 9:16, 1:1 without overflow
+   - Single clean playback bar with Play/Pause, timecode, single Before/After toggle & Safe Zone toggle
+   - Subtle flashing corner pill ("⚡ Skipped silence") whenever After playback jumps over a cut
+   - 1:1 Retention Overlay Preview synced with editable s.zoomPoints */
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments, mergeCuts } from "@/lib/cuts";
 import { fmtTime } from "@/lib/types";
@@ -29,17 +27,17 @@ export default function StudioPlayer() {
   const rafRef = useRef(0);
   const lastUpdate = useRef(0);
   const lastZoomIdxRef = useRef<number>(-1);
+  const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [skipFlashLabel, setSkipFlashLabel] = useState<string | null>(null);
 
-  // Memoize merged cuts and keep segments so rAF never recomputes 60x/sec
   const merged = useMemo(() => mergeCuts(s.cuts), [s.cuts]);
   const keeps = useMemo(() => keepSegments(s.cuts, s.duration), [s.cuts, s.duration]);
 
   const zoomEvents = useMemo(
-    () => buildZoomEvents(s.settings, s.aiBlueprint?.zoom_points ?? [], keeps),
-    [s.settings, s.aiBlueprint?.zoom_points, keeps]
+    () => buildZoomEvents(s.settings, s.zoomPoints, keeps),
+    [s.settings, s.zoomPoints, keeps]
   );
 
-  // Refs read inside rAF for zero-render timestamp-skip playback
   const mergedRef = useRef(merged);
   const keepsRef = useRef(keeps);
   const previewCutsRef = useRef(s.previewCuts);
@@ -50,25 +48,25 @@ export default function StudioPlayer() {
   previewCutsRef.current = s.previewCuts;
   durationRef.current = s.duration;
 
-  // Live impact stats (memoized)
-  const stats = useMemo(() => {
-    const active = s.cuts.filter((c) => !c.disabled);
-    let deadAirSec = 0;
-    let retakeFillerSec = 0;
-    let retakeFillerCount = 0;
-    for (const c of active) {
-      const d = Math.max(0, c.end - c.start);
-      if (c.kind === "silence") deadAirSec += d;
-      else if (c.kind === "retake" || c.kind === "filler") {
-        retakeFillerSec += d;
-        retakeFillerCount++;
-      }
-    }
-    const outputTotal = keeps.reduce((a, k) => a + (k.end - k.start), 0);
-    const removedTotal = Math.max(0, s.duration - outputTotal);
-    const pacingBoostPct = s.duration > 0 ? Math.round((removedTotal / s.duration) * 100) : 0;
-    return { deadAirSec, retakeFillerSec, retakeFillerCount, outputTotal, pacingBoostPct };
-  }, [s.cuts, s.duration, keeps]);
+  useEffect(() => {
+    return () => {
+      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
+    };
+  }, []);
+
+  const flashSkip = (kind: string) => {
+    const label =
+      kind === "silence"
+        ? "Skipped silence"
+        : kind === "filler"
+          ? "Skipped filler"
+          : kind === "retake"
+            ? "Skipped retake"
+            : "Skipped cut";
+    setSkipFlashLabel(label);
+    if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
+    skipTimerRef.current = setTimeout(() => setSkipFlashLabel(null), 900);
+  };
 
   // metadata
   useEffect(() => {
@@ -106,6 +104,7 @@ export default function StudioPlayer() {
               } else {
                 v.currentTime = target;
               }
+              flashSkip(c.kind);
               break;
             }
             if (c.start > t) break;
@@ -133,12 +132,17 @@ export default function StudioPlayer() {
     return acc;
   }, [keeps, s.currentTime]);
 
+  const outputTotal = useMemo(
+    () => keeps.reduce((a, k) => a + (k.end - k.start), 0),
+    [keeps]
+  );
+
   const activeZoomScale = useMemo(
     () => (s.previewCuts ? evaluateZoomScale(outputTime, zoomEvents) : 1),
     [s.previewCuts, outputTime, zoomEvents]
   );
 
-  // Play subtle preview SFX on entering a zoom event while playing
+  // Subtle live SFX preview on zoom punch entrance
   useEffect(() => {
     if (!s.playing || !s.previewCuts || !s.settings.sfxEnabled) {
       lastZoomIdxRef.current = -1;
@@ -165,7 +169,6 @@ export default function StudioPlayer() {
     [s.previewCuts, outputTime, s.settings, s.aiBlueprint?.hook_text]
   );
 
-  // jump prev/next cut boundary using memoized `merged`
   const jump = (dir: 1 | -1) => {
     const t = videoRef.current?.currentTime ?? 0;
     if (dir === 1) {
@@ -181,97 +184,35 @@ export default function StudioPlayer() {
     }
   };
 
-  // Aspect-ratio preview frame classes matching smart auto-reframe
+  // Aspect-ratio container matching smart auto-reframe cleanly without overflow
   const frameStyle: React.CSSProperties =
     s.settings.ratio === "9:16"
       ? { aspectRatio: "9 / 16", height: "100%", maxHeight: "100%", maxWidth: "100%" }
       : s.settings.ratio === "1:1"
         ? { aspectRatio: "1 / 1", height: "100%", maxHeight: "100%", maxWidth: "100%" }
         : s.settings.ratio === "16:9"
-          ? { aspectRatio: "16 / 9", width: "100%", maxHeight: "100%", maxWidth: "100%" }
+          ? { aspectRatio: "16 / 9", maxHeight: "100%", maxWidth: "100%", width: "auto" }
           : { maxHeight: "100%", maxWidth: "100%" };
 
   const objPosPct = Math.round(50 + Math.max(-1, Math.min(1, s.settings.reframeOffsetX)) * 50);
   const showWatermark = !(s.isPro && s.settings.hideWatermark);
 
   return (
-    <div className="h-[46vh] lg:h-auto lg:flex-1 lg:min-h-0 flex flex-col bg-black/40 min-w-0">
-      {/* Live impact stats strip */}
-      <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-1.5 border-b border-line bg-panel text-[11px]">
-        <div className="flex items-center gap-1.5 chip rounded-md px-2 py-0.5 font-mono tabular-nums" title="Silence removed">
-          <span className="text-dune-500 font-sans">Dead Air Removed</span>
-          <span className={stats.deadAirSec > 0 ? "text-cut font-bold" : "text-dune-300"}>
-            {stats.deadAirSec.toFixed(1)}s
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 chip rounded-md px-2 py-0.5 font-mono tabular-nums" title="Retakes and filler words cut">
-          <span className="text-dune-500 font-sans">Retakes/Fillers Cut</span>
-          <span className={stats.retakeFillerCount > 0 ? "text-gold font-bold" : "text-dune-300"}>
-            {stats.retakeFillerCount} ({stats.retakeFillerSec.toFixed(1)}s)
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 chip rounded-md px-2 py-0.5 font-mono tabular-nums" title="Percentage of runtime tightened">
-          <span className="text-dune-500 font-sans">Pacing Boost</span>
-          <span className={stats.pacingBoostPct > 0 ? "text-keep font-bold" : "text-dune-300"}>
-            {stats.pacingBoostPct}%
-          </span>
-        </div>
-        {activeZoomScale > 1.01 && (
-          <div className="flex items-center gap-1 rounded-md px-2 py-0.5 bg-gold/15 border border-gold/40 text-gold font-mono tabular-nums text-[10px]">
-            ZOOM {activeZoomScale.toFixed(2)}×
-          </div>
-        )}
-        <div className="flex-1" />
-        {/* Safe-zone guide toggle */}
-        <button
-          onClick={() => setSettings({ safeZoneGuide: !s.settings.safeZoneGuide })}
-          aria-pressed={s.settings.safeZoneGuide}
-          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors ${
-            s.settings.safeZoneGuide
-              ? "bg-gold/20 text-gold border-gold/50"
-              : "chip text-dune-400 hover:text-cream"
-          }`}
-          title="Show Reels/Shorts safe-zone guide"
-        >
-          Safe Zone
-        </button>
-        {/* Clear Before / After segmented toggle */}
+    <div className="h-[42vh] lg:h-full lg:flex-1 lg:min-h-0 flex flex-col bg-black/40 min-w-0">
+      {/* Preview stage */}
+      <div className="flex-1 min-h-0 relative flex items-center justify-center bg-black overflow-hidden p-2">
         <div
-          className="inline-flex rounded-lg border border-line bg-ink p-0.5"
-          role="group"
-          aria-label="Before and After preview toggle"
-        >
-          <button
-            onClick={() => s.previewCuts && togglePreviewCuts()}
-            aria-pressed={!s.previewCuts}
-            className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold transition-colors ${
-              !s.previewCuts ? "bg-panel2 text-cream" : "text-dune-500 hover:text-dune-300"
-            }`}
-          >
-            Before
-          </button>
-          <button
-            onClick={() => !s.previewCuts && togglePreviewCuts()}
-            aria-pressed={s.previewCuts}
-            className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold transition-colors ${
-              s.previewCuts ? "bg-accent text-ink" : "text-dune-500 hover:text-dune-300"
-            }`}
-          >
-            After
-          </button>
-        </div>
-      </div>
-
-      {/* Preview stage with aspect-ratio frame matching export */}
-      <div className="flex-1 min-h-0 relative flex items-center justify-center bg-black overflow-hidden p-1">
-        <div
-          className="relative flex items-center justify-center overflow-hidden bg-black rounded-sm"
+          className="relative flex items-center justify-center overflow-hidden bg-black rounded-sm max-h-full max-w-full"
           style={frameStyle}
         >
           <video
             ref={videoRef}
             src={s.videoUrl ?? undefined}
-            className={s.settings.ratio === "original" ? "max-h-full max-w-full" : "w-full h-full object-cover"}
+            className={
+              s.settings.ratio === "original"
+                ? "object-contain max-h-full max-w-full"
+                : "w-full h-full object-cover"
+            }
             style={{
               objectPosition: `${objPosPct}% 50%`,
               transform: activeZoomScale > 1.001 ? `scale(${activeZoomScale})` : undefined,
@@ -283,6 +224,24 @@ export default function StudioPlayer() {
             onClick={togglePlay}
             playsInline
           />
+
+          {/* Flashing skip feedback pill */}
+          {skipFlashLabel && (
+            <div
+              className="absolute top-2.5 left-2.5 pointer-events-none px-2 py-0.5 rounded-md bg-ink/85 border border-accent text-accent font-mono text-[10px] font-bold"
+              role="status"
+              aria-live="polite"
+            >
+              ⚡ {skipFlashLabel}
+            </div>
+          )}
+
+          {/* Active zoom badge */}
+          {activeZoomScale > 1.01 && (
+            <div className="absolute top-2.5 right-2.5 pointer-events-none px-1.5 py-0.5 rounded bg-ink/80 border border-gold/50 text-gold font-mono tabular-nums text-[10px] font-bold">
+              {activeZoomScale.toFixed(2)}×
+            </div>
+          )}
 
           {/* 3-Second Top Hook Banner */}
           {activeHook && (
@@ -317,7 +276,7 @@ export default function StudioPlayer() {
           {/* Reels / Shorts Safe-Zone Guide Overlay */}
           {s.settings.safeZoneGuide && <SafeZoneOverlay ratio={s.settings.ratio} />}
 
-          {/* Free-tier subtle corner watermark preview */}
+          {/* Free-tier subtle corner watermark */}
           {showWatermark && (
             <div className="absolute bottom-2 right-2 pointer-events-none px-1.5 py-0.5 rounded bg-ink/60 text-cream/70 font-mono font-bold text-[10px] tracking-wider">
               ZeroCut
@@ -326,44 +285,83 @@ export default function StudioPlayer() {
         </div>
       </div>
 
-      {/* Transport controls */}
-      <div className="shrink-0 h-14 flex items-center gap-2 px-3 border-t border-line bg-panel">
+      {/* Single Clean Playback Bar */}
+      <div className="shrink-0 h-11 flex items-center gap-2 px-3 border-t border-line bg-panel">
         <button
           onClick={togglePlay}
           aria-label={s.playing ? "Pause video (Space)" : "Play video (Space)"}
-          className="w-9 h-9 rounded-full bg-cream text-ink font-bold hover:scale-105 transition-transform grid place-items-center"
+          className="w-8 h-8 rounded-full bg-cream text-ink font-bold text-xs hover:scale-105 transition-transform grid place-items-center shrink-0"
           title="Play/Pause (Space)"
         >
           {s.playing ? "⏸" : "▶"}
         </button>
         <button
           onClick={() => jump(-1)}
-          aria-label="Jump to previous cut"
-          className="chip rounded-lg px-2.5 py-1.5 text-xs hover:border-accent"
+          aria-label="Previous cut"
+          className="chip rounded-md px-2 py-1 text-[11px] hover:border-accent shrink-0"
           title="Previous cut"
         >
-          ⏮ cut
+          ⏮
         </button>
         <button
           onClick={() => jump(1)}
-          aria-label="Jump to next cut"
-          className="chip rounded-lg px-2.5 py-1.5 text-xs hover:border-accent"
+          aria-label="Next cut"
+          className="chip rounded-md px-2 py-1 text-[11px] hover:border-accent shrink-0"
           title="Next cut"
         >
-          cut ⏭
+          ⏭
         </button>
-        <span className="text-xs text-dune-400 font-mono tabular-nums ml-1" title="source time">
+        <span className="text-[11px] text-dune-300 font-mono tabular-nums ml-1 shrink-0" title="source time">
           {fmtTime(s.currentTime, true)}
         </span>
         {s.previewCuts && (
-          <span className="text-xs text-accent font-mono tabular-nums" title="output time with cuts applied">
-            → out {fmtTime(outputTime, true)} / {fmtTime(stats.outputTotal)}
+          <span className="hidden sm:inline text-[11px] text-accent font-mono tabular-nums shrink-0" title="output time with cuts applied">
+            → {fmtTime(outputTime, true)} / {fmtTime(outputTotal)}
           </span>
         )}
         <div className="flex-1" />
-        <span className="hidden md:inline text-[11px] text-dune-600">
-          Space play · ←→ seek · C before/after · D jump cut · Z undo
-        </span>
+
+        {/* Single Safe Zone toggle */}
+        <button
+          onClick={() => setSettings({ safeZoneGuide: !s.settings.safeZoneGuide })}
+          aria-pressed={s.settings.safeZoneGuide}
+          className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors shrink-0 ${
+            s.settings.safeZoneGuide
+              ? "bg-gold/20 text-gold border-gold/50"
+              : "chip text-dune-400 hover:text-cream"
+          }`}
+          title="Toggle Reels/Shorts safe-zone guide"
+        >
+          Safe Zone
+        </button>
+
+        {/* Single Before / After toggle */}
+        <div
+          className="inline-flex rounded-lg border border-line bg-ink p-0.5 shrink-0"
+          role="group"
+          aria-label="Before and After preview toggle"
+        >
+          <button
+            onClick={() => s.previewCuts && togglePreviewCuts()}
+            aria-pressed={!s.previewCuts}
+            title="Show raw original (P)"
+            className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold transition-colors ${
+              !s.previewCuts ? "bg-panel2 text-cream" : "text-dune-500 hover:text-dune-300"
+            }`}
+          >
+            Before
+          </button>
+          <button
+            onClick={() => !s.previewCuts && togglePreviewCuts()}
+            aria-pressed={s.previewCuts}
+            title="Preview edited cuts (P)"
+            className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold transition-colors ${
+              s.previewCuts ? "bg-accent text-ink" : "text-dune-500 hover:text-dune-300"
+            }`}
+          >
+            After
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -373,7 +371,6 @@ function SafeZoneOverlay({ ratio }: { ratio: "original" | "9:16" | "1:1" | "16:9
   const isVertical = ratio === "9:16";
   return (
     <div className="absolute inset-0 pointer-events-none select-none" aria-hidden="true">
-      {/* Right-side Reels/Shorts engagement icons rail */}
       <div
         className="absolute right-0 bottom-[16%] top-[24%] border-l border-dashed border-gold/80 bg-gold/10 flex flex-col items-center justify-end gap-2 pb-2 text-[9px] font-mono text-gold"
         style={{ width: isVertical ? "17%" : "10%" }}
@@ -382,14 +379,12 @@ function SafeZoneOverlay({ ratio }: { ratio: "original" | "9:16" | "1:1" | "16:9
         <span>💬</span>
         <span>↗</span>
       </div>
-      {/* Bottom description / handle / audio bar safe area */}
       <div
         className="absolute left-0 right-0 bottom-0 border-t border-dashed border-gold/80 bg-gold/10 px-2 py-1 flex items-start text-[9px] font-mono text-gold/90"
         style={{ height: isVertical ? "20%" : "12%" }}
       >
-        <span>Reels / Shorts description safe area</span>
+        <span>Description safe area</span>
       </div>
-      {/* Top status bar area */}
       <div
         className="absolute left-0 right-0 top-0 border-b border-dashed border-gold/60 bg-gold/5"
         style={{ height: isVertical ? "6%" : "4%" }}
@@ -485,7 +480,6 @@ function KineticCaptionOverlay({
             </span>
           );
         }
-        // minimal
         return (
           <span
             key={`${idx}-${w.start}`}

@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type {
   AIBlueprint,
   AIWordTimestamp,
+  AIZoomPoint,
   BRollDetection,
   CaptionCue,
   Cut,
@@ -13,6 +14,7 @@ import type {
   Settings,
   TranscriptSegment,
 } from "@/lib/types";
+import { parseLocalCommand } from "@/lib/localCommandParser";
 import { DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, uid } from "@/lib/types";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
@@ -59,6 +61,9 @@ interface AnalysisStore {
   bRoll?: BRollDetection;
 }
 
+export type StudioStep = "cut" | "captions" | "zoom" | "audio" | "export";
+export type TimelineTool = "scrub" | "cut";
+
 export interface StudioState {
   file: File | null;
   videoUrl: string | null;
@@ -70,6 +75,9 @@ export interface StudioState {
   transcriptWords: AIWordTimestamp[];
   captions: CaptionCue[];
   captionsOn: boolean;
+  selectedCueId: string | null;
+  zoomPoints: AIZoomPoint[];
+  selectedZoomIdx: number | null;
   settings: Settings;
   analysis: AnalysisStore | null;
   analyzing: { active: boolean; pct: number; stage: string };
@@ -81,6 +89,10 @@ export interface StudioState {
   currentTime: number;
   playing: boolean;
   previewCuts: boolean;
+  activeStep: StudioStep;
+  timelineTool: TimelineTool;
+  timelineZoom: number; // 1..6
+  autosaveStatus: "saved" | "unsaved" | "saving";
   toast: string;
   exporting: { active: boolean; pct: number; stage: string; logs: string[]; engine?: "webcodecs" | "ffmpeg" };
   exportResult: { url: string; name: string; size: number; engine?: "webcodecs" | "ffmpeg"; usedOpfs?: boolean } | null;
@@ -105,6 +117,16 @@ interface StudioApi {
   applyPresetVibe: (vibeId: PresetVibeId) => void;
   applyBRollCuts: () => void;
   setSettings: (patch: Partial<Settings>) => void;
+  setActiveStep: (step: StudioStep) => void;
+  setTimelineTool: (tool: TimelineTool) => void;
+  setTimelineZoom: (z: number) => void;
+  setSelectedCueId: (id: string | null) => void;
+  setSelectedZoomIdx: (idx: number | null) => void;
+  addZoomAt: (time: number) => void;
+  updateZoomTime: (idx: number, newTime: number) => void;
+  removeZoom: (idx: number) => void;
+  setRemoveDeadAir: (enabled: boolean) => void;
+  applyLocalCommand: (cmd: string) => boolean;
   updateBrandKit: (patch: { brandAccent?: string; brandFontWeight?: Settings["brandFontWeight"]; hideWatermark?: boolean }) => void;
   uploadCustomMusic: (f: File) => Promise<void>;
   clearCustomMusic: () => void;
@@ -178,6 +200,11 @@ export default function StudioApp() {
   const hasUserEditRef = useRef<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [upgradeState, setUpgradeState] = useState<{ open: boolean; reason?: string }>({ open: false });
+  // Resizable CapCut-style splitters (persisted softly in memory)
+  const [inspectorWidth, setInspectorWidth] = useState(360); // 300..520
+  const [timelineHeight, setTimelineHeight] = useState(225); // 175..360
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const centerColRef = useRef<HTMLDivElement>(null);
 
   const openUpgrade = useCallback((reason?: string) => {
     setUpgradeState({ open: true, reason });
@@ -201,6 +228,9 @@ export default function StudioApp() {
     transcriptWords: [],
     captions: [],
     captionsOn: false,
+    selectedCueId: null,
+    zoomPoints: [],
+    selectedZoomIdx: null,
     settings: { ...DEFAULT_SETTINGS, ...initialBrand },
     analysis: null,
     analyzing: { active: false, pct: 0, stage: "" },
@@ -212,6 +242,10 @@ export default function StudioApp() {
     currentTime: 0,
     playing: false,
     previewCuts: true,
+    activeStep: "cut",
+    timelineTool: "scrub",
+    timelineZoom: 1,
+    autosaveStatus: "saved",
     toast: "",
     exporting: { active: false, pct: 0, stage: "", logs: [] },
     exportResult: null,
@@ -309,12 +343,17 @@ export default function StudioApp() {
         transcriptWords: [],
         captions: [],
         captionsOn: false,
+        selectedCueId: null,
+        zoomPoints: [],
+        selectedZoomIdx: null,
         analysis: null,
         analyzing: { active: false, pct: 0, stage: "" },
         transcribing: { active: false, pct: 0, stage: "" },
         aiAnalyzing: { active: false, pct: 0, stage: "" },
         aiBlueprint: null,
         aiProvider: null,
+        activeStep: "cut",
+        autosaveStatus: "saved",
         exportResult: null,
         exportFallbackError: null,
         projectId: newProjectId,
@@ -455,6 +494,8 @@ export default function StudioApp() {
           transcriptWords: words,
           captions: aiCaptions.length ? aiCaptions : prev.captions,
           captionsOn: aiCaptions.length > 0 ? true : prev.captionsOn,
+          zoomPoints: blueprint.zoom_points?.length ? blueprint.zoom_points : prev.zoomPoints,
+          selectedZoomIdx: null,
           aiBlueprint: blueprint,
           aiProvider: provider,
           aiAnalyzing: { active: false, pct: 100, stage: "" },
@@ -902,7 +943,7 @@ export default function StudioApp() {
               keeps,
               settings: s.settings,
               cues: s.captionsOn ? s.captions : [],
-              aiZoomPoints: s.aiBlueprint?.zoom_points ?? [],
+              aiZoomPoints: s.zoomPoints,
               aiHookText: s.aiBlueprint?.hook_text,
               customMusicBuffer: customMusicBufRef.current,
               showWatermark,
@@ -1046,8 +1087,10 @@ export default function StudioApp() {
         }
       }
       await refreshProjects();
+      setS((prev) => ({ ...prev, autosaveStatus: "saved" }));
       if (isManual) showToast("Project saved locally");
     } catch {
+      setS((prev) => ({ ...prev, autosaveStatus: "unsaved" }));
       showToast("Could not save project locally");
     }
   }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, refreshProjects, showToast]);
@@ -1057,8 +1100,12 @@ export default function StudioApp() {
     if (!s.file || !s.projectId) return;
     if (isSampleFileName(s.file.name) || isSampleFileName(s.name)) return;
     if (!hasUserEditRef.current) return;
+    setS((prev) => (prev.autosaveStatus === "unsaved" ? prev : { ...prev, autosaveStatus: "unsaved" }));
     if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => void saveNow(false, false), 1200);
+    saveTimer = setTimeout(() => {
+      setS((prev) => ({ ...prev, autosaveStatus: "saving" }));
+      void saveNow(false, false);
+    }, 1200);
     return () => {
       if (saveTimer) clearTimeout(saveTimer);
     };
@@ -1117,10 +1164,14 @@ export default function StudioApp() {
         transcriptWords: aiWords,
         captions: p.captions,
         captionsOn: p.captions.length > 0,
+        zoomPoints: aiBlueprint?.zoom_points ?? [],
+        selectedZoomIdx: null,
+        selectedCueId: null,
         settings: { ...DEFAULT_SETTINGS, ...p.settings },
         analysis: null,
         aiBlueprint,
         aiProvider,
+        autosaveStatus: "saved",
         exportResult: null,
         exportFallbackError: null,
         relinkMode: !file,
@@ -1284,6 +1335,119 @@ export default function StudioApp() {
     [s.cuts, s.duration]
   );
 
+  const setActiveStep = useCallback((step: StudioStep) => {
+    setS((prev) => ({ ...prev, activeStep: step }));
+  }, []);
+  const setTimelineTool = useCallback((tool: TimelineTool) => {
+    setS((prev) => ({ ...prev, timelineTool: tool }));
+  }, []);
+  const setTimelineZoom = useCallback((z: number) => {
+    const clamped = Math.max(1, Math.min(6, Number(z.toFixed(1))));
+    setS((prev) => ({ ...prev, timelineZoom: clamped }));
+  }, []);
+  const setSelectedCueId = useCallback((id: string | null) => {
+    setS((prev) => ({ ...prev, selectedCueId: id }));
+  }, []);
+  const setSelectedZoomIdx = useCallback((idx: number | null) => {
+    setS((prev) => ({ ...prev, selectedZoomIdx: idx }));
+  }, []);
+
+  const addZoomAt = useCallback(
+    (time: number) => {
+      hasUserEditRef.current = true;
+      const t = Math.max(0, Math.min(s.duration || time, time));
+      const nextZoom: AIZoomPoint = {
+        time: t,
+        scale: s.settings.autoZoomIntensity || 1.12,
+        duration: 2.0,
+        reason: "Manual zoom",
+      };
+      setS((prev) => {
+        const list = [...prev.zoomPoints, nextZoom].sort((a, b) => a.time - b.time);
+        return {
+          ...prev,
+          zoomPoints: list,
+          selectedZoomIdx: list.indexOf(nextZoom),
+          settings: { ...prev.settings, autoZoomEnabled: true },
+        };
+      });
+      showToast(`Zoom keyframe added at ${fmtTime(t, true)}`);
+    },
+    [s.duration, s.settings.autoZoomIntensity, showToast]
+  );
+
+  const updateZoomTime = useCallback((idx: number, newTime: number) => {
+    hasUserEditRef.current = true;
+    setS((prev) => {
+      if (idx < 0 || idx >= prev.zoomPoints.length) return prev;
+      const maxT = Math.max(0, (prev.duration || 60) - 0.5);
+      const clamped = Math.max(0, Math.min(maxT, newTime));
+      const list = prev.zoomPoints.map((z, i) => (i === idx ? { ...z, time: clamped } : z));
+      return { ...prev, zoomPoints: list };
+    });
+  }, []);
+
+  const removeZoom = useCallback(
+    (idx: number) => {
+      hasUserEditRef.current = true;
+      setS((prev) => ({
+        ...prev,
+        zoomPoints: prev.zoomPoints.filter((_, i) => i !== idx),
+        selectedZoomIdx: null,
+      }));
+      showToast("Zoom keyframe removed");
+    },
+    [showToast]
+  );
+
+  const setRemoveDeadAir = useCallback(
+    (enabled: boolean) => {
+      hasUserEditRef.current = true;
+      setS((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, removeDeadAir: enabled },
+        cuts: prev.cuts.map((c) => (c.kind === "silence" ? { ...c, disabled: !enabled } : c)),
+      }));
+      showToast(enabled ? "Dead-air cuts enabled" : "Natural pauses preserved (silence cuts off)");
+    },
+    [showToast]
+  );
+
+  const applyLocalCommand = useCallback(
+    (cmd: string): boolean => {
+      const res = parseLocalCommand(cmd, s.settings);
+      if (!res.applied) {
+        showToast(res.summary);
+        return false;
+      }
+      hasUserEditRef.current = true;
+      if (res.presetVibe) applyPresetVibe(res.presetVibe);
+      if (res.pacingPreset) applyPreset(res.pacingPreset);
+      if (Object.keys(res.patch).length > 0 || res.setCaptionsOn !== undefined) {
+        setS((prev) => {
+          const nextSettings = { ...prev.settings, ...res.patch };
+          const nextCuts =
+            res.patch.removeDeadAir !== undefined
+              ? prev.cuts.map((c) =>
+                  c.kind === "silence" ? { ...c, disabled: !res.patch.removeDeadAir } : c
+                )
+              : prev.cuts;
+          return {
+            ...prev,
+            settings: nextSettings,
+            cuts: nextCuts,
+            captionsOn: res.setCaptionsOn !== undefined ? res.setCaptionsOn : prev.captionsOn,
+          };
+        });
+      }
+      if (res.addZoomAtPlayhead) addZoomAt(s.currentTime);
+      if (res.recomputeSilence && s.analysis) recomputeSilence();
+      showToast(res.summary);
+      return true;
+    },
+    [s.settings, s.currentTime, s.analysis, applyPresetVibe, applyPreset, addZoomAt, recomputeSilence, showToast]
+  );
+
   const api: StudioApi = useMemo(
     () => ({
       s,
@@ -1299,6 +1463,16 @@ export default function StudioApp() {
         hasUserEditRef.current = true;
         setS((prev) => ({ ...prev, settings: { ...prev.settings, ...p } }));
       },
+      setActiveStep,
+      setTimelineTool,
+      setTimelineZoom,
+      setSelectedCueId,
+      setSelectedZoomIdx,
+      addZoomAt,
+      updateZoomTime,
+      removeZoom,
+      setRemoveDeadAir,
+      applyLocalCommand,
       updateBrandKit,
       uploadCustomMusic,
       clearCustomMusic,
@@ -1367,6 +1541,8 @@ export default function StudioApp() {
       recomputeSilence, mutateCuts, undo, transcribe, detectFillersRetakes,
       rebuildCaptions, setCueText, setCueTime, removeCue, addCue, importSrt, downloadSrt, downloadVtt,
       seek, togglePlay, togglePreviewCuts, setCaptionsOn, setCurrentTime, setPlaying, exportNow, cancelExport,
+      setActiveStep, setTimelineTool, setTimelineZoom, setSelectedCueId, setSelectedZoomIdx,
+      addZoomAt, updateZoomTime, removeZoom, setRemoveDeadAir, applyLocalCommand,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
       batchAdd, batchAnalyzeAll, showToast, keptTimeAt, patch, openUpgrade,
     ]
@@ -1403,8 +1579,16 @@ export default function StudioApp() {
           e.preventDefault();
           v.currentTime = Math.min(v.duration, v.currentTime + (e.shiftKey ? 0.1 : 1));
           break;
+        case "v":
+        case "V":
+          setS((prev) => ({ ...prev, timelineTool: "scrub" }));
+          break;
         case "c":
         case "C":
+          setS((prev) => ({ ...prev, timelineTool: "cut" }));
+          break;
+        case "p":
+        case "P":
           setS((prev) => ({ ...prev, previewCuts: !prev.previewCuts }));
           break;
         case "d":
@@ -1421,20 +1605,107 @@ export default function StudioApp() {
     return () => window.removeEventListener("keydown", onKey);
   }, [mutateCuts, undo]);
 
+  // Vertical splitter drag handler (Center Preview <-> Right Inspector, clamp 300..520px)
+  const startVerticalDrag = useCallback((e: React.PointerEvent) => {
+    e.preventDefault();
+    const onMove = (ev: PointerEvent) => {
+      const wrap = workspaceRef.current;
+      if (!wrap) return;
+      const rect = wrap.getBoundingClientRect();
+      const rawW = rect.right - ev.clientX;
+      setInspectorWidth(Math.max(300, Math.min(520, Math.round(rawW))));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, []);
+
+  // Horizontal splitter drag handler (Upper Workspace <-> Bottom Timeline, clamp 175..360px)
+  const startHorizontalDrag = useCallback((e: React.PointerEvent) => {
+    e.preventDefault();
+    const onMove = (ev: PointerEvent) => {
+      const col = centerColRef.current;
+      if (!col) return;
+      const rect = col.getBoundingClientRect();
+      const rawH = rect.bottom - ev.clientY;
+      setTimelineHeight(Math.max(175, Math.min(360, Math.round(rawH))));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    document.body.style.cursor = "row-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, []);
+
   return (
     <Ctx.Provider value={api}>
-      {/* mobile: clean stacked, page scrolls · lg: locked split-pane, no page scroll */}
-      <div className="min-h-screen lg:h-screen flex flex-col bg-ink text-cream">
+      {/* Desktop: strictly locked 100vh x 100vw viewport, ZERO outer scrollbar */}
+      <div className="min-h-screen lg:h-screen lg:w-screen lg:overflow-hidden flex flex-col bg-ink text-cream">
         <StudioHeader onOpenSettings={() => setSettingsOpen(true)} />
         {!s.file && !s.videoUrl ? (
           <Uploader />
         ) : (
-          <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[1fr_400px]">
-            <div className="flex flex-col min-h-0 min-w-0">
-              <StudioPlayer />
-              <Timeline />
+          <div ref={workspaceRef} className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+            {/* Left Vertical 5-Step Tool Rail (~74px desktop, compact bar mobile) */}
+            <ToolRail />
+
+            {/* Center Column: Video Preview + Draggable Horizontal Splitter + Multi-Track Timeline */}
+            <div ref={centerColRef} className="flex-1 min-h-0 min-w-0 flex flex-col">
+              <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+                <StudioPlayer />
+              </div>
+
+              {/* Horizontal Resizable Splitter (desktop) */}
+              <div
+                onPointerDown={startHorizontalDrag}
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize timeline height"
+                title="Drag to resize timeline"
+                className="hidden lg:flex h-[6px] shrink-0 bg-ink border-y border-line cursor-row-resize items-center justify-center hover:bg-accent/25 transition-colors group"
+              >
+                <span className="w-10 h-[2px] rounded-full bg-dune-600 group-hover:bg-accent" />
+              </div>
+
+              <div
+                className="shrink-0 flex flex-col min-h-0"
+                style={{ height: typeof window !== "undefined" && window.innerWidth >= 1024 ? timelineHeight : undefined }}
+              >
+                <Timeline />
+              </div>
             </div>
-            <SidePanel />
+
+            {/* Vertical Resizable Splitter (desktop) */}
+            <div
+              onPointerDown={startVerticalDrag}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize inspector width"
+              title="Drag to resize inspector"
+              className="hidden lg:flex w-[6px] shrink-0 bg-ink border-x border-line cursor-col-resize items-center justify-center hover:bg-accent/25 transition-colors group"
+            >
+              <span className="h-10 w-[2px] rounded-full bg-dune-600 group-hover:bg-accent" />
+            </div>
+
+            {/* Right Inspector Panel (clamped 300..520px on desktop) */}
+            <div
+              className="shrink-0 flex flex-col min-h-0"
+              style={{ width: typeof window !== "undefined" && window.innerWidth >= 1024 ? inspectorWidth : undefined }}
+            >
+              <SidePanel />
+            </div>
           </div>
         )}
         {s.toast && (
@@ -1461,86 +1732,193 @@ export default function StudioApp() {
   );
 }
 
-function StudioHeader({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const { s, undo, togglePreviewCuts, saveNow, doMicroCut, rename, runAIMagicCut } = useStudio();
-  const activeCuts = s.cuts.filter((c) => !c.disabled).length;
-  const kept = keepSegments(s.cuts, s.duration).reduce((a, k) => a + (k.end - k.start), 0);
-  const noVideo = !s.file && !s.videoUrl;
+const RAIL_STEPS: Array<{ id: StudioStep; num: string; label: string }> = [
+  { id: "cut", num: "1", label: "Cut" },
+  { id: "captions", num: "2", label: "Captions" },
+  { id: "zoom", num: "3", label: "Zoom" },
+  { id: "audio", num: "4", label: "Audio" },
+  { id: "export", num: "5", label: "Export" },
+];
+
+function ToolRail() {
+  const { s, setActiveStep } = useStudio();
+
+  const isDone = (id: StudioStep): boolean => {
+    if (id === "cut") return Boolean(s.aiBlueprint || s.analysis || s.cuts.some((c) => !c.disabled));
+    if (id === "captions") return s.captions.length > 0;
+    if (id === "zoom") return s.zoomPoints.length > 0 || (s.settings.hookEnabled && Boolean(s.settings.hookText || s.aiBlueprint?.hook_text));
+    if (id === "audio") return s.settings.voicePolish || s.settings.musicTrackId !== "none" || s.settings.sfxEnabled;
+    return Boolean(s.exportResult);
+  };
+
+  const icon = (id: StudioStep) => {
+    switch (id) {
+      case "cut":
+        return (
+          <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="6" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" />
+          </svg>
+        );
+      case "captions":
+        return (
+          <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="2" /><path d="M6 12h4M12 12h6M6 16h12" />
+          </svg>
+        );
+      case "zoom":
+        return (
+          <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3M11 8v6M8 11h6" />
+          </svg>
+        );
+      case "audio":
+        return (
+          <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+          </svg>
+        );
+      case "export":
+        return (
+          <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5M12 15V3" />
+          </svg>
+        );
+    }
+  };
+
   return (
-    <header className="glass h-14 shrink-0 flex items-center gap-2.5 px-4 z-40">
-      <a href="/" className="flex items-center gap-2 shrink-0">
-        <img src="/icon.svg" alt="ZeroCut" className="w-7 h-7" />
-        <span className="font-display font-bold hidden sm:inline">Zero<span className="text-accent">Cut</span></span>
+    <nav
+      aria-label="Studio editing steps"
+      className="shrink-0 bg-panel border-b lg:border-b-0 lg:border-r border-line flex lg:flex-col items-center lg:w-[74px] gap-1 px-2 py-1.5 lg:py-2.5 overflow-x-auto lg:overflow-x-visible"
+    >
+      {RAIL_STEPS.map((st) => {
+        const active = s.activeStep === st.id;
+        const done = isDone(st.id);
+        return (
+          <button
+            key={st.id}
+            type="button"
+            onClick={() => setActiveStep(st.id)}
+            aria-current={active ? "step" : undefined}
+            className={`relative flex-1 lg:flex-none lg:w-full flex flex-col items-center justify-center gap-1 rounded-xl py-2 px-2 transition-colors ${
+              active
+                ? "bg-accent text-ink font-bold"
+                : "text-dune-400 hover:bg-panel2 hover:text-cream"
+            }`}
+          >
+            {done && !active && (
+              <span
+                className="absolute top-1 right-1.5 text-[9px] font-bold text-keep leading-none"
+                title="Applied"
+                aria-label="applied"
+              >
+                ✓
+              </span>
+            )}
+            {icon(st.id)}
+            <span className="text-[10px] font-mono font-bold tracking-tight whitespace-nowrap">
+              {st.num}.{st.label}
+            </span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/* Minimal Clean Top Header — ZERO duplicate AI Magic Cut, Before/After, or Save buttons */
+function StudioHeader({ onOpenSettings }: { onOpenSettings: () => void }) {
+  const { s, undo, rename, setActiveStep } = useStudio();
+  const kept = useMemo(
+    () => keepSegments(s.cuts, s.duration).reduce((a, k) => a + (k.end - k.start), 0),
+    [s.cuts, s.duration]
+  );
+  const noVideo = !s.file && !s.videoUrl;
+
+  return (
+    <header className="glass h-12 shrink-0 flex items-center gap-2.5 px-3 z-40">
+      {/* Left: Logo + editable title + compact Raw -> Final badge */}
+      <a href="/" className="flex items-center gap-2 shrink-0" title="Back to home">
+        <img src="/icon.svg" alt="ZeroCut" className="w-6 h-6" />
+        <span className="font-display font-bold text-sm hidden sm:inline">
+          Zero<span className="text-accent">Cut</span>
+        </span>
       </a>
-      <div className="h-6 w-px bg-line" />
+      <div className="h-5 w-px bg-line shrink-0" />
       <input
         value={s.name}
         onChange={(e) => rename(e.target.value)}
-        className="bg-transparent border border-line rounded-lg px-2.5 py-1.5 text-sm font-medium focus:outline-none focus:border-accent w-36 sm:w-56"
+        className="bg-transparent border border-line rounded-lg px-2 py-1 text-xs font-medium focus:outline-none focus:border-accent w-32 sm:w-48 truncate"
         aria-label="Project name"
       />
-      <div className="hidden xl:flex items-center gap-2 text-xs text-dune-400">
-        <span className="chip rounded-md px-2 py-1 font-mono tabular-nums">{fmtTime(s.duration)}</span>
-        <span className="chip rounded-md px-2 py-1 font-mono tabular-nums">{activeCuts} {activeCuts === 1 ? "cut" : "cuts"}</span>
-        <span className="chip rounded-md px-2 py-1 text-keep font-mono tabular-nums">final {fmtTime(kept)}</span>
-      </div>
-      <div className="flex-1" />
-      <button
-        onClick={() => void runAIMagicCut()}
-        disabled={noVideo || s.aiAnalyzing.active}
-        aria-label="Run AI Magic Cut"
-        className="btn-accent px-3 py-1.5 text-xs flex items-center gap-1.5 disabled:opacity-40"
-      >
-        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true">
-          <path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7L12 2z" />
-        </svg>
-        <span className="hidden sm:inline">
-          {s.aiAnalyzing.active ? `${s.aiAnalyzing.pct}%` : "AI Magic Cut"}
+      {!noVideo && s.duration > 0 && (
+        <span
+          className="hidden md:inline-flex items-center gap-1 chip rounded-md px-2 py-0.5 text-[11px] font-mono tabular-nums shrink-0"
+          title="Raw duration → Final edited duration"
+        >
+          <span className="text-dune-400">{fmtTime(s.duration)}</span>
+          <span className="text-dune-600">→</span>
+          <span className="text-keep font-bold">{fmtTime(kept)}</span>
         </span>
-      </button>
+      )}
+
+      <div className="flex-1" />
+
+      {/* Center/Right: single Undo + silent autosave status indicator */}
       <button
         onClick={undo}
         disabled={!s.canUndo}
-        aria-label="Undo last cut (Z)"
-        className="chip rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-40 hover:border-accent"
+        aria-label="Undo last edit (Z)"
+        title="Undo (Z)"
+        className="chip rounded-lg px-2.5 py-1 text-xs disabled:opacity-40 hover:border-accent shrink-0"
       >
         Undo
       </button>
+      {!noVideo && (
+        <span
+          className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono text-dune-400 shrink-0 px-1"
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              s.autosaveStatus === "saved"
+                ? "bg-keep"
+                : s.autosaveStatus === "saving"
+                  ? "bg-gold"
+                  : "bg-dune-500"
+            }`}
+          />
+          {s.autosaveStatus === "saved"
+            ? "Saved"
+            : s.autosaveStatus === "saving"
+              ? "Saving…"
+              : "Unsaved"}
+        </span>
+      )}
+
+      <div className="h-5 w-px bg-line shrink-0" />
+
+      {/* Right: compact Export shortcut + Settings gear + circular Google Avatar dropdown */}
       <button
-        onClick={doMicroCut}
+        type="button"
         disabled={noVideo}
-        aria-label="Jump cut at playhead (D)"
-        className="chip rounded-lg px-2.5 py-1.5 text-xs hover:border-accent disabled:opacity-40 disabled:hover:border-line hidden sm:block"
+        onClick={() => setActiveStep("export")}
+        className="btn-accent px-3 py-1 text-xs rounded-lg disabled:opacity-40 shrink-0"
       >
-        Jump cut
-      </button>
-      <button
-        onClick={togglePreviewCuts}
-        className={`rounded-lg px-2.5 py-1.5 text-xs font-bold border hidden md:block ${s.previewCuts ? "bg-accent text-ink border-accent" : "chip text-dune-400"}`}
-        aria-label="Preview with cuts applied (C)"
-      >
-        {s.previewCuts ? "After" : "Before"}
-      </button>
-      <button
-        onClick={() => void saveNow()}
-        disabled={noVideo}
-        aria-label="Save project locally"
-        className="chip rounded-lg px-2.5 py-1.5 text-xs hover:border-accent disabled:opacity-40 disabled:hover:border-line"
-      >
-        Save
+        Export
       </button>
       <button
         onClick={onOpenSettings}
         aria-label="Open Studio Settings"
         title="Settings"
-        className="chip rounded-lg w-8 h-8 grid place-items-center text-dune-300 hover:text-cream hover:border-accent"
+        className="chip rounded-lg w-8 h-8 grid place-items-center text-dune-300 hover:text-cream hover:border-accent shrink-0"
       >
         <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" />
         </svg>
       </button>
-      <div className="h-6 w-px bg-line hidden md:block" />
       <AuthButton variant="dark" />
     </header>
   );

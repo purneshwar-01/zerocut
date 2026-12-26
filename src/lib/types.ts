@@ -118,6 +118,7 @@ export interface Settings {
   // silence detection
   presetVibe?: PresetVibeId;
   pacingPreset?: PacingPresetId;
+  removeDeadAir?: boolean; // natural-pause-safe toggle (default true)
   sensitivity: number; // 1..10 (10 = most aggressive cutting, 1 = least aggressive)
   minSilenceMs: number;
   paddingMs: number; // default 40..60ms
@@ -159,6 +160,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   presetVibe: "clean_creator",
   pacingPreset: "balanced",
+  removeDeadAir: true,
   sensitivity: PACING_PRESETS.balanced.sensitivity,
   minSilenceMs: PACING_PRESETS.balanced.minSilenceMs,
   paddingMs: PACING_PRESETS.balanced.paddingMs,

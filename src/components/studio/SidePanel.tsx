@@ -1,5 +1,10 @@
-/* Right side panel: Cuts | Words | Captions | Audio | Export | Library
-   Strictly Paper & Ink Studio dark palette (#171410 / #1e1b15 / #272318 / #3a3427 / #ff5a1f / #e8a33d / #43a55c / #e5484d). */
+/* Right Guided 5-Step Inspector (Sprint 1B):
+   - Compact Zero-API-Cost Local Command Bar pinned at top with 4 quick chips
+   - Step 1: Cut (Single primary AI Magic Cut + Preset Vibes + Dead Air toggle + Pacing + collapsible Cut List)
+   - Step 2: Captions (Merged Words + Captions, legacy in-browser Whisper download UI REMOVED)
+   - Step 3: Zoom (Hook Banner + Auto Punch-In Zooms + editable keyframe list + Auto-Reframe)
+   - Step 4: Audio (Voice Polish -14 LUFS + Mood Music + -22dB Auto-Ducking + Auto SFX)
+   - Step 5: Export (Applied Layers Summary + Device Profile + Brand Kit + Copy Pack + MP4/SRT/VTT) */
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
@@ -10,45 +15,87 @@ import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
 import { checkExportDurationGuard } from "@/lib/deviceGuardrails";
 import { MUSIC_TRACKS, playPreviewMusicNote, playPreviewSfx } from "@/lib/audioStudio";
-import { MODEL_INFO, type WhisperModel } from "@/lib/transcript";
-
-const TABS = ["Cuts", "Words", "Captions", "Audio", "Export", "Library"] as const;
-type Tab = (typeof TABS)[number];
+import { QUICK_COMMAND_CHIPS } from "@/lib/localCommandParser";
 
 export default function SidePanel() {
-  const [tab, setTab] = useState<Tab>("Cuts");
+  const { s, applyLocalCommand } = useStudio();
+  const [cmdText, setCmdText] = useState("");
+
+  const submitCommand = (raw: string) => {
+    const ok = applyLocalCommand(raw);
+    if (ok) setCmdText("");
+  };
+
+  const stepMeta: Record<typeof s.activeStep, { title: string; subtitle: string }> = {
+    cut: { title: "1. Smart Cut", subtitle: "AI Magic Cut, presets & dead-air pacing" },
+    captions: { title: "2. Captions & Words", subtitle: "Style kinetic captions & cut by word" },
+    zoom: { title: "3. Zoom & Hook", subtitle: "Punch-in zooms, 3s hook & auto-reframe" },
+    audio: { title: "4. Audio & SFX", subtitle: "Voice polish, mood music & ducking" },
+    export: { title: "5. Export", subtitle: "Hardware MP4, Brand Kit & Copy Pack" },
+  };
+
   return (
-    <aside className="border-t lg:border-t-0 lg:border-l border-line bg-panel flex flex-col min-h-0">
-      <div className="grid grid-cols-6 border-b border-line shrink-0" role="tablist" aria-label="Studio panels">
-        {TABS.map((t) => (
+    <aside className="h-full min-h-0 w-full bg-panel border-t lg:border-t-0 border-line flex flex-col">
+      {/* Zero-API-Cost Local Command Bar */}
+      <div className="shrink-0 px-3 pt-3 pb-2.5 border-b border-line bg-panel2/50">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitCommand(cmdText);
+          }}
+          className="flex items-center gap-1.5"
+        >
+          <input
+            type="text"
+            value={cmdText}
+            onChange={(e) => setCmdText(e.target.value)}
+            placeholder="Quick edit: 'Hormozi captions', '9:16'…"
+            aria-label="Quick local editing command"
+            className="flex-1 min-w-0 bg-ink border border-line rounded-lg px-2.5 py-1.5 text-xs text-cream placeholder:text-dune-500 focus:outline-none focus:border-accent"
+          />
           <button
-            key={t}
-            role="tab"
-            aria-selected={tab === t}
-            onClick={() => setTab(t)}
-            className={`py-3 text-[12px] font-bold transition-colors ${
-              tab === t ? "text-accent border-b-2 border-accent" : "text-dune-500 hover:text-dune-300"
-            }`}
+            type="submit"
+            disabled={!cmdText.trim()}
+            className="btn-accent rounded-lg px-2.5 py-1.5 text-[11px] shrink-0 disabled:opacity-40"
           >
-            {t}
+            Run
           </button>
-        ))}
+        </form>
+        <div className="flex flex-wrap gap-1 mt-2">
+          {QUICK_COMMAND_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => submitCommand(chip)}
+              className="chip rounded-full px-2 py-0.5 text-[10px] font-mono hover:border-accent hover:text-cream transition-colors"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
       </div>
+
+      {/* Step Header */}
+      <div className="shrink-0 px-4 py-2.5 border-b border-line flex items-baseline justify-between gap-2">
+        <h2 className="font-display font-bold text-sm text-cream">{stepMeta[s.activeStep].title}</h2>
+        <span className="text-[10px] text-dune-500 truncate">{stepMeta[s.activeStep].subtitle}</span>
+      </div>
+
+      {/* Active Step Body */}
       <div className="flex-1 min-h-0 overflow-y-auto p-4">
-        {tab === "Cuts" && <CutsTab />}
-        {tab === "Words" && <WordsTab />}
-        {tab === "Captions" && <CaptionsTab />}
-        {tab === "Audio" && <AudioTab />}
-        {tab === "Export" && <ExportTab />}
-        {tab === "Library" && <LibraryTab />}
+        {s.activeStep === "cut" && <StepCut />}
+        {s.activeStep === "captions" && <StepCaptions />}
+        {s.activeStep === "zoom" && <StepZoom />}
+        {s.activeStep === "audio" && <StepAudio />}
+        {s.activeStep === "export" && <StepExport />}
       </div>
     </aside>
   );
 }
 
-/* ---------------- Cuts ---------------- */
+/* ---------------- Step 1: Smart Cut ---------------- */
 
-function CutsTab() {
+function StepCut() {
   const {
     s,
     analyze,
@@ -56,6 +103,7 @@ function CutsTab() {
     applyPreset,
     applyPresetVibe,
     applyBRollCuts,
+    setRemoveDeadAir,
     setSettings,
     recomputeSilence,
     clearCuts,
@@ -63,54 +111,81 @@ function CutsTab() {
     removeCut,
     seek,
     undo,
-    showToast,
+    setActiveStep,
   } = useStudio();
+  const [cutListOpen, setCutListOpen] = useState(false);
+
   const active = s.cuts.filter((c) => !c.disabled);
   const totalCut = active.reduce((a, c) => a + (c.end - c.start), 0);
   const keptTotal = Math.max(0, s.duration - totalCut);
-
-  const slider = (
-    label: string,
-    value: number,
-    min: number,
-    max: number,
-    step: number,
-    fmt: (v: number) => string,
-    onUp: () => void,
-    onSet: (v: number) => void
-  ) => (
-    <div className="mb-3">
-      <div className="flex justify-between text-xs mb-1.5">
-        <span className="text-dune-400">{label}</span>
-        <span className="text-accent font-mono tabular-nums">{fmt(value)}</span>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        className="w-full"
-        onChange={(e) => onSet(+e.target.value)}
-        onPointerUp={onUp}
-      />
-    </div>
-  );
-
-  const copyText = (text: string, label: string) => {
-    void navigator.clipboard?.writeText(text);
-    showToast(`${label} copied`);
-  };
+  const deadAirOn = s.settings.removeDeadAir !== false;
 
   return (
     <div>
       <div className="grid grid-cols-3 gap-2 mb-4">
-        <Stat label="Duration" value={fmtTime(s.duration)} />
+        <Stat label="Raw" value={fmtTime(s.duration)} />
         <Stat label="Cut" value={fmtTime(totalCut)} tone="cut" />
         <Stat label="Final" value={fmtTime(keptTotal)} tone="keep" />
       </div>
 
-      {/* 4 One-Click Preset Vibes (0 API calls) */}
+      {/* Single Primary AI Magic Cut CTA */}
+      <div className="space-y-2 mb-4">
+        {!s.aiAnalyzing.active ? (
+          <button
+            onClick={() => void runAIMagicCut()}
+            disabled={!s.file}
+            className="btn-accent w-full rounded-xl py-3 text-sm flex items-center justify-center gap-2 disabled:opacity-40"
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor" aria-hidden="true">
+              <path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7L12 2z" />
+            </svg>
+            {s.aiBlueprint ? "✦ AI Magic Cut (cached)" : "✦ AI Magic Cut"}
+          </button>
+        ) : (
+          <div className="card p-3">
+            <div className="h-2 rounded-full bg-panel2 overflow-hidden mb-1.5">
+              <div className="h-full bg-accent transition-all" style={{ width: `${s.aiAnalyzing.pct}%` }} />
+            </div>
+            <p className="text-xs text-dune-300 font-mono">{s.aiAnalyzing.stage} {s.aiAnalyzing.pct}%</p>
+          </div>
+        )}
+
+        {!s.analyzing.active && !s.analysis && (
+          <button
+            onClick={() => void analyze()}
+            disabled={!s.file}
+            className="chip w-full font-semibold rounded-xl py-2 text-xs hover:border-accent disabled:opacity-40"
+          >
+            Scan dead air locally (0 credits)
+          </button>
+        )}
+        {s.analyzing.active && (
+          <div>
+            <div className="h-2 rounded-full bg-panel2 overflow-hidden mb-1.5">
+              <div className="h-full bg-accent transition-all" style={{ width: `${s.analyzing.pct}%` }} />
+            </div>
+            <p className="text-xs text-dune-400">{s.analyzing.stage} {s.analyzing.pct}%</p>
+          </div>
+        )}
+      </div>
+
+      {/* Silent / B-Roll Mode banner */}
+      {s.analysis?.bRoll?.isSilentBRoll && (
+        <div className="mb-4 rounded-xl border border-gold/50 bg-gold/10 p-3">
+          <div className="text-[11px] font-bold uppercase tracking-widest text-gold mb-1">
+            Silent / B-Roll Mode
+          </div>
+          <p className="text-xs text-dune-200 leading-relaxed mb-2">{s.analysis.bRoll.reason}</p>
+          <button
+            onClick={applyBRollCuts}
+            className="w-full rounded-lg border border-gold bg-panel2 hover:bg-gold/20 text-gold text-xs font-bold py-2"
+          >
+            Apply energy pacing ({s.analysis.bRoll.suggestedCuts.length} cuts)
+          </button>
+        </div>
+      )}
+
+      {/* One-Click Preset Vibes */}
       <Section title="One-click preset vibe">
         <div className="grid grid-cols-2 gap-2">
           {PRESET_VIBES.map((vibe) => {
@@ -133,62 +208,24 @@ function CutsTab() {
         </div>
       </Section>
 
-      {/* Primary AI Magic Cut + Local Silence Cut actions */}
-      <div className="space-y-2 mb-4">
-        {!s.aiAnalyzing.active ? (
-          <button
-            onClick={() => void runAIMagicCut()}
-            disabled={!s.file}
-            className="btn-accent w-full rounded-xl py-2.5 text-sm flex items-center justify-center gap-2 disabled:opacity-40"
-          >
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor" aria-hidden="true">
-              <path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7L12 2z" />
-            </svg>
-            {s.aiBlueprint ? "AI Magic Cut (cached)" : "AI Magic Cut — retakes, fillers & captions"}
-          </button>
-        ) : (
-          <div className="card p-3">
-            <div className="h-2 rounded-full bg-panel2 overflow-hidden mb-1.5">
-              <div className="h-full bg-accent transition-all" style={{ width: `${s.aiAnalyzing.pct}%` }} />
-            </div>
-            <p className="text-xs text-dune-300 font-mono">{s.aiAnalyzing.stage} {s.aiAnalyzing.pct}%</p>
-          </div>
-        )}
-
-        {!s.analyzing.active && !s.analysis && (
-          <button onClick={() => void analyze()} className="chip w-full font-semibold rounded-xl py-2.5 text-xs hover:border-accent">
-            Analyze audio locally — find dead air (free)
-          </button>
-        )}
-        {s.analyzing.active && (
+      {/* Explicit Dead Air Toggle */}
+      <Section title="Silence & natural pauses">
+        <label className="flex items-start gap-2.5 rounded-xl border border-line bg-panel2 p-3 mb-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={deadAirOn}
+            onChange={(e) => setRemoveDeadAir(e.target.checked)}
+            className="mt-0.5"
+          />
           <div>
-            <div className="h-2 rounded-full bg-panel2 overflow-hidden mb-2">
-              <div className="h-full bg-accent transition-all" style={{ width: `${s.analyzing.pct}%` }} />
+            <div className="text-xs font-bold text-cream">Remove dead air &amp; long pauses</div>
+            <div className="text-[11px] text-dune-400 mt-0.5">
+              Natural-pause-safe defaults preserve brief breathing gaps.
             </div>
-            <p className="text-xs text-dune-400">{s.analyzing.stage} {s.analyzing.pct}%</p>
           </div>
-        )}
-      </div>
+        </label>
 
-      {/* Silent / B-Roll Mode card */}
-      {s.analysis?.bRoll?.isSilentBRoll && (
-        <div className="mb-4 rounded-xl border border-gold/50 bg-gold/10 p-3">
-          <div className="text-[11px] font-bold uppercase tracking-widest text-gold mb-1">
-            Silent / B-Roll Mode
-          </div>
-          <p className="text-xs text-dune-200 leading-relaxed mb-2.5">{s.analysis.bRoll.reason}</p>
-          <button
-            onClick={applyBRollCuts}
-            className="w-full rounded-lg border border-gold bg-panel2 hover:bg-gold/20 text-gold text-xs font-bold py-2 transition-colors"
-          >
-            Apply beat-sync / energy pacing ({s.analysis.bRoll.suggestedCuts.length} cuts)
-          </button>
-        </div>
-      )}
-
-      {/* Silence pacing presets */}
-      <Section title="Silence pacing">
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2 mb-3">
           {(["chill", "balanced", "aggressive"] as PacingPresetId[]).map((id) => {
             const p = PACING_PRESETS[id];
             const selected = s.settings.pacingPreset === id;
@@ -202,62 +239,102 @@ function CutsTab() {
               >
                 <div className="text-xs font-bold">{p.label}</div>
                 <div className={`text-[10px] font-mono tabular-nums ${selected ? "text-ink/80" : "text-dune-500"}`}>
-                  {p.paddingMs}ms · {p.crossfadeMs}ms
+                  {p.paddingMs}ms pad
                 </div>
               </button>
             );
           })}
         </div>
-      </Section>
 
-      {s.analysis && (
-        <Section title="Silence detection" right={<button onClick={recomputeSilence} className="text-[11px] text-accent hover:underline">recompute</button>}>
-          {slider("Sensitivity (10 = most aggressive)", s.settings.sensitivity, 1, 10, 1, (v) => `${v}/10`, () => recomputeSilence(), (v) => setSettings({ sensitivity: v, pacingPreset: undefined }))}
-          {slider("Min silence", s.settings.minSilenceMs, 200, 2000, 50, (v) => `${v} ms`, () => recomputeSilence(), (v) => setSettings({ minSilenceMs: v, pacingPreset: undefined }))}
-          {slider("Audio padding", s.settings.paddingMs, 40, 60, 5, (v) => `${v} ms`, () => recomputeSilence(), (v) => setSettings({ paddingMs: v, pacingPreset: undefined }))}
-          <div className="flex items-center justify-between text-[11px] text-dune-500 mb-1">
-            <span>Micro-crossfade metadata</span>
-            <span className="font-mono text-dune-300">{s.settings.crossfadeMs ?? 8} ms (no clicks)</span>
+        {s.analysis && (
+          <div className="space-y-2.5 pt-1">
+            {sliderControl(
+              "Sensitivity (10 = tightest)",
+              s.settings.sensitivity,
+              1,
+              10,
+              1,
+              (v) => `${v}/10`,
+              () => setSettings({ sensitivity: s.settings.sensitivity }),
+              (v) => setSettings({ sensitivity: v, pacingPreset: undefined }),
+              recomputeSilence
+            )}
+            {sliderControl(
+              "Min pause length",
+              s.settings.minSilenceMs,
+              200,
+              2000,
+              50,
+              (v) => `${v} ms`,
+              () => {},
+              (v) => setSettings({ minSilenceMs: v, pacingPreset: undefined }),
+              recomputeSilence
+            )}
           </div>
-        </Section>
-      )}
-
-      {s.aiBlueprint && (
-        <Section
-          title="AI Hook & Copy Pack"
-          right={
-            s.aiProvider ? (
-              <span className="text-[10px] font-mono text-dune-500 truncate max-w-[140px]" title={s.aiProvider}>
-                {s.aiProvider}
-              </span>
-            ) : undefined
-          }
-        >
-          <CopyPackCard blueprint={s.aiBlueprint} onCopy={copyText} />
-        </Section>
-      )}
-
-      <Section
-        title={`Cut list (${active.length})`}
-        right={
-          <span className="flex gap-2">
-            <button onClick={undo} className="text-[11px] text-dune-400 hover:text-white">undo</button>
-            <button onClick={() => clearCuts()} className="text-[11px] text-cut hover:underline">clear all</button>
-          </span>
-        }
-      >
-        {active.length === 0 && <p className="text-xs text-dune-500">No cuts yet. Analyze the audio, run AI Magic Cut, or drag on the timeline.</p>}
-        <div className="space-y-1.5">
-          {s.cuts.map((c) => (
-            <CutRow key={c.id} cut={c} onJump={() => seek(Math.max(0, c.start - 1))} onToggle={() => toggleCut(c.id)} onRemove={() => removeCut(c.id)} />
-          ))}
-        </div>
+        )}
       </Section>
+
+      {/* Collapsible Cut List */}
+      <div className="border border-line rounded-xl bg-panel2/50 overflow-hidden mb-4">
+        <button
+          type="button"
+          onClick={() => setCutListOpen((v) => !v)}
+          aria-expanded={cutListOpen}
+          className="w-full flex items-center justify-between px-3 py-2.5 text-left text-xs font-bold text-dune-300 hover:text-cream"
+        >
+          <span>Cut list ({active.length} active)</span>
+          <span className="font-mono text-dune-500">{cutListOpen ? "▾" : "▸"}</span>
+        </button>
+
+        {cutListOpen && (
+          <div className="px-3 pb-3 border-t border-line/70 pt-2">
+            <div className="flex justify-end gap-3 mb-2">
+              <button onClick={undo} className="text-[11px] text-dune-400 hover:text-cream">undo</button>
+              <button onClick={() => clearCuts()} className="text-[11px] text-cut hover:underline">clear all</button>
+            </div>
+            {s.cuts.length === 0 ? (
+              <p className="text-xs text-dune-500">No cuts yet.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-[260px] overflow-y-auto">
+                {s.cuts.map((c) => (
+                  <CutRow
+                    key={c.id}
+                    cut={c}
+                    onJump={() => seek(Math.max(0, c.start - 0.5))}
+                    onToggle={() => toggleCut(c.id)}
+                    onRemove={() => removeCut(c.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {active.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setActiveStep("captions")}
+          className="chip w-full rounded-xl py-2.5 text-xs font-bold text-cream hover:border-accent"
+        >
+          Next: 2. Captions &amp; Words →
+        </button>
+      )}
     </div>
   );
 }
 
-function CutRow({ cut, onJump, onToggle, onRemove }: { cut: Cut; onJump: () => void; onToggle: () => void; onRemove: () => void }) {
+function CutRow({
+  cut,
+  onJump,
+  onToggle,
+  onRemove,
+}: {
+  cut: Cut;
+  onJump: () => void;
+  onToggle: () => void;
+  onRemove: () => void;
+}) {
   const color: Record<Cut["kind"], string> = {
     silence: "text-dune-300",
     filler: "text-gold",
@@ -267,39 +344,48 @@ function CutRow({ cut, onJump, onToggle, onRemove }: { cut: Cut; onJump: () => v
     broll: "text-gold",
   };
   return (
-    <div className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs ${cut.disabled ? "opacity-40" : "bg-panel2"}`}>
-      <span className={`font-semibold truncate max-w-[115px] ${color[cut.kind]}`}>{cut.label ?? cut.kind}</span>
-      <span className="font-mono tabular-nums text-dune-500">{fmtTime(cut.start, true)}–{fmtTime(cut.end, true)}</span>
+    <div className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11px] ${cut.disabled ? "opacity-40 bg-ink" : "bg-ink"}`}>
+      <span className={`font-semibold truncate max-w-[100px] ${color[cut.kind]}`}>{cut.label ?? cut.kind}</span>
+      <span className="font-mono tabular-nums text-dune-500">{fmtTime(cut.start, true)}</span>
       <span className="text-dune-600 font-mono tabular-nums">{(cut.end - cut.start).toFixed(1)}s</span>
       <div className="flex-1" />
-      <button onClick={onJump} className="text-accent hover:underline" title="Jump here" aria-label="Jump to cut">→</button>
-      <button onClick={onToggle} className="text-dune-400 hover:text-white" title={cut.disabled ? "Enable cut" : "Disable cut"} aria-label={cut.disabled ? "Enable cut" : "Disable cut"}>{cut.disabled ? "○" : "◉"}</button>
-      <button onClick={onRemove} className="text-cut hover:underline" title="Restore / delete cut" aria-label="Delete cut">✕</button>
+      <button onClick={onJump} className="text-accent" aria-label="Jump to cut">→</button>
+      <button onClick={onToggle} className="text-dune-400 hover:text-cream" aria-label={cut.disabled ? "Enable cut" : "Disable cut"}>{cut.disabled ? "○" : "◉"}</button>
+      <button onClick={onRemove} className="text-cut" aria-label="Delete cut">✕</button>
     </div>
   );
 }
 
-/* ---------------- Words (Interactive Text-Based Editor) ---------------- */
+/* ---------------- Step 2: Merged Captions & Word-Level Text Editor ---------------- */
 
-function WordsTab() {
+function StepCaptions() {
   const {
     s,
-    transcribe,
-    detectFillersRetakes,
+    setSettings,
+    setCaptionsOn,
+    setSelectedCueId,
+    setCueText,
+    setCueTime,
+    removeCue,
+    addCue,
+    importSrt,
+    downloadSrt,
+    downloadVtt,
     cutWordRange,
     restoreWordRange,
     undo,
-    setSettings,
     seek,
+    setActiveStep,
+    runAIMagicCut,
   } = useStudio();
-  const [model, setModel] = useState<WhisperModel>("tiny.en");
-  const [lang, setLang] = useState("auto");
-  const [newFiller, setNewFiller] = useState("");
+
+  const srtInput = useRef<HTMLInputElement>(null);
   const [selStart, setSelStart] = useState<number | null>(null);
   const [selEnd, setSelEnd] = useState<number | null>(null);
 
   const words = s.transcriptWords;
   const activeCuts = useMemo(() => s.cuts.filter((c) => !c.disabled), [s.cuts]);
+  const hasTranscript = words.length > 0 || s.captions.length > 0 || s.transcript.length > 0;
 
   const cutForSpan = (start: number, end: number): Cut | undefined =>
     activeCuts.find((c) => c.start < end - 0.01 && c.end > start + 0.01);
@@ -313,51 +399,145 @@ function WordsTab() {
   const handleCutSelection = () => {
     if (!selectionRange || !words.length) return;
     const [a, b] = selectionRange;
-    const start = words[a].start;
-    const end = words[b].end;
     const phrase = words.slice(a, b + 1).map((w) => w.word).join(" ");
-    cutWordRange(start, end, phrase);
+    cutWordRange(words[a].start, words[b].end, phrase);
     setSelStart(null);
     setSelEnd(null);
   };
 
-  // Delete / Backspace cuts selected words inside the Text-Based Editor
-  const onEditorKeyDown = (e: React.KeyboardEvent) => {
-    if (!selectionRange) return;
-    if (e.key === "Delete" || e.key === "Backspace") {
-      e.preventDefault();
-      handleCutSelection();
-    } else if (e.key === "Escape") {
-      setSelStart(null);
-      setSelEnd(null);
-    }
-  };
+  const styles: { id: CaptionStyleName; name: string; desc: string }[] = [
+    { id: "clean", name: "Clean", desc: "Ink pill + active word" },
+    { id: "karaoke", name: "Karaoke", desc: "Accent word highlight" },
+    { id: "pop", name: "Pop", desc: "Bold uppercase punch" },
+    { id: "minimal", name: "Minimal", desc: "Crisp shadow text" },
+  ];
+
+  // Guided Unlock card when Step 1 hasn't generated a transcript yet
+  if (!hasTranscript) {
+    return (
+      <div className="rounded-xl border border-line bg-panel2 p-5 text-center space-y-3">
+        <div className="w-10 h-10 rounded-xl bg-accent/15 border border-accent/40 text-accent mx-auto grid place-items-center font-bold">
+          CC
+        </div>
+        <h3 className="font-display font-bold text-base text-cream">
+          Run Smart Cut first to generate synced EN/HI/Hinglish captions
+        </h3>
+        <p className="text-xs text-dune-400 leading-relaxed">
+          AI Magic Cut creates word-level timestamps for both kinetic captions and click-to-cut
+          text editing in a single pass.
+        </p>
+        <div className="space-y-2 pt-2">
+          <button
+            type="button"
+            disabled={!s.file || s.aiAnalyzing.active}
+            onClick={() => {
+              setActiveStep("cut");
+              void runAIMagicCut();
+            }}
+            className="btn-accent w-full rounded-xl py-2.5 text-xs disabled:opacity-40"
+          >
+            ✦ Run AI Magic Cut
+          </button>
+          <button
+            type="button"
+            onClick={() => srtInput.current?.click()}
+            className="chip w-full rounded-xl py-2 text-xs font-semibold hover:border-accent"
+          >
+            Import SRT instead
+          </button>
+          <input
+            ref={srtInput}
+            type="file"
+            accept=".srt,text/plain"
+            className="hidden"
+            onChange={(e) => e.target.files?.[0] && void importSrt(e.target.files[0])}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>
-      {/* Interactive Word-Level Text-Based Editor (AI Blueprint primary) */}
+      <Section title="Kinetic caption style">
+        <div className="grid grid-cols-2 gap-2 mb-3">
+          {styles.map((st) => (
+            <button
+              key={st.id}
+              onClick={() => setSettings({ captionStyle: st.id })}
+              className={`rounded-lg px-2.5 py-2 text-left ${
+                s.settings.captionStyle === st.id ? "bg-accent border border-accent" : "chip hover:border-accent"
+              }`}
+            >
+              <div className={`text-xs font-bold ${s.settings.captionStyle === st.id ? "text-ink" : "text-cream"}`}>{st.name}</div>
+              <div className={`text-[10px] ${s.settings.captionStyle === st.id ? "text-ink/75" : "text-dune-500"}`}>{st.desc}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 mb-2">
+          <label className="text-xs text-dune-400">
+            Size ({s.settings.captionSize})
+            <input
+              type="range"
+              min={3}
+              max={14}
+              step={0.5}
+              value={s.settings.captionSize}
+              onChange={(e) => setSettings({ captionSize: +e.target.value })}
+              className="w-full mt-1"
+            />
+          </label>
+          <label className="text-xs text-dune-400">
+            Position
+            <select
+              value={s.settings.captionPos}
+              onChange={(e) => setSettings({ captionPos: e.target.value as "bottom" | "center" | "top" })}
+              className="w-full mt-1 bg-panel2 border border-line rounded-lg px-2 py-1.5 text-xs"
+            >
+              <option value="bottom">Bottom (safe zone)</option>
+              <option value="center">Center</option>
+              <option value="top">Top</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 text-xs text-dune-300 mt-2">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={s.captionsOn}
+              onChange={(e) => setCaptionsOn(e.target.checked)}
+            />
+            Show captions
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={s.settings.safeZoneGuide}
+              onChange={(e) => setSettings({ safeZoneGuide: e.target.checked })}
+            />
+            Safe zone
+          </label>
+        </div>
+      </Section>
+
+      {/* Merged Word-Level Text Editor */}
       {words.length > 0 && (
         <Section
-          title={`Text-based editor (${words.length} words)`}
-          right={
-            <button onClick={undo} className="text-[11px] text-accent hover:underline" aria-label="Undo last text edit">
-              undo
-            </button>
-          }
+          title={`Word editor (${words.length} words)`}
+          right={<button onClick={undo} className="text-[11px] text-accent hover:underline">undo</button>}
         >
-          <p className="text-[11px] text-dune-400 leading-relaxed mb-2">
-            Click word to seek · Shift+click to select phrase · press <kbd className="font-mono text-cream">Del</kbd> to cut · click struck word to restore.
+          <p className="text-[10px] text-dune-400 mb-2">
+            Click word to seek · Shift+click to select phrase · <kbd className="font-mono text-cream">Del</kbd> to cut · click struck word to restore.
           </p>
-
           {selectionRange && (
             <div className="flex items-center justify-between gap-2 mb-2 px-2.5 py-1.5 rounded-lg bg-panel2 border border-accent/50 text-xs">
-              <span className="text-dune-200 truncate">
-                Selected {selectionRange[1] - selectionRange[0] + 1} word(s)
-              </span>
-              <div className="flex items-center gap-2 shrink-0">
+              <span>{selectionRange[1] - selectionRange[0] + 1} selected</span>
+              <div className="flex items-center gap-2">
                 <button
                   onClick={handleCutSelection}
-                  className="px-2 py-0.5 rounded bg-cut text-cream text-[11px] font-bold hover:brightness-110"
+                  className="px-2 py-0.5 rounded bg-cut text-cream text-[11px] font-bold"
                 >
                   ✂ Cut
                 </button>
@@ -373,19 +553,24 @@ function WordsTab() {
               </div>
             </div>
           )}
-
           <div
             tabIndex={0}
-            onKeyDown={onEditorKeyDown}
-            className="rounded-xl border border-line bg-ink p-3 flex flex-wrap gap-x-1 gap-y-1.5 max-h-[340px] overflow-y-auto focus:outline-none focus:border-accent"
-            aria-label="Interactive word-level transcript editor"
+            onKeyDown={(e) => {
+              if (!selectionRange) return;
+              if (e.key === "Delete" || e.key === "Backspace") {
+                e.preventDefault();
+                handleCutSelection();
+              } else if (e.key === "Escape") {
+                setSelStart(null);
+                setSelEnd(null);
+              }
+            }}
+            className="rounded-xl border border-line bg-ink p-2.5 flex flex-wrap gap-1 max-h-[210px] overflow-y-auto focus:outline-none focus:border-accent"
           >
             {words.map((w, idx) => {
               const hitCut = cutForSpan(w.start, w.end);
               const isPlaying = s.currentTime >= w.start && s.currentTime < w.end;
-              const isSelected =
-                selectionRange !== null && idx >= selectionRange[0] && idx <= selectionRange[1];
-
+              const isSelected = selectionRange !== null && idx >= selectionRange[0] && idx <= selectionRange[1];
               return (
                 <button
                   key={`${idx}-${w.start}`}
@@ -403,12 +588,7 @@ function WordsTab() {
                     setSelEnd(null);
                     seek(w.start);
                   }}
-                  title={
-                    hitCut
-                      ? `Cut (${hitCut.label ?? hitCut.kind}) — click to restore`
-                      : `${fmtTime(w.start, true)} — click to seek, Shift+click to select, Del to cut`
-                  }
-                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[13px] transition-colors ${
+                  className={`rounded px-1.5 py-0.5 text-[12px] transition-colors ${
                     hitCut
                       ? hitCut.kind === "filler"
                         ? "line-through bg-gold/15 text-gold/80 border border-gold/40 hover:bg-keep/20 hover:text-keep hover:no-underline"
@@ -428,207 +608,108 @@ function WordsTab() {
         </Section>
       )}
 
-      {/* Local Whisper transcription fallback when no AI blueprint word list exists */}
-      <Section title={words.length > 0 ? "Re-transcribe locally (optional)" : "Transcribe (in-browser Whisper)"}>
-        <div className="grid grid-cols-3 gap-2 mb-3">
-          {(Object.keys(MODEL_INFO) as WhisperModel[]).map((m) => (
-            <button
-              key={m}
-              onClick={() => setModel(m)}
-              className={`rounded-lg px-2 py-2 text-[11px] text-left ${model === m ? "bg-accent text-ink border border-accent" : "chip text-dune-300"}`}
-            >
-              <div className="font-semibold">{MODEL_INFO[m].label}</div>
-              <div className={model === m ? "text-ink/70" : "text-dune-500"}>{MODEL_INFO[m].size}</div>
-            </button>
-          ))}
+      {/* Caption Cue Editor */}
+      <Section
+        title={`Cues (${s.captions.length})`}
+        right={
+          <span className="flex gap-2">
+            <button onClick={() => srtInput.current?.click()} className="text-[11px] text-dune-400 hover:text-cream">import</button>
+            <button onClick={downloadSrt} className="text-[11px] text-accent hover:underline">.srt</button>
+            <button onClick={downloadVtt} className="text-[11px] text-accent hover:underline">.vtt</button>
+            <input
+              ref={srtInput}
+              type="file"
+              accept=".srt,text/plain"
+              className="hidden"
+              onChange={(e) => e.target.files?.[0] && void importSrt(e.target.files[0])}
+            />
+          </span>
+        }
+      >
+        <button
+          onClick={() => addCue(s.currentTime)}
+          className="text-[11px] text-accent hover:underline mb-2 block"
+        >
+          + add cue at playhead
+        </button>
+        <div className="space-y-1.5 max-h-[240px] overflow-y-auto">
+          {s.captions.map((c) => {
+            const focused = s.selectedCueId === c.id || (s.currentTime >= c.start && s.currentTime < c.end);
+            return (
+              <div
+                key={c.id}
+                onClick={() => setSelectedCueId(c.id)}
+                className={`rounded-lg px-2.5 py-2 text-xs bg-panel2 border ${
+                  focused ? "border-accent" : "border-transparent"
+                }`}
+              >
+                <div className="flex gap-1.5 items-center mb-1">
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={c.start.toFixed(1)}
+                    onChange={(e) => setCueTime(c.id, +e.target.value, c.end)}
+                    className="w-12 bg-transparent border border-line rounded px-1 py-0.5 font-mono text-[10px] text-dune-400"
+                    aria-label="Cue start seconds"
+                  />
+                  <span className="text-dune-600">→</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={c.end.toFixed(1)}
+                    onChange={(e) => setCueTime(c.id, c.start, +e.target.value)}
+                    className="w-12 bg-transparent border border-line rounded px-1 py-0.5 font-mono text-[10px] text-dune-400"
+                    aria-label="Cue end seconds"
+                  />
+                  <button onClick={() => seek(c.start)} className="text-accent ml-1" aria-label="Jump to cue">→</button>
+                  <div className="flex-1" />
+                  <button onClick={() => removeCue(c.id)} className="text-cut" aria-label="Delete cue">✕</button>
+                </div>
+                <textarea
+                  value={c.text}
+                  onChange={(e) => setCueText(c.id, e.target.value)}
+                  rows={Math.min(2, Math.ceil(c.text.length / 32))}
+                  className="w-full bg-transparent border-none focus:outline-none resize-none text-dune-200"
+                />
+              </div>
+            );
+          })}
         </div>
-        <select value={lang} onChange={(e) => setLang(e.target.value)} className="w-full bg-panel2 border border-line rounded-lg px-2.5 py-2 text-xs mb-3">
-          <option value="auto">Language: auto-detect</option>
-          <option value="en">English</option>
-          <option value="hi">Hindi</option>
-          <option value="es">Spanish</option>
-          <option value="fr">French</option>
-          <option value="de">German</option>
-          <option value="pt">Portuguese</option>
-          <option value="ar">Arabic</option>
-        </select>
-        {!s.transcribing.active && (
-          <button onClick={() => void transcribe(model, lang)} className="chip w-full font-semibold rounded-xl py-2 text-xs hover:border-accent" disabled={!s.file}>
-            Transcribe locally on device
-          </button>
-        )}
-        {s.transcribing.active && (
-          <div>
-            <div className="h-2 rounded-full bg-panel2 overflow-hidden mb-2">
-              <div className="h-full bg-accent transition-all" style={{ width: `${s.transcribing.pct}%` }} />
-            </div>
-            <p className="text-xs text-dune-400">{s.transcribing.stage} {s.transcribing.pct}%</p>
-          </div>
-        )}
       </Section>
-
-      {/* Segment-level fallback editor */}
-      {s.transcript.length > 0 && (
-        <>
-          <Section title="Fillers & retakes">
-            <div className="flex flex-wrap gap-1.5 mb-3">
-              {s.settings.fillerWords.map((w) => (
-                <span key={w} className="chip rounded-full px-2.5 py-1 text-[11px] text-dune-300 flex items-center gap-1.5">
-                  {w}
-                  <button
-                    className="text-dune-500 hover:text-cut"
-                    onClick={() => setSettings({ fillerWords: s.settings.fillerWords.filter((x) => x !== w) })}
-                    aria-label={`Remove filler ${w}`}
-                  >
-                    ✕
-                  </button>
-                </span>
-              ))}
-            </div>
-            <div className="flex gap-2 mb-3">
-              <input
-                value={newFiller}
-                onChange={(e) => setNewFiller(e.target.value)}
-                placeholder="add filler word…"
-                className="flex-1 bg-panel2 border border-line rounded-lg px-2.5 py-1.5 text-xs"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newFiller.trim()) {
-                    setSettings({ fillerWords: [...s.settings.fillerWords, newFiller.trim().toLowerCase()] });
-                    setNewFiller("");
-                  }
-                }}
-              />
-              <button onClick={detectFillersRetakes} className="chip rounded-lg px-3 py-1.5 text-xs font-semibold hover:border-accent">
-                Detect
-              </button>
-            </div>
-            {sliderSimple("Retake similarity", s.settings.retakeSimilarity, 0.5, 0.95, 0.01, (v) => v.toFixed(2), (v) => setSettings({ retakeSimilarity: v }), detectFillersRetakes)}
-          </Section>
-
-          <Section title={`Segments (${s.transcript.length})`}>
-            <div className="space-y-1">
-              {s.transcript.map((seg, i) => {
-                const hitCut = cutForSpan(seg.start, seg.end);
-                return (
-                  <div
-                    key={i}
-                    className={`flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-xs leading-relaxed ${
-                      hitCut
-                        ? "bg-cut/10 text-cut/80"
-                        : seg.flagged === "filler"
-                          ? "bg-gold/10 text-gold"
-                          : seg.flagged === "retake"
-                            ? "bg-cut/10 text-cut"
-                            : "text-dune-300 hover:bg-panel2"
-                    }`}
-                  >
-                    <button
-                      onClick={() => seek(Math.max(0, seg.start))}
-                      className={`text-left flex-1 ${hitCut ? "line-through" : ""}`}
-                    >
-                      <span className="font-mono text-[10px] text-dune-500 mr-1.5">{fmtTime(seg.start)}</span>
-                      {seg.text}
-                    </button>
-                    <button
-                      onClick={() =>
-                        hitCut
-                          ? restoreWordRange(seg.start, seg.end)
-                          : cutWordRange(seg.start, seg.end, seg.text)
-                      }
-                      className={`text-[10px] font-bold shrink-0 px-1.5 py-0.5 rounded ${
-                        hitCut ? "bg-keep/20 text-keep hover:bg-keep/30" : "chip hover:border-cut hover:text-cut"
-                      }`}
-                    >
-                      {hitCut ? "Restore" : "Cut"}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </Section>
-        </>
-      )}
     </div>
   );
 }
 
-function sliderSimple(label: string, value: number, min: number, max: number, step: number, fmt: (v: number) => string, onSet: (v: number) => void, onUp: () => void) {
-  return (
-    <div className="mb-2">
-      <div className="flex justify-between text-xs mb-1.5">
-        <span className="text-dune-400">{label}</span>
-        <span className="text-accent font-mono tabular-nums">{fmt(value)}</span>
-      </div>
-      <input type="range" min={min} max={max} step={step} value={value} className="w-full" onChange={(e) => onSet(+e.target.value)} onPointerUp={onUp} />
-    </div>
-  );
-}
+/* ---------------- Step 3: Zoom & Hook ---------------- */
 
-/* ---------------- Captions + Retention Overlays ---------------- */
+function StepZoom() {
+  const {
+    s,
+    setSettings,
+    setActiveStep,
+    addZoomAt,
+    removeZoom,
+    seek,
+    setSelectedZoomIdx,
+  } = useStudio();
 
-function CaptionsTab() {
-  const { s, setSettings, setCaptionsOn, rebuildCaptions, setCueText, setCueTime, removeCue, addCue, importSrt, downloadSrt, downloadVtt, seek } = useStudio();
-  const srtInput = useRef<HTMLInputElement>(null);
-  const styles: { id: CaptionStyleName; name: string; desc: string }[] = [
-    { id: "clean", name: "Clean", desc: "Soft ink pill + active word" },
-    { id: "karaoke", name: "Karaoke", desc: "Accent chip highlight" },
-    { id: "pop", name: "Pop", desc: "Big uppercase punch" },
-    { id: "minimal", name: "Minimal", desc: "Clean shadow text" },
-  ];
+  const hasStep1 = Boolean(s.aiBlueprint || s.analysis);
 
   return (
     <div>
-      <Section title="Kinetic caption style (EN / HI / Hinglish)">
-        <div className="grid grid-cols-2 gap-2 mb-3">
-          {styles.map((st) => (
-            <button
-              key={st.id}
-              onClick={() => setSettings({ captionStyle: st.id })}
-              className={`rounded-lg px-3 py-2.5 text-left ${s.settings.captionStyle === st.id ? "bg-accent border border-accent" : "chip"}`}
-            >
-              <div className={`text-xs font-bold ${s.settings.captionStyle === st.id ? "text-ink" : "text-white"}`}>{st.name}</div>
-              <div className={`text-[10px] ${s.settings.captionStyle === st.id ? "text-ink/75" : "text-dune-500"}`}>{st.desc}</div>
-            </button>
-          ))}
-        </div>
-        <div className="grid grid-cols-2 gap-3 mb-2">
-          <label className="text-xs text-dune-400">
-            Size ({s.settings.captionSize})
-            <input type="range" min={3} max={14} step={0.5} value={s.settings.captionSize} onChange={(e) => setSettings({ captionSize: +e.target.value })} className="w-full mt-1" />
-          </label>
-          <label className="text-xs text-dune-400">
-            Position
-            <select
-              value={s.settings.captionPos}
-              onChange={(e) => setSettings({ captionPos: e.target.value as "bottom" | "center" | "top" })}
-              className="w-full mt-1 bg-panel2 border border-line rounded-lg px-2 py-1.5 text-xs"
-            >
-              <option value="bottom">Bottom (safe zone)</option>
-              <option value="center">Center</option>
-              <option value="top">Top</option>
-            </select>
-          </label>
-        </div>
-        <label className="flex items-center gap-2 text-xs text-dune-300 mb-3 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={s.settings.safeZoneGuide}
-            onChange={(e) => setSettings({ safeZoneGuide: e.target.checked })}
-          />
-          Show Reels / Shorts safe-zone guide
-        </label>
-        <div className="flex gap-2">
-          <button onClick={rebuildCaptions} className="chip rounded-lg px-3 py-1.5 text-xs font-semibold hover:border-accent flex-1">
-            Rebuild from transcript
+      {!hasStep1 && (
+        <div className="mb-4 rounded-xl border border-gold/40 bg-gold/10 p-3 text-xs text-gold flex items-center justify-between gap-2">
+          <span>Tip: Run Step 1 (Smart Cut) first so zooms snap cleanly to kept clips.</span>
+          <button
+            type="button"
+            onClick={() => setActiveStep("cut")}
+            className="shrink-0 underline font-bold"
+          >
+            Go
           </button>
-          <button onClick={() => srtInput.current?.click()} className="chip rounded-lg px-3 py-1.5 text-xs font-semibold hover:border-accent flex-1">
-            Import SRT
-          </button>
-          <input ref={srtInput} type="file" accept=".srt,text/plain" className="hidden" onChange={(e) => e.target.files?.[0] && void importSrt(e.target.files[0])} />
         </div>
-      </Section>
+      )}
 
-      {/* 3-Second Top Hook Banner */}
       <Section title="3-second top hook banner">
         <label className="flex items-center gap-2 text-xs text-dune-300 mb-2 cursor-pointer">
           <input
@@ -648,9 +729,8 @@ function CaptionsTab() {
         />
       </Section>
 
-      {/* Auto Punch-In Zooms */}
       <Section title="Auto punch-in zooms">
-        <label className="flex items-center gap-2 text-xs text-dune-300 mb-2 cursor-pointer">
+        <label className="flex items-center gap-2 text-xs text-dune-300 mb-2.5 cursor-pointer">
           <input
             type="checkbox"
             checked={s.settings.autoZoomEnabled}
@@ -658,7 +738,8 @@ function CaptionsTab() {
           />
           Smooth ease-in/out zoom punches
         </label>
-        <div className="mb-2">
+
+        <div className="mb-3">
           <div className="flex justify-between text-xs mb-1">
             <span className="text-dune-400">Zoom intensity</span>
             <span className="text-accent font-mono tabular-nums">{s.settings.autoZoomIntensity.toFixed(2)}×</span>
@@ -674,25 +755,72 @@ function CaptionsTab() {
             className="w-full"
           />
         </div>
-        <label className="flex items-center gap-2 text-xs text-dune-400 cursor-pointer">
+
+        <label className="flex items-center gap-2 text-xs text-dune-400 mb-3 cursor-pointer">
           <input
             type="checkbox"
             checked={s.settings.autoZoomEvery4s}
             disabled={!s.settings.autoZoomEnabled}
             onChange={(e) => setSettings({ autoZoomEvery4s: e.target.checked })}
           />
-          Auto-zoom every 4s (overrides AI zoom points)
+          Auto-zoom every 4s (interval mode)
         </label>
+
+        <button
+          type="button"
+          disabled={!s.duration}
+          onClick={() => addZoomAt(s.currentTime)}
+          className="btn-accent w-full rounded-xl py-2 text-xs disabled:opacity-40 mb-3"
+        >
+          + Add Zoom at Playhead ({fmtTime(s.currentTime, true)})
+        </button>
+
+        {s.zoomPoints.length > 0 && (
+          <div className="space-y-1.5 max-h-[180px] overflow-y-auto">
+            {s.zoomPoints.map((z, idx) => (
+              <div
+                key={`${idx}-${z.time}`}
+                className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs border ${
+                  s.selectedZoomIdx === idx ? "bg-panel2 border-gold" : "bg-panel2/60 border-transparent"
+                }`}
+              >
+                <span className="text-gold text-[10px]">◆</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedZoomIdx(idx);
+                    seek(z.time);
+                  }}
+                  className="font-mono tabular-nums text-cream hover:text-accent"
+                >
+                  {fmtTime(z.time, true)}
+                </button>
+                <span className="font-mono text-[10px] text-dune-400">{z.scale.toFixed(2)}×</span>
+                <span className="text-[10px] text-dune-500 truncate">{z.reason ?? "Zoom"}</span>
+                <div className="flex-1" />
+                <button
+                  type="button"
+                  onClick={() => removeZoom(idx)}
+                  className="text-cut text-xs"
+                  aria-label="Delete zoom keyframe"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </Section>
 
-      {/* Smart Auto-Reframe */}
       <Section title="Smart auto-reframe">
         <div className="grid grid-cols-4 gap-2 mb-2.5">
           {(["original", "9:16", "1:1", "16:9"] as const).map((r) => (
             <button
               key={r}
               onClick={() => setSettings({ ratio: r })}
-              className={`rounded-lg py-1.5 text-[11px] font-bold ${s.settings.ratio === r ? "bg-accent text-ink border border-accent" : "chip text-dune-300"}`}
+              className={`rounded-lg py-1.5 text-[11px] font-bold ${
+                s.settings.ratio === r ? "bg-accent text-ink border border-accent" : "chip text-dune-300"
+              }`}
             >
               {r === "original" ? "Orig" : r}
             </button>
@@ -716,72 +844,19 @@ function CaptionsTab() {
           </div>
         )}
       </Section>
-
-      <Section
-        title={`Cues (${s.captions.length})`}
-        right={
-          <span className="flex gap-2">
-            <button onClick={downloadSrt} className="text-[11px] text-accent hover:underline">export .srt</button>
-            <button onClick={downloadVtt} className="text-[11px] text-accent hover:underline">.vtt</button>
-          </span>
-        }
-      >
-        <div className="flex items-center justify-between mb-2">
-          <label className="text-xs text-dune-400 flex items-center gap-2">
-            <input type="checkbox" checked={s.captionsOn} onChange={(e) => setCaptionsOn(e.target.checked)} />
-            Show captions in preview
-          </label>
-          <button onClick={() => addCue(s.currentTime)} className="text-[11px] text-accent hover:underline">+ add cue here</button>
-        </div>
-        <div className="space-y-1.5 max-h-[340px] overflow-y-auto">
-          {s.captions.map((c) => (
-            <div key={c.id} className={`rounded-lg px-2.5 py-2 text-xs ${s.currentTime >= c.start && s.currentTime < c.end ? "bg-panel2 border border-accent" : "bg-panel2 border border-transparent"}`}>
-              <div className="flex gap-1.5 items-center mb-1.5">
-                <input
-                  type="number"
-                  step="0.1"
-                  value={c.start.toFixed(1)}
-                  onChange={(e) => setCueTime(c.id, +e.target.value, c.end)}
-                  className="w-14 bg-transparent border border-line rounded px-1 py-0.5 font-mono text-[10px] text-dune-400"
-                  aria-label="Cue start seconds"
-                />
-                <span className="text-dune-600">→</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={c.end.toFixed(1)}
-                  onChange={(e) => setCueTime(c.id, c.start, +e.target.value)}
-                  className="w-14 bg-transparent border border-line rounded px-1 py-0.5 font-mono text-[10px] text-dune-400"
-                  aria-label="Cue end seconds"
-                />
-                <button onClick={() => seek(c.start)} className="text-accent ml-1" title="Jump" aria-label="Jump to cue">→</button>
-                <div className="flex-1" />
-                <button onClick={() => removeCue(c.id)} className="text-cut" title="Delete cue" aria-label="Delete cue">✕</button>
-              </div>
-              <textarea
-                value={c.text}
-                onChange={(e) => setCueText(c.id, e.target.value)}
-                rows={Math.min(2, Math.ceil(c.text.length / 34))}
-                className="w-full bg-transparent border-none focus:outline-none resize-none text-dune-200"
-              />
-            </div>
-          ))}
-          {!s.captions.length && <p className="text-xs text-dune-500">No cues yet — run AI Magic Cut, transcribe locally, or import an SRT.</p>}
-        </div>
-      </Section>
     </div>
   );
 }
 
-/* ---------------- Audio Studio ---------------- */
+/* ---------------- Step 4: Audio & SFX ---------------- */
 
-function AudioTab() {
+function StepAudio() {
   const { s, setSettings, uploadCustomMusic, clearCustomMusic } = useStudio();
   const musicInputRef = useRef<HTMLInputElement>(null);
 
   return (
     <div>
-      <Section title="1-click voice polish">
+      <Section title="Studio voice polish">
         <div className="rounded-xl border border-line bg-panel2 p-3">
           <label className="flex items-start gap-2.5 cursor-pointer">
             <input
@@ -791,17 +866,17 @@ function AudioTab() {
               className="mt-0.5"
             />
             <div>
-              <div className="text-xs font-bold text-cream">Studio Voice Polish</div>
+              <div className="text-xs font-bold text-cream">1-Click Voice Polish</div>
               <div className="text-[11px] text-dune-400 mt-0.5 leading-relaxed">
-                Applies 80 Hz high-pass rumble cut, light dynamics compressor, and{" "}
-                <span className="font-mono text-dune-200">-14 LUFS</span> loudness normalization on export.
+                80 Hz high-pass cut, light compressor, and{" "}
+                <span className="font-mono text-dune-200">-14 LUFS</span> loudness normalization.
               </div>
             </div>
           </label>
         </div>
       </Section>
 
-      <Section title="Background mood music (copyright-free)">
+      <Section title="Background mood music">
         <div className="grid grid-cols-2 gap-2 mb-3">
           {MUSIC_TRACKS.map((track) => {
             const selected = s.settings.musicTrackId === track.id;
@@ -890,7 +965,7 @@ function AudioTab() {
             checked={s.settings.sfxEnabled}
             onChange={(e) => setSettings({ sfxEnabled: e.target.checked })}
           />
-          Trigger whoosh / pop / flash on zooms &amp; 3s hook
+          Whoosh / pop / flash on zooms &amp; 3s hook
         </label>
         <div className="mb-3">
           <div className="flex justify-between text-xs mb-1">
@@ -920,18 +995,14 @@ function AudioTab() {
           ))}
         </div>
       </Section>
-
-      <div className="rounded-xl border border-line bg-panel2/60 p-3 text-[11px] text-dune-400 leading-relaxed">
-        Every cut boundary gets a <span className="font-mono text-dune-200">{s.settings.crossfadeMs ?? 8} ms</span> micro-crossfade during export mixdown to eliminate audio clicks and pops.
-      </div>
     </div>
   );
 }
 
-/* ---------------- Export + Brand Kit + Post-Export Copy Pack ---------------- */
+/* ---------------- Step 5: Export + Applied Layers Summary + Brand Kit + Copy Pack ---------------- */
 
-function ExportTab() {
-  const { s, setSettings, updateBrandKit, exportNow, cancelExport, openUpgrade, showToast } = useStudio();
+function StepExport() {
+  const { s, setSettings, updateBrandKit, exportNow, cancelExport, openUpgrade, downloadSrt, downloadVtt, showToast } = useStudio();
   const logRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
@@ -959,16 +1030,32 @@ function ExportTab() {
   const outputSec = keepSegments(s.cuts, s.duration).reduce((a, k) => a + (k.end - k.start), 0);
   const durationGuard = checkExportDurationGuard(outputSec, s.deviceProfile);
   const activeEngineLabel = fastModeOn
-    ? "ffmpeg.wasm (stream copy)"
+    ? "ffmpeg (stream copy)"
     : s.webcodecsSupported === true
       ? `WebCodecs (${s.deviceProfile.maxExportEdge >= 3840 ? "4K" : s.deviceProfile.maxExportEdge >= 1920 ? "1080p" : "720p"} · 30fps)`
       : s.webcodecsSupported === false
-        ? "ffmpeg.wasm fallback"
-        : "Detecting engine…";
+        ? "ffmpeg fallback"
+        : "Detecting…";
+
+  const hasCuts = s.cuts.some((c) => !c.disabled);
+  const hasCaps = s.captionsOn && s.captions.length > 0;
+  const hasZooms = s.settings.autoZoomEnabled && (s.zoomPoints.length > 0 || s.settings.autoZoomEvery4s);
+  const hasAudio = s.settings.voicePolish || s.settings.musicTrackId !== "none" || s.settings.sfxEnabled;
 
   return (
     <div>
-      {/* Device Hardware Guardrail Banner */}
+      {/* Applied Layers Summary */}
+      <div className="mb-4 rounded-xl border border-line bg-panel2 p-2.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-mono">
+        <span className={hasCuts ? "text-keep font-bold" : "text-dune-500"}>Cuts {hasCuts ? "✓" : "–"}</span>
+        <span className="text-dune-700">·</span>
+        <span className={hasCaps ? "text-keep font-bold" : "text-dune-500"}>Captions {hasCaps ? "✓" : "–"}</span>
+        <span className="text-dune-700">·</span>
+        <span className={hasZooms ? "text-keep font-bold" : "text-dune-500"}>Zooms {hasZooms ? "✓" : "–"}</span>
+        <span className="text-dune-700">·</span>
+        <span className={hasAudio ? "text-keep font-bold" : "text-dune-500"}>Audio {hasAudio ? "✓" : "–"}</span>
+      </div>
+
+      {/* Device Profile Guardrail */}
       <div
         className={`mb-4 rounded-xl border p-2.5 text-[11px] leading-relaxed ${
           !durationGuard.allowed
@@ -988,29 +1075,26 @@ function ExportTab() {
         <div>{durationGuard.warning ?? s.deviceProfile.note}</div>
       </div>
 
-      {/* Mid-export WebCodecs failure -> 1-click FFmpeg.wasm fallback notice */}
+      {/* Mid-export WebCodecs failure -> 1-click FFmpeg.wasm fallback */}
       {s.exportFallbackError && !s.exporting.active && (
         <div className="mb-4 rounded-xl border border-gold/60 bg-gold/10 p-3 text-xs">
           <div className="font-bold text-gold mb-1">WebCodecs stopped mid-export</div>
           <p className="text-[11px] text-dune-300 leading-relaxed mb-2.5">{s.exportFallbackError}</p>
           <button
             onClick={() => void exportNow("ffmpeg")}
-            className="w-full rounded-lg border border-gold bg-panel2 hover:bg-gold/20 text-gold text-xs font-bold py-2 transition-colors"
+            className="w-full rounded-lg border border-gold bg-panel2 hover:bg-gold/20 text-gold text-xs font-bold py-2"
           >
             Retry with FFmpeg.wasm fallback
           </button>
         </div>
       )}
+
       <Section
         title="Output"
-        right={
-          <span className="chip rounded-md px-2 py-0.5 text-[10px] font-mono text-keep">
-            {activeEngineLabel}
-          </span>
-        }
+        right={<span className="chip rounded-md px-2 py-0.5 text-[10px] font-mono text-keep">{activeEngineLabel}</span>}
       >
         <label className="text-xs text-dune-400 block mb-1.5">
-          Aspect ratio {fastModeOn && <span className="text-gold">(disabled in Fast mode)</span>}
+          Aspect ratio {fastModeOn && <span className="text-gold">(off in Fast mode)</span>}
         </label>
         <div className={`grid grid-cols-4 gap-2 mb-3 ${fastModeOn ? "opacity-45 pointer-events-none" : ""}`}>
           {(["original", "9:16", "1:1", "16:9"] as const).map((r) => (
@@ -1018,9 +1102,11 @@ function ExportTab() {
               key={r}
               disabled={fastModeOn}
               onClick={() => setSettings({ ratio: r })}
-              className={`rounded-lg py-1.5 text-[11px] font-bold ${s.settings.ratio === r ? "bg-accent text-ink border border-accent" : "chip text-dune-300"}`}
+              className={`rounded-lg py-1.5 text-[11px] font-bold ${
+                s.settings.ratio === r ? "bg-accent text-ink border border-accent" : "chip text-dune-300"
+              }`}
             >
-              {r === "original" ? "Original" : r}
+              {r === "original" ? "Orig" : r}
             </button>
           ))}
         </div>
@@ -1044,7 +1130,7 @@ function ExportTab() {
             checked={s.settings.fastMode}
             onChange={(e) => setSettings({ fastMode: e.target.checked })}
           />
-          Fast mode <span className="text-dune-500">(stream copy — keyframe-snapped, skips overlays)</span>
+          Fast mode <span className="text-dune-500">(stream copy, skips overlays)</span>
         </label>
 
         <label className={`flex items-center gap-2.5 text-xs mb-1 ${fastModeOn || burnSupported === false ? "opacity-45 cursor-not-allowed text-dune-400" : "cursor-pointer text-dune-300"}`}>
@@ -1055,23 +1141,21 @@ function ExportTab() {
             onChange={(e) => setSettings({ burnCaptions: e.target.checked })}
           />
           Burn captions, hook &amp; zoom overlays
-          {fastModeOn && <span className="text-gold">(unavailable in Fast mode)</span>}
-          {!fastModeOn && burnSupported === false && <span className="text-dune-500">(unsupported core — use SRT)</span>}
         </label>
       </Section>
 
       {/* Brand Kit */}
-      <Section title="Brand kit (saved locally)">
+      <Section title="Brand kit">
         <div className="rounded-xl border border-line bg-panel2 p-3 space-y-3">
           <div>
-            <span className="block text-[11px] text-dune-400 mb-1.5">Caption &amp; hook accent color</span>
+            <span className="block text-[11px] text-dune-400 mb-1.5">Accent color</span>
             <div className="flex items-center gap-2">
               {BRAND_ACCENT_SWATCHES.map((sw) => (
                 <button
                   key={sw.hex}
                   onClick={() => updateBrandKit({ brandAccent: sw.hex })}
                   aria-label={`Set accent color to ${sw.label}`}
-                  className={`w-6 h-6 rounded-full border-2 transition-transform hover:scale-110 ${
+                  className={`w-6 h-6 rounded-full border-2 ${
                     s.settings.brandAccent.toLowerCase() === sw.hex.toLowerCase()
                       ? "border-cream scale-110"
                       : "border-ink"
@@ -1089,23 +1173,18 @@ function ExportTab() {
             </div>
           </div>
 
-          <div>
-            <span className="block text-[11px] text-dune-400 mb-1.5">Caption weight</span>
-            <div className="grid grid-cols-3 gap-1.5">
-              {(["normal", "bold", "black"] as BrandFontWeight[]).map((w) => (
-                <button
-                  key={w}
-                  onClick={() => updateBrandKit({ brandFontWeight: w })}
-                  className={`rounded-md py-1 text-[11px] capitalize font-bold ${
-                    s.settings.brandFontWeight === w
-                      ? "bg-accent text-ink"
-                      : "bg-ink border border-line text-dune-300"
-                  }`}
-                >
-                  {w}
-                </button>
-              ))}
-            </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(["normal", "bold", "black"] as BrandFontWeight[]).map((w) => (
+              <button
+                key={w}
+                onClick={() => updateBrandKit({ brandFontWeight: w })}
+                className={`rounded-md py-1 text-[11px] capitalize font-bold ${
+                  s.settings.brandFontWeight === w ? "bg-accent text-ink" : "bg-ink border border-line text-dune-300"
+                }`}
+              >
+                {w}
+              </button>
+            ))}
           </div>
 
           <label className={`flex items-center justify-between gap-2 text-xs ${s.isPro ? "cursor-pointer text-dune-200" : "text-dune-400"}`}>
@@ -1122,7 +1201,7 @@ function ExportTab() {
               <button
                 type="button"
                 onClick={() => openUpgrade("Upgrade to Pro for watermark-free 1080p/4K exports and Brand Kits.")}
-                className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-widest bg-gold/15 text-gold border border-gold/40 hover:bg-gold/25 transition-colors"
+                className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-widest bg-gold/15 text-gold border border-gold/40 hover:bg-gold/25"
               >
                 Pro
               </button>
@@ -1131,16 +1210,36 @@ function ExportTab() {
         </div>
       </Section>
 
-      {!s.exporting.active && (
-        <button
-          onClick={() => void exportNow()}
-          className="btn-accent w-full font-semibold rounded-xl py-3 text-sm disabled:opacity-40"
-          disabled={!s.file || !durationGuard.allowed}
-        >
-          Export MP4 — {fmtTime(outputSec)} final
-        </button>
-      )}
-      {s.exporting.active && (
+      {/* Export Actions */}
+      {!s.exporting.active ? (
+        <div className="space-y-2">
+          <button
+            onClick={() => void exportNow()}
+            className="btn-accent w-full font-semibold rounded-xl py-3 text-sm disabled:opacity-40"
+            disabled={!s.file || !durationGuard.allowed}
+          >
+            Export MP4 — {fmtTime(outputSec)} final
+          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={!s.captions.length}
+              onClick={downloadSrt}
+              className="chip rounded-lg py-2 text-xs font-mono font-bold hover:border-accent disabled:opacity-40"
+            >
+              Download .SRT
+            </button>
+            <button
+              type="button"
+              disabled={!s.captions.length}
+              onClick={downloadVtt}
+              className="chip rounded-lg py-2 text-xs font-mono font-bold hover:border-accent disabled:opacity-40"
+            >
+              Download .VTT
+            </button>
+          </div>
+        </div>
+      ) : (
         <div className="card p-4">
           <div className="h-2.5 rounded-full bg-panel2 overflow-hidden mb-2">
             <div className="h-full bg-accent transition-all" style={{ width: `${Math.max(4, s.exporting.pct)}%` }} />
@@ -1148,13 +1247,8 @@ function ExportTab() {
           <p className="text-xs text-dune-300 font-medium font-mono tabular-nums">
             {s.exporting.stage} {Math.round(s.exporting.pct)}%
           </p>
-          <p className="text-[11px] text-dune-500 mt-1">
-            {s.exporting.engine === "webcodecs"
-              ? "Hardware-accelerated encoding runs locally with OPFS streaming when supported."
-              : "Re-encoding runs locally via ffmpeg.wasm fallback."}
-          </p>
           {s.exporting.logs.length > 0 && (
-            <div ref={logRef} className="mt-3 h-28 overflow-y-auto bg-black/50 rounded-lg p-2 font-mono text-[10px] text-dune-500 whitespace-pre-wrap">
+            <div ref={logRef} className="mt-3 h-24 overflow-y-auto bg-black/50 rounded-lg p-2 font-mono text-[10px] text-dune-500 whitespace-pre-wrap">
               {s.exporting.logs.slice(-40).join("\n")}
             </div>
           )}
@@ -1186,7 +1280,6 @@ function ExportTab() {
             </a>
           </div>
 
-          {/* Post-Export Growth Pack: 3 AI Viral Titles + Caption + Hashtags */}
           {s.aiBlueprint && (
             <Section title="Auto Copy Pack — ready to post">
               <CopyPackCard blueprint={s.aiBlueprint} onCopy={copyText} />
@@ -1198,61 +1291,39 @@ function ExportTab() {
   );
 }
 
-/* ---------------- Library ---------------- */
+/* ---------------- shared bits ---------------- */
 
-function LibraryTab() {
-  const { s, openProject, removeProject, openUpgrade } = useStudio();
-
+function sliderControl(
+  label: string,
+  value: number,
+  min: number,
+  max: number,
+  step: number,
+  fmt: (v: number) => string,
+  _unused: () => void,
+  onSet: (v: number) => void,
+  onUp: () => void
+) {
+  void _unused;
   return (
     <div>
-      <Section title={`Saved projects (${s.projects.length})`}>
-        {s.projects.length === 0 && <p className="text-xs text-dune-500">Projects auto-save to this browser. Open a video to start one.</p>}
-        <div className="space-y-1.5">
-          {s.projects.map((p) => (
-            <div key={p.id} className="bg-panel2 rounded-lg px-3 py-2.5 flex items-center gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold truncate">{p.name}</div>
-                <div className="text-[10px] text-dune-500 font-mono">
-                  {fmtTime(p.duration)} · {p.cuts.filter((c) => !c.disabled).length}{" "}
-                  {p.cuts.filter((c) => !c.disabled).length === 1 ? "cut" : "cuts"} · {p.hasVideo ? "video saved" : "needs relink"} · {new Date(p.updatedAt).toLocaleDateString()}
-                </div>
-              </div>
-              <div className="flex-1" />
-              <button onClick={() => void openProject(p.id)} className="text-accent text-xs hover:underline">open</button>
-              <button onClick={() => void removeProject(p.id)} className="text-cut text-xs hover:underline" aria-label={`Delete project ${p.name}`}>✕</button>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      <Section
-        title="Batch queue"
-        right={
-          <button
-            type="button"
-            onClick={() => openUpgrade("Priority batch queue ships with ZeroCut Pro.")}
-            className="rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-widest bg-gold/15 text-gold border border-gold/40 hover:bg-gold/25 transition-colors"
-          >
-            Pro — coming soon
-          </button>
-        }
-      >
-        <div className="card p-4">
-          <p className="text-xs text-dune-300 leading-relaxed">
-            Queue many videos, analyze them one by one on-device, and get a desktop
-            notification as each cut list is ready.
-          </p>
-          <p className="text-[11px] text-dune-500 mt-2">
-            Batch analysis ships with the Pro plan — the free single-video editor stays
-            unlimited and fully local.
-          </p>
-        </div>
-      </Section>
+      <div className="flex justify-between text-xs mb-1">
+        <span className="text-dune-400">{label}</span>
+        <span className="text-accent font-mono tabular-nums">{fmt(value)}</span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        className="w-full"
+        onChange={(e) => onSet(+e.target.value)}
+        onPointerUp={onUp}
+      />
     </div>
   );
 }
-
-/* ---------------- shared bits ---------------- */
 
 function CopyPackCard({
   blueprint,
