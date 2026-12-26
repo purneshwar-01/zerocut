@@ -1,16 +1,16 @@
 const FEATURES = [
-  ["AI Magic Cut", "One click strips dead air, English & Hinglish fillers, and earlier retakes — keeping only your last confident take."],
-  ["Kinetic word captions", "Word-by-word animated captions in Clean, Karaoke, Pop & Minimal styles with full English, Hindi, and Hinglish support."],
-  ["Text-based editing", "Click any word to seek, Shift+select phrases to cut with Delete, or click struck-through words to restore in 1 click."],
-  ["One-click preset vibes", "Switch instantly between Clean Creator, Fast Hormozi, Podcast Chill, and UGC Ad — 0 repeat API calls."],
-  ["Auto zooms & 3s hook", "Smooth ease-in/out punch-in zooms, an editable 3-second top hook banner, and toggleable Reels/Shorts safe-zone guides."],
-  ["Audio Studio", "1-click Voice Polish (80 Hz HPF, compressor, -14 LUFS), copyright-free mood music with -22 dB auto-ducking, and auto SFX."],
-  ["Smart auto-reframe", "Instant Original, 9:16, 1:1, or 16:9 crop with manual horizontal focus offset and live 1:1 export preview."],
-  ["Copy Pack & Brand Kit", "Post-export growth pack with 3 viral titles, caption, and hashtags — plus custom accent color, font weight, and Pro watermark toggle."],
-  ["WebCodecs MP4 export", "Fast browser-native CFR 30fps MP4 encoding with 5–10 ms micro-crossfades, OPFS low-RAM streaming, and ffmpeg.wasm fallback."],
-  ["Local silence & B-Roll mode", "Adaptive silence cutter with 40–60 ms padding plus automatic beat/energy pacing for silent or B-Roll clips."],
-  ["SRT / VTT export", "Cut-aware subtitle sidecar files shifted accurately to match your edited timeline with zero progressive drift."],
-  ["Privacy-first architecture", "Your raw video stays on your device. Only compact 16 kHz audio (max 15 MB) is transiently processed during AI Magic Cut."],
+  ["AI Magic Cut", "One click strips dead air, filler words, and earlier retakes — keeping only your sharpest, most confident take."],
+  ["Kinetic word captions", "Animated word-by-word multilingual captions in Clean, Karaoke, Pop & Minimal styles that keep viewers watching."],
+  ["Text-based editing", "Click any word to seek, Shift+select phrases to cut, or click struck-through words to restore in 1 click."],
+  ["One-click preset vibes", "Switch instantly between Clean Creator, Fast Hormozi, Podcast Chill, and UGC Ad to match any format."],
+  ["Auto zooms & 3s hook", "Smooth punch-in zooms, an editable 3-second top hook banner, and toggleable Reels/Shorts safe-zone guides."],
+  ["Studio Audio", "1-click voice polish, copyright-free mood music with smooth auto-ducking during speech, and synced SFX cues."],
+  ["Smart auto-reframe", "Instant Original, 9:16, 1:1, or 16:9 crop with manual horizontal focus offset and live preview."],
+  ["Copy Pack & Brand Kit", "Post-export growth pack with 3 viral titles, caption, and hashtags — plus custom accent colors and Pro watermark-off."],
+  ["Fast MP4 export", "Smooth 30fps MP4 exports with seamless audio crossfades across every cut and crisp subtitle overlays."],
+  ["Smart pacing & B-Roll mode", "Natural-pause-safe silence cutting plus automatic energy-based pacing for silent or B-Roll clips."],
+  ["SRT / VTT export", "Cut-aware subtitle sidecar files timed precisely to your edited video for YouTube, Instagram, or TikTok."],
+  ["Privacy-first by design", "Your raw video stays on your device — no bloated cloud uploads or waiting in slow render queues."],
 ];
 
 export default function Features() {

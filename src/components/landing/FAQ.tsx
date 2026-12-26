@@ -9,31 +9,31 @@ export default function FAQ() {
   const QA: [string, string][] = [
     [
       "What do I get for free?",
-      `Signing in with Google unlocks ZeroCut Studio with 3 free AI Magic Cuts (no credit card required), including retake/filler removal, EN/HI/Hinglish kinetic captions, auto punch-in zooms, 3s hook banner, Audio Studio polish, and your Copy Pack. Local silence editing and MP4 exports stay free; Pro is ${pricing.proMonthly} for 100 AI cuts/month and watermark-free 1080p/4K exports.`,
+      `Signing in with Google unlocks ZeroCut Studio with 3 free AI Magic Cuts (no credit card required), including retake and filler removal, kinetic multilingual captions, auto punch-in zooms, 3s hook banner, Studio Audio polish, and your ready-to-post Copy Pack. Pro is ${pricing.proMonthly} for 100 AI cuts/month and watermark-free 1080p/4K exports.`,
     ],
     [
-      "Does my video file get uploaded?",
-      "No. Your raw video file stays on your device. Only when you run AI Magic Cut does ZeroCut extract a compact 16 kHz mono audio clip (max 15 MB) for transient transcription and edit planning. Rendering, captions, audio mixing, and MP4 export run 100% locally in your browser.",
+      "Does my raw video get uploaded?",
+      "No. Your raw footage stays private on your device. Only a lightweight audio track is processed briefly when you run AI Magic Cut to detect retakes, fillers, and word timings — you never have to upload gigabytes of video.",
     ],
     [
       "Why do I need to sign in with Google?",
-      "Sign-in keeps your free AI Magic Cut credit balance secure, prevents abuse, and lets you manage or delete your account and data anytime.",
+      "Sign-in keeps your free AI Magic Cut credit balance secure, protects your account, and lets you manage or delete your data anytime.",
     ],
     [
-      "Does ZeroCut support Hindi and Hinglish?",
-      "Yes. AI Magic Cut transcribes English, Hindi, and Hinglish with word-level timestamps, flags both English fillers (um, uh, like, you know) and Hinglish fillers (matlab, toh na, basically, arre), and renders Devanagari cleanly in preview and exported MP4s.",
+      "Does ZeroCut support multiple languages?",
+      "Yes. ZeroCut supports multilingual creators with accurate word-level transcription, smart filler detection, and crisp kinetic captions rendered cleanly in both preview and final MP4 exports.",
     ],
     [
       "Which browsers work best?",
-      "Chrome, Edge, and modern Chromium browsers unlock hardware-accelerated WebCodecs MP4 export (30fps CFR) for the fastest renders. Other modern browsers automatically fall back to our built-in ffmpeg.wasm exporter.",
+      "Chrome, Edge, and modern Chromium browsers give the fastest editing and export experience. ZeroCut works across every modern desktop and mobile browser.",
     ],
     [
-      "How long can my videos be?",
-      "On mobile or ≤4 GB RAM devices, local export is capped at 1080p / 10 min (1–5 min clips run best) to prevent tab crashes or overheating. Desktops with ≥8 GB RAM handle up to 20 min smoothly (with 4K on Pro).",
+      "What video lengths and resolutions are supported?",
+      "Shorts, Reels, talking heads, and podcasts up to 4K are supported. On mobile devices, 1–5 minute clips export fastest (up to 10 min); desktops smoothly handle up to 20 minutes with 4K on Pro.",
     ],
     [
       "Can I delete my account and data?",
-      "Yes — permanently and instantly. Open Settings → Danger Zone inside Studio, or visit our public Delete Account page anytime to erase your cloud account, credits, and local browser projects.",
+      "Yes — permanently and instantly. Open your avatar menu and choose Delete account anytime to erase your cloud account, credits, and saved projects.",
     ],
   ];
 

@@ -1,9 +1,11 @@
 "use client";
 
-/* Center Video Preview Pane (Sprint 1B):
-   - Scales cleanly (object-contain) for 16:9, 9:16, 1:1 without overflow
+/* Center Video Preview Pane (Sprint 1C):
+   - CRITICAL FIX: reads real videoWidth / videoHeight AND container (stageW, stageH)
+     via ResizeObserver so 9:16 vertical Reels, 1:1, 16:9, and Original frames ALWAYS
+     render 100% uncropped top-to-bottom without clipping when splitters resize.
    - Single clean playback bar with Play/Pause, timecode, single Before/After toggle & Safe Zone toggle
-   - Subtle flashing corner pill ("⚡ Skipped silence") whenever After playback jumps over a cut
+   - Flashing corner pill ("⚡ Skipped silence") whenever After playback jumps over a cut
    - 1:1 Retention Overlay Preview synced with editable s.zoomPoints */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -24,11 +26,14 @@ import { playPreviewSfx } from "@/lib/audioStudio";
 
 export default function StudioPlayer() {
   const { s, videoRef, seek, togglePlay, togglePreviewCuts, setSettings, setPlaying, setCurrentTime } = useStudio();
+  const stageRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef(0);
   const lastUpdate = useRef(0);
   const lastZoomIdxRef = useRef<number>(-1);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [skipFlashLabel, setSkipFlashLabel] = useState<string | null>(null);
+  const [naturalDims, setNaturalDims] = useState<{ w: number; h: number }>({ w: 16, h: 9 });
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 });
 
   const merged = useMemo(() => mergeCuts(s.cuts), [s.cuts]);
   const keeps = useMemo(() => keepSegments(s.cuts, s.duration), [s.cuts, s.duration]);
@@ -54,6 +59,25 @@ export default function StudioPlayer() {
     };
   }, []);
 
+  // Measure available preview stage pixels so ANY aspect ratio (9:16, 1:1, 16:9, original)
+  // always fits 100% uncropped with smooth resizing when dragging splitters.
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      const pad = 16;
+      setStageSize({
+        w: Math.max(120, Math.floor(r.width - pad)),
+        h: Math.max(120, Math.floor(r.height - pad)),
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const flashSkip = (kind: string) => {
     const label =
       kind === "silence"
@@ -68,18 +92,26 @@ export default function StudioPlayer() {
     skipTimerRef.current = setTimeout(() => setSkipFlashLabel(null), 900);
   };
 
-  // metadata
+  // Capture real video dimensions (videoWidth / videoHeight) & duration on load
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    const onMeta = () => {
+    const syncMeta = () => {
+      if (v.videoWidth > 0 && v.videoHeight > 0) {
+        setNaturalDims({ w: v.videoWidth, h: v.videoHeight });
+      }
       if (v.duration && isFinite(v.duration)) {
         setCurrentTime(v.currentTime);
         window.dispatchEvent(new CustomEvent("zerocut:duration", { detail: v.duration }));
       }
     };
-    v.addEventListener("loadedmetadata", onMeta);
-    return () => v.removeEventListener("loadedmetadata", onMeta);
+    if (v.readyState >= 1) syncMeta();
+    v.addEventListener("loadedmetadata", syncMeta);
+    v.addEventListener("resize", syncMeta);
+    return () => {
+      v.removeEventListener("loadedmetadata", syncMeta);
+      v.removeEventListener("resize", syncMeta);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.videoUrl]);
 
@@ -142,7 +174,6 @@ export default function StudioPlayer() {
     [s.previewCuts, outputTime, zoomEvents]
   );
 
-  // Subtle live SFX preview on zoom punch entrance
   useEffect(() => {
     if (!s.playing || !s.previewCuts || !s.settings.sfxEnabled) {
       lastZoomIdxRef.current = -1;
@@ -184,35 +215,46 @@ export default function StudioPlayer() {
     }
   };
 
-  // Aspect-ratio container matching smart auto-reframe cleanly without overflow
-  const frameStyle: React.CSSProperties =
-    s.settings.ratio === "9:16"
-      ? { aspectRatio: "9 / 16", height: "100%", maxHeight: "100%", maxWidth: "100%" }
-      : s.settings.ratio === "1:1"
-        ? { aspectRatio: "1 / 1", height: "100%", maxHeight: "100%", maxWidth: "100%" }
-        : s.settings.ratio === "16:9"
-          ? { aspectRatio: "16 / 9", maxHeight: "100%", maxWidth: "100%", width: "auto" }
-          : { maxHeight: "100%", maxWidth: "100%" };
+  // Exact aspect-ratio fitted preview box inside stageSize (ZERO clipping top/bottom or sides)
+  const fittedBox = useMemo(() => {
+    const naturalRatio = naturalDims.w / Math.max(1, naturalDims.h);
+    const targetRatio =
+      s.settings.ratio === "9:16"
+        ? 9 / 16
+        : s.settings.ratio === "1:1"
+          ? 1
+          : s.settings.ratio === "16:9"
+            ? 16 / 9
+            : naturalRatio;
+
+    let w = stageSize.w;
+    let h = w / targetRatio;
+    if (h > stageSize.h) {
+      h = stageSize.h;
+      w = h * targetRatio;
+    }
+    return { w: Math.max(100, Math.floor(w)), h: Math.max(100, Math.floor(h)) };
+  }, [naturalDims, s.settings.ratio, stageSize]);
 
   const objPosPct = Math.round(50 + Math.max(-1, Math.min(1, s.settings.reframeOffsetX)) * 50);
   const showWatermark = !(s.isPro && s.settings.hideWatermark);
+  const isCropping = s.settings.ratio !== "original";
 
   return (
-    <div className="h-[42vh] lg:h-full lg:flex-1 lg:min-h-0 flex flex-col bg-black/40 min-w-0">
-      {/* Preview stage */}
-      <div className="flex-1 min-h-0 relative flex items-center justify-center bg-black overflow-hidden p-2">
+    <div className="h-[46vh] lg:h-full lg:flex-1 lg:min-h-0 flex flex-col bg-black/40 min-w-0">
+      {/* Preview stage with ResizeObserver-measured pillarbox/letterbox viewport */}
+      <div
+        ref={stageRef}
+        className="flex-1 min-h-0 relative flex items-center justify-center bg-black overflow-hidden p-2"
+      >
         <div
-          className="relative flex items-center justify-center overflow-hidden bg-black rounded-sm max-h-full max-w-full"
-          style={frameStyle}
+          className="relative flex items-center justify-center overflow-hidden bg-black rounded-sm shrink-0"
+          style={{ width: `${fittedBox.w}px`, height: `${fittedBox.h}px` }}
         >
           <video
             ref={videoRef}
             src={s.videoUrl ?? undefined}
-            className={
-              s.settings.ratio === "original"
-                ? "object-contain max-h-full max-w-full"
-                : "w-full h-full object-cover"
-            }
+            className={isCropping ? "w-full h-full object-cover" : "w-full h-full object-contain"}
             style={{
               objectPosition: `${objPosPct}% 50%`,
               transform: activeZoomScale > 1.001 ? `scale(${activeZoomScale})` : undefined,
@@ -252,14 +294,14 @@ export default function StudioPlayer() {
                 background: s.settings.brandAccent,
                 boxShadow: "3px 3px 0 0 #171410",
                 fontFamily: captionFontFamily(activeHook),
-                fontSize: "clamp(12px, 2.1vh, 22px)",
+                fontSize: `${Math.max(11, Math.round(fittedBox.h * 0.036))}px`,
               }}
             >
               {activeHook}
             </div>
           )}
 
-          {/* Kinetic Word-by-Word Caption Overlay */}
+          {/* Kinetic Word-by-Word Caption Overlay scaled to fittedBox height */}
           {activeCaption && (
             <KineticCaptionOverlay
               words={activeCaption.words}
@@ -267,14 +309,19 @@ export default function StudioPlayer() {
               style={s.settings.captionStyle}
               pos={s.settings.captionPos}
               sizePct={s.settings.captionSize}
+              boxHeight={fittedBox.h}
               accent={s.settings.brandAccent}
               fontWeight={s.settings.brandFontWeight}
-              ratio={s.settings.ratio}
+              ratio={s.settings.ratio === "original" && naturalDims.h > naturalDims.w ? "9:16" : s.settings.ratio}
             />
           )}
 
           {/* Reels / Shorts Safe-Zone Guide Overlay */}
-          {s.settings.safeZoneGuide && <SafeZoneOverlay ratio={s.settings.ratio} />}
+          {s.settings.safeZoneGuide && (
+            <SafeZoneOverlay
+              ratio={s.settings.ratio === "original" && naturalDims.h > naturalDims.w ? "9:16" : s.settings.ratio}
+            />
+          )}
 
           {/* Free-tier subtle corner watermark */}
           {showWatermark && (
@@ -321,7 +368,6 @@ export default function StudioPlayer() {
         )}
         <div className="flex-1" />
 
-        {/* Single Safe Zone toggle */}
         <button
           onClick={() => setSettings({ safeZoneGuide: !s.settings.safeZoneGuide })}
           aria-pressed={s.settings.safeZoneGuide}
@@ -335,7 +381,6 @@ export default function StudioPlayer() {
           Safe Zone
         </button>
 
-        {/* Single Before / After toggle */}
         <div
           className="inline-flex rounded-lg border border-line bg-ink p-0.5 shrink-0"
           role="group"
@@ -399,6 +444,7 @@ function KineticCaptionOverlay({
   style,
   pos,
   sizePct,
+  boxHeight,
   accent,
   fontWeight,
   ratio,
@@ -408,6 +454,7 @@ function KineticCaptionOverlay({
   style: CaptionStyleName;
   pos: "bottom" | "center" | "top";
   sizePct: number;
+  boxHeight: number;
   accent: string;
   fontWeight: "normal" | "bold" | "black";
   ratio: "original" | "9:16" | "1:1" | "16:9";
@@ -418,7 +465,7 @@ function KineticCaptionOverlay({
   const maxWidth = ratio === "9:16" ? "74%" : "84%";
   const isPop = style === "pop";
   const weight = isPop ? 900 : fontWeightNumber(fontWeight);
-  const fontSize = `clamp(14px, calc(${sizePct} * 0.5vh), 44px)`;
+  const fontSize = `${Math.max(12, Math.round((sizePct / 100) * boxHeight * 0.72))}px`;
 
   return (
     <div

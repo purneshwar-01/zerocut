@@ -25,9 +25,6 @@ export default function Nav() {
           <span className="font-display font-extrabold text-2xl tracking-tight">
             Zero<span className="text-brand">Cut</span>
           </span>
-          <span className="hidden sm:inline tag text-[11px] uppercase tracking-widest px-2.5 py-0.5 ml-1 font-mono">
-            FREE TIER
-          </span>
         </Link>
         <div className="hidden md:flex items-center gap-8 text-[15px] font-medium text-dune-600">
           <a href="#how" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">How it works</a>
@@ -36,11 +33,11 @@ export default function Nav() {
           <a href="#faq" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">FAQ</a>
         </div>
         <div className="flex items-center gap-3">
-          {/* No "Sign in with Google" on Landing navbar; show avatar dropdown ONLY when logged in */}
-          {user && <AuthButton variant="light" />}
           <Link to="/studio" className="btn btn-primary text-sm px-5 py-2.5">
             Open Studio
           </Link>
+          {/* Signed-in circular avatar sits cleanly to the RIGHT of Open Studio */}
+          {user && <AuthButton variant="light" />}
         </div>
       </nav>
     </header>

@@ -1,11 +1,11 @@
 const ITEMS = [
   "auto silence cut",
   "AI retake removal",
-  "EN · HI · Hinglish captions",
+  "kinetic captions",
   "auto punch-in zooms",
   "3s hook banner",
-  "Audio Studio polish",
-  "WebCodecs MP4 export",
+  "studio audio polish",
+  "4K MP4 export",
   "privacy-first editing",
 ];
 

@@ -6,16 +6,16 @@ export default function Comparison() {
   const rows: [string, string, string][] = [
     ["Price", pricing.typicalEditorPrice, pricing.zeroCutPrice],
     ["Free AI Magic Cuts", "Trial wall or card required", "3 free on Google sign-in"],
-    ["Where your video goes", "Full raw video uploaded", "Stays on your device (≤15 MB audio for AI)"],
-    ["Rendering & MP4 export", "Slow cloud queue", "100% local WebCodecs + ffmpeg fallback"],
+    ["Raw video privacy", "Full raw shoot uploaded", "Stays private on your device"],
+    ["Export speed", "Slow cloud render queue", "Instant watermark-free Pro MP4"],
     ["Platform", "Often iOS or desktop-locked", "Any modern browser + Android-ready"],
-    ["EN / HI / Hinglish captions", "Basic or English-first", "Kinetic word-by-word + Devanagari support"],
+    ["Multilingual captions", "Basic or English-only", "Kinetic word-by-word captions"],
     ["Retakes & filler removal", "Yes (paid)", "Yes (3 free, 100/mo on Pro)"],
-    ["Audio Studio + Auto-duck", "Separate tool needed", "Built-in (-14 LUFS, -22 dB ducking, SFX)"],
+    ["Studio Audio + Ducking", "Separate tool needed", "Built-in voice polish, music & SFX"],
     ["3s hook & Copy Pack", "Rarely included", "Included with every AI Magic Cut"],
     ["Smart auto-reframe", "Paid add-on", "9:16 / 1:1 / 16:9 + focus offset"],
-    ["SRT / VTT sidecar", "Limited", "Drift-free cut-shifted export"],
-    ["Watermark", "Large lock-in banner", "Subtle on Free · None on Pro"],
+    ["SRT / VTT sidecar", "Limited", "Synced cut-aware export"],
+    ["Watermark", "Large lock-in banner", "Clean Pro watermark-free export"],
   ];
 
   return (
@@ -27,9 +27,9 @@ export default function Comparison() {
             ZeroCut vs Typical AI Editors
           </h2>
           <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
-            Most AI editors upload your entire shoot to expensive cloud GPUs and pass the bill on
-            to you. ZeroCut pairs fast local rendering with surgical cloud AI — keeping pricing
-            honest and your footage private.
+            Most AI editors upload your entire shoot to expensive cloud servers and pass the bill on
+            to you. ZeroCut delivers studio pacing, sharp captions, and clean audio — at a fraction
+            of the cost.
           </p>
         </div>
 
@@ -60,8 +60,7 @@ export default function Comparison() {
           </div>
         </div>
         <p className="text-[13px] text-dune-500 mt-5 text-center">
-          Pricing localized automatically ({pricing.currency}). Local silence cutting and MP4 export
-          stay available on the Free tier.
+          Pricing localized automatically ({pricing.currency}).
         </p>
       </div>
     </section>

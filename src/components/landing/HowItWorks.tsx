@@ -4,20 +4,20 @@ const STEPS = [
   {
     n: "01",
     title: "Drop your raw video",
-    body: "Talking head, reel, podcast, or UGC clip. Your raw video file never leaves your device — only a compact 16 kHz audio clip (max 15 MB) is sent when you run AI Magic Cut.",
-    tag: "video stays local",
+    body: "Talking head, reel, podcast, or UGC clip. Your raw footage stays private on your device while ZeroCut prepares it instantly for editing.",
+    tag: "fast & private",
   },
   {
     n: "02",
     title: "AI Magic Cut + Preset Vibes",
-    body: "Detect dead air, English & Hinglish fillers, and repeated retakes in one click. Pick Clean Creator, Fast Hormozi, Podcast Chill, or UGC Ad with zero extra API calls.",
+    body: "Strip dead air, filler words, and repeated retakes in one click. Switch instantly between Clean Creator, Fast Hormozi, Podcast Chill, or UGC Ad.",
     tag: "3 free AI cuts",
   },
   {
     n: "03",
     title: "Polish & export MP4",
-    body: "Edit directly from words, add kinetic captions, 3s hook, zooms, Audio Studio voice polish & auto-ducked music, then export CFR MP4 locally with your ready-to-post Copy Pack.",
-    tag: "hardware-accelerated",
+    body: "Edit directly from words, add kinetic captions, 3s hook, punch-in zooms, studio voice polish & auto-ducked music, then export crisp MP4 with your Copy Pack.",
+    tag: "post-ready output",
   },
 ];
 
@@ -33,9 +33,9 @@ export default function HowItWorks() {
             Three steps. Studio pace.
           </h2>
           <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
-            Typical AI video editors charge {pricing.typicalMonthlyRange} and upload your entire
-            raw shoot. ZeroCut keeps heavy rendering and MP4 export inside your browser — free to
-            start, {pricing.proMonthly} when you scale.
+            Typical AI video editors charge {pricing.typicalMonthlyRange} and lock you into slow
+            queues. ZeroCut delivers pro pacing, captions, and audio polish — free to start,{" "}
+            {pricing.proMonthly} when you scale.
           </p>
         </div>
         <div className="mt-16 grid md:grid-cols-3 gap-6">
