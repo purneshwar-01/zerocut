@@ -239,3 +239,165 @@ create index if not exists funnel_events_event_created_idx on public.funnel_even
 
 alter table public.funnel_events enable row level security;
 revoke all on public.funnel_events from anon, authenticated;
+
+-- ============================================================
+-- Security Hardening: 3-Free-Edit Lock & Lifetime Owner Access
+-- ============================================================
+alter table public.users drop constraint if exists users_plan_check;
+alter table public.users
+  add constraint users_plan_check check (plan in ('free', 'pro', 'lifetime'));
+
+alter table public.users add column if not exists canonical_email text;
+create index if not exists idx_users_canonical_email on public.users (canonical_email);
+
+alter table public.usage_logs add column if not exists ip_hash text;
+create index if not exists idx_usage_logs_ip_hash_created
+  on public.usage_logs (ip_hash, created_at desc)
+  where ip_hash is not null and action = 'ai_analyze';
+
+create table if not exists public.free_credit_grants (
+  id uuid primary key default gen_random_uuid(),
+  canonical_email text unique not null,
+  ip_hash text,
+  granted_user_id uuid not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_free_credit_grants_ip_created
+  on public.free_credit_grants (ip_hash, created_at desc)
+  where ip_hash is not null;
+
+alter table public.free_credit_grants enable row level security;
+revoke all on public.free_credit_grants from public, anon, authenticated;
+grant all on public.free_credit_grants to service_role;
+
+create or replace function public.grant_initial_free_credits(
+  p_user_id uuid,
+  p_canonical_email text,
+  p_ip_hash text,
+  p_initial_credits int default 3,
+  p_max_per_ip int default 2
+)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_existing_balance int;
+  v_canonical text := lower(trim(coalesce(p_canonical_email, '')));
+  v_ip text := nullif(trim(coalesce(p_ip_hash, '')), '');
+  v_email_exists boolean := false;
+  v_ip_count int := 0;
+  v_initial int := greatest(0, coalesce(p_initial_credits, 3));
+  v_max_ip int := greatest(1, coalesce(p_max_per_ip, 2));
+begin
+  select balance into v_existing_balance
+  from public.credits
+  where user_id = p_user_id;
+
+  if found then
+    return v_existing_balance;
+  end if;
+
+  if v_canonical = '' then
+    insert into public.credits (user_id, balance, monthly_allowance)
+    values (p_user_id, 0, 0)
+    on conflict (user_id) do nothing;
+
+    select balance into v_existing_balance from public.credits where user_id = p_user_id;
+    return coalesce(v_existing_balance, 0);
+  end if;
+
+  select exists(
+    select 1 from public.free_credit_grants where canonical_email = v_canonical
+  ) into v_email_exists;
+
+  if v_ip is not null then
+    select count(*)::int into v_ip_count
+    from public.free_credit_grants
+    where ip_hash = v_ip
+      and created_at >= now() - interval '30 days';
+  end if;
+
+  if v_email_exists or (v_ip is not null and v_ip_count >= v_max_ip) then
+    insert into public.credits (user_id, balance, monthly_allowance)
+    values (p_user_id, 0, 0)
+    on conflict (user_id) do nothing;
+
+    select balance into v_existing_balance from public.credits where user_id = p_user_id;
+    return coalesce(v_existing_balance, 0);
+  end if;
+
+  insert into public.free_credit_grants (canonical_email, ip_hash, granted_user_id)
+  values (v_canonical, v_ip, p_user_id)
+  on conflict (canonical_email) do nothing;
+
+  if found then
+    insert into public.credits (user_id, balance, monthly_allowance)
+    values (p_user_id, v_initial, v_initial)
+    on conflict (user_id) do nothing;
+  else
+    insert into public.credits (user_id, balance, monthly_allowance)
+    values (p_user_id, 0, 0)
+    on conflict (user_id) do nothing;
+  end if;
+
+  select balance into v_existing_balance from public.credits where user_id = p_user_id;
+  return coalesce(v_existing_balance, 0);
+end;
+$$;
+
+create or replace function public.deduct_credit_atomic(p_user_id uuid)
+returns table(success boolean, remaining int)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_new_balance int;
+  v_cur_balance int;
+begin
+  update public.credits
+  set balance = balance - 1, updated_at = now()
+  where user_id = p_user_id and balance > 0
+  returning balance into v_new_balance;
+
+  if found then
+    return query select true, v_new_balance;
+    return;
+  end if;
+
+  select balance into v_cur_balance from public.credits where user_id = p_user_id;
+  return query select false, coalesce(v_cur_balance, 0);
+end;
+$$;
+
+create or replace function public.refund_credit_atomic(p_user_id uuid)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_new_balance int;
+begin
+  update public.credits
+  set balance = balance + 1, updated_at = now()
+  where user_id = p_user_id
+  returning balance into v_new_balance;
+
+  return v_new_balance;
+end;
+$$;
+
+revoke all on function public.grant_initial_free_credits(uuid, text, text, int, int) from public, anon, authenticated;
+grant execute on function public.grant_initial_free_credits(uuid, text, text, int, int) to service_role;
+
+revoke all on function public.deduct_credit_atomic(uuid) from public, anon, authenticated;
+grant execute on function public.deduct_credit_atomic(uuid) to service_role;
+
+revoke all on function public.refund_credit_atomic(uuid) from public, anon, authenticated;
+grant execute on function public.refund_credit_atomic(uuid) to service_role;
+
+revoke insert, update, delete on public.credits from anon, authenticated;

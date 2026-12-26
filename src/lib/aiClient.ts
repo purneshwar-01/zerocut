@@ -147,10 +147,12 @@ export async function requestAIAnalyze(
   if (res.status === 401) {
     throw new AIAnalyzeError("unauthorized", "Your session expired. Please sign in again.", 401);
   }
-  if (res.status === 402 || payload.error === "insufficient_credits") {
+  if (res.status === 402 || payload.error === "OUT_OF_CREDITS" || payload.error === "insufficient_credits") {
     throw new AIAnalyzeError(
       "insufficient_credits",
-      "No AI credits remaining. Falling back to free local silence cutting.",
+      typeof payload.message === "string" && payload.message
+        ? payload.message
+        : "You've used all 3 free AI edits.",
       402
     );
   }

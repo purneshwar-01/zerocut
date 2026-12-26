@@ -37,6 +37,7 @@ export default function AuthButton({ variant }: { variant: "light" | "dark" }) {
 
   const initial = (user.name || user.email || "?").trim().charAt(0).toUpperCase();
   const isDark = variant === "dark";
+  const isLifetime = plan?.plan === "lifetime" || plan?.isLifetime === true;
 
   return (
     <div ref={wrapRef} className="relative flex items-center shrink-0">
@@ -87,17 +88,27 @@ export default function AuthButton({ variant }: { variant: "light" | "dark" }) {
             <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] font-mono">
               <span
                 className={`px-2 py-0.5 rounded-md font-bold uppercase tracking-wider text-[10px] border ${
-                  isDark
-                    ? "bg-ink border-line text-cream"
-                    : "bg-cream border-ink text-ink"
+                  isLifetime
+                    ? isDark
+                      ? "bg-accent/20 border-accent text-accent"
+                      : "bg-brand text-cream border-ink"
+                    : isDark
+                      ? "bg-ink border-line text-cream"
+                      : "bg-cream border-ink text-ink"
                 }`}
               >
-                {plan?.plan ?? "free"}
+                {isLifetime ? "LIFETIME" : plan?.plan ?? "free"}
               </span>
-              {plan && plan.credits !== null && (
-                <span className={`font-bold tabular-nums ${isDark ? "text-gold" : "text-brand"}`}>
-                  {plan.credits} {plan.credits === 1 ? "credit" : "credits"}
+              {isLifetime ? (
+                <span className={`font-bold ${isDark ? "text-keep" : "text-ink"}`}>
+                  Unlimited edits
                 </span>
+              ) : (
+                plan && plan.credits !== null && (
+                  <span className={`font-bold tabular-nums ${isDark ? "text-gold" : "text-brand"}`}>
+                    {plan.credits} {plan.credits === 1 ? "credit" : "credits"}
+                  </span>
+                )
               )}
             </div>
           </div>

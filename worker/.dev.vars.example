@@ -13,8 +13,15 @@ SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 # /auth/v1/user endpoint, set your JWT secret here.
 SUPABASE_JWT_SECRET=your-jwt-secret
 
-# CORS: extra allowed origin (the frontend origin), e.g.
+# CORS: extra allowed origin(s), comma-separated (no wildcards)
 ALLOWED_ORIGIN=http://localhost:5173
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+
+# Security hardening (server-only secrets — NEVER commit real values)
+# Comma-separated owner emails granted server-side lifetime access
+OWNER_EMAILS=
+# Random salt used to SHA-256 hash client IPs before storing in DB
+IP_HASH_SALT=your-random-ip-hash-salt
 
 # AI provider secrets (Phase 2 — set via `wrangler secret put <NAME>` in prod)
 # NEVER commit real keys or expose them to the frontend.

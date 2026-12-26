@@ -21,7 +21,8 @@ export interface AuthUser {
 }
 
 export interface PlanInfo {
-  plan: string; // "free" | "pro"
+  plan: string; // "free" | "pro" | "lifetime"
+  isLifetime?: boolean;
   credits: number | null;
 }
 
@@ -111,9 +112,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(String(res.status));
-      const j = (await res.json()) as { plan?: string; credits?: number };
+      const j = (await res.json()) as { plan?: string; isLifetime?: boolean; credits?: number };
+      const isLifetime = j.isLifetime === true || j.plan === "lifetime";
       setPlan({
-        plan: j.plan ?? "free",
+        plan: isLifetime ? "lifetime" : j.plan ?? "free",
+        isLifetime,
         credits: typeof j.credits === "number" ? j.credits : null,
       });
     } catch {

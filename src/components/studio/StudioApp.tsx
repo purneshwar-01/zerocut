@@ -272,7 +272,8 @@ export default function StudioApp() {
   }, []);
 
   const initialBrand = useMemo(() => readBrandKit(), []);
-  const isPro = plan?.plan === "pro";
+  const isLifetime = plan?.plan === "lifetime" || plan?.isLifetime === true;
+  const isPro = plan?.plan === "pro" || isLifetime;
 
   const [s, setS] = useState<StudioState>({
     studioStage: "upload",
@@ -692,7 +693,7 @@ export default function StudioApp() {
       if (!s.analysis) {
         void analyze();
       }
-      if (!result.byok) {
+      if (!result.byok && !isLifetime) {
         void refreshPlan();
       }
 
@@ -1810,7 +1811,7 @@ export default function StudioApp() {
     if (cfg.autoApply.cuts && !s.analysis) {
       void analyze();
     }
-    if (!fromCache && !usedByok) {
+    if (!fromCache && !usedByok && !isLifetime) {
       void refreshPlan();
     }
 
@@ -1832,6 +1833,7 @@ export default function StudioApp() {
     s.cuts,
     s.analysis,
     user,
+    isLifetime,
     getAccessToken,
     openUpgrade,
     analyze,

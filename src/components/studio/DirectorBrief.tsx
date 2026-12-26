@@ -45,6 +45,7 @@ export default function DirectorBrief() {
     runDirectorAutoEdit,
     skipDirectorToStudio,
     changeVideoToUpload,
+    openUpgrade,
   } = useStudio();
   const { plan } = useAuth();
   const byokActive = hasActiveByok();
@@ -54,12 +55,26 @@ export default function DirectorBrief() {
   const langLabel =
     CAPTION_LANGUAGES.find((l) => l.id === directorConfig.captionLanguage)?.label ?? "Auto";
 
+  const isLifetime = plan?.plan === "lifetime" || plan?.isLifetime === true;
   const creditsLeft = typeof plan?.credits === "number" ? plan.credits : null;
-  const creditHint = byokActive
-    ? "BYOK active · 0 credits used"
-    : creditsLeft !== null
-      ? `1 credit per AI edit · ${creditsLeft} left`
-      : "1 credit per AI edit · 3 free on sign-in";
+  const outOfCredits = !isLifetime && !byokActive && creditsLeft !== null && creditsLeft <= 0;
+  const creditHint = isLifetime
+    ? "Lifetime · Unlimited"
+    : byokActive
+      ? "BYOK active · 0 credits used"
+      : creditsLeft !== null
+        ? creditsLeft <= 0
+          ? "0 free edits left"
+          : `1 credit per AI edit · ${creditsLeft} left`
+        : "1 credit per AI edit · 3 free on sign-in";
+
+  const handleAutoEditClick = () => {
+    if (outOfCredits) {
+      openUpgrade("You've used all 3 free AI edits. Upgrade to continue auto-editing.");
+      return;
+    }
+    void runDirectorAutoEdit();
+  };
 
   if (isDirecting) {
     const hasError = Boolean(directorProgress.error);
@@ -357,14 +372,16 @@ export default function DirectorBrief() {
             <div className="pt-1 flex flex-col items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => void runDirectorAutoEdit()}
+                onClick={handleAutoEditClick}
                 className="w-full rounded-xl bg-accent text-ink border-2 border-ink font-display font-extrabold text-sm py-3.5 shadow-[4px_4px_0_0_#0b0a08] hover:translate-y-[-1px] active:translate-y-[1px] transition-transform flex items-center justify-center gap-2"
               >
                 <span aria-hidden="true">✦</span>
-                Auto-Edit Video
+                {outOfCredits ? "Upgrade to Auto-Edit" : "Auto-Edit Video"}
               </button>
               <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span className="font-mono text-dune-500">{creditHint}</span>
+                <span className={`font-mono ${isLifetime ? "text-keep font-bold" : outOfCredits ? "text-gold font-bold" : "text-dune-500"}`}>
+                  {creditHint}
+                </span>
                 <button
                   type="button"
                   onClick={skipDirectorToStudio}

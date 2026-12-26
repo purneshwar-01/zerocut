@@ -19,6 +19,9 @@ interface Bindings {
   SUPABASE_SERVICE_ROLE_KEY?: string;
   SUPABASE_JWT_SECRET?: string;
   ALLOWED_ORIGIN?: string;
+  ALLOWED_ORIGINS?: string;
+  OWNER_EMAILS?: string;
+  IP_HASH_SALT?: string;
   GROQ_API_KEY?: string;
   GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
@@ -40,27 +43,32 @@ type Env = { Bindings: Bindings; Variables: Variables };
 const PROD_ORIGINS = [
   "https://zerocut.purneshwar-dev.workers.dev",
   "http://localhost:5173",
+  "http://127.0.0.1:5173",
   "http://localhost:4173",
 ];
 
-const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB strict audio cap
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB strict audio cap
 const MAX_MULTIPART_BYTES = MAX_AUDIO_BYTES + 512 * 1024; // allow small multipart envelope overhead
 const RATE_LIMIT_WINDOW_MS = 60_000;
+const HOUR_WINDOW_MS = 60 * 60_000;
 const USER_RATE_LIMIT_MAX = 6;
 const IP_RATE_LIMIT_MAX = 30;
+const IP_ANALYZE_HOURLY_MAX = 12;
 const RATE_LIMIT_MAX_KEYS = 10_000;
 
-/* ---------- dual sliding-window rate limiter (per-IP & per-user) ---------- */
+/* ---------- sliding-window rate limiters (per-IP, per-user, per-IP hourly AI) ---------- */
 const userRateBuckets = new Map<string, number[]>();
 const ipRateBuckets = new Map<string, number[]>();
+const ipHourlyAnalyzeBuckets = new Map<string, number[]>();
 
 function checkBucket(
   store: Map<string, number[]>,
   key: string,
-  maxRequests: number
+  maxRequests: number,
+  windowMs = RATE_LIMIT_WINDOW_MS
 ): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
-  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  const cutoff = now - windowMs;
 
   if (store.size > RATE_LIMIT_MAX_KEYS) {
     for (const [k, stamps] of store) {
@@ -74,7 +82,7 @@ function checkBucket(
   const recent = prev.filter((t) => t > cutoff);
   if (recent.length >= maxRequests) {
     const oldest = recent[0];
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
     store.set(key, recent);
     return { allowed: false, retryAfterSec };
   }
@@ -83,12 +91,65 @@ function checkBucket(
   return { allowed: true, retryAfterSec: 0 };
 }
 
+function canonicalizeEmail(raw: string): string {
+  const cleaned = raw.trim().toLowerCase();
+  const atIdx = cleaned.indexOf("@");
+  if (atIdx <= 0) return cleaned;
+  let local = cleaned.slice(0, atIdx);
+  let domain = cleaned.slice(atIdx + 1);
+  if (domain === "gmail.com" || domain === "googlemail.com") {
+    const plusIdx = local.indexOf("+");
+    if (plusIdx >= 0) local = local.slice(0, plusIdx);
+    local = local.replace(/\./g, "");
+    domain = "gmail.com";
+  }
+  return `${local}@${domain}`;
+}
+
+function getOwnerEmailSet(env: Bindings): Set<string> {
+  const set = new Set<string>();
+  const raw = env.OWNER_EMAILS ?? "";
+  for (const part of raw.split(",")) {
+    const canon = canonicalizeEmail(part);
+    if (canon) set.add(canon);
+  }
+  return set;
+}
+
+function buildAllowedOrigins(env: Bindings): Set<string> {
+  const allowed = new Set<string>(PROD_ORIGINS);
+  if (env.ALLOWED_ORIGIN?.trim()) {
+    allowed.add(env.ALLOWED_ORIGIN.trim());
+  }
+  if (env.ALLOWED_ORIGINS?.trim()) {
+    for (const part of env.ALLOWED_ORIGINS.split(",")) {
+      const o = part.trim();
+      if (o && o !== "*") allowed.add(o);
+    }
+  }
+  return allowed;
+}
+
 function getClientIp(req: Request): string {
   return (
     req.headers.get("CF-Connecting-IP") ??
     req.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ??
     "unknown"
   );
+}
+
+/** Hash client IP with SHA-256 + salt (never store raw IP addresses). */
+async function hashClientIp(req: Request, env: Bindings): Promise<string> {
+  const ip = getClientIp(req);
+  if (!ip || ip === "unknown") return "";
+  const salt = env.IP_HASH_SALT?.trim() || env.SUPABASE_SERVICE_ROLE_KEY?.slice(0, 16) || "zerocut-ip-salt";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}:${ip}`));
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
 }
 
 /** Validate audio container magic bytes before deducting credits or invoking Groq Whisper. */
@@ -133,10 +194,9 @@ const app = new Hono<Env>();
 
 /* ---------- security headers + strict origin CORS ---------- */
 app.use("*", async (c, next) => {
-  const allowed = [...PROD_ORIGINS];
-  if (c.env.ALLOWED_ORIGIN) allowed.push(c.env.ALLOWED_ORIGIN);
+  const allowed = buildAllowedOrigins(c.env);
   const origin = c.req.header("Origin") ?? "";
-  const ok = origin !== "" && allowed.includes(origin);
+  const ok = origin !== "" && allowed.has(origin);
 
   const securityHeaders: Record<string, string> = {
     "X-Content-Type-Options": "nosniff",
@@ -271,8 +331,46 @@ async function sbFetch<T>(
   return JSON.parse(text) as T;
 }
 
-async function deductCredit(env: Bindings, userId: string): Promise<number | null> {
-  const res = await sbFetchRaw(env, "/rest/v1/rpc/deduct_credit", {
+async function grantInitialFreeCredits(
+  env: Bindings,
+  userId: string,
+  canonicalEmail: string,
+  ipHash: string
+): Promise<number | null> {
+  const res = await sbFetchRaw(env, "/rest/v1/rpc/grant_initial_free_credits", {
+    method: "POST",
+    body: JSON.stringify({
+      p_user_id: userId,
+      p_canonical_email: canonicalEmail,
+      p_ip_hash: ipHash,
+      p_initial_credits: 3,
+      p_max_per_ip: 2,
+    }),
+  });
+  if (!res || !res.ok) return null;
+  const val = (await res.json()) as unknown;
+  return typeof val === "number" ? val : null;
+}
+
+async function deductCreditAtomic(
+  env: Bindings,
+  userId: string
+): Promise<{ success: boolean; remaining: number }> {
+  const res = await sbFetchRaw(env, "/rest/v1/rpc/deduct_credit_atomic", {
+    method: "POST",
+    body: JSON.stringify({ p_user_id: userId }),
+  });
+  if (!res || !res.ok) return { success: false, remaining: 0 };
+  const rows = (await res.json()) as Array<{ success?: boolean; remaining?: number }> | null;
+  const first = Array.isArray(rows) ? rows[0] : null;
+  return {
+    success: first?.success === true,
+    remaining: typeof first?.remaining === "number" ? first.remaining : 0,
+  };
+}
+
+async function refundCreditAtomic(env: Bindings, userId: string): Promise<number | null> {
+  const res = await sbFetchRaw(env, "/rest/v1/rpc/refund_credit_atomic", {
     method: "POST",
     body: JSON.stringify({ p_user_id: userId }),
   });
@@ -281,14 +379,23 @@ async function deductCredit(env: Bindings, userId: string): Promise<number | nul
   return typeof val === "number" ? val : null;
 }
 
-async function refundCredit(env: Bindings, userId: string): Promise<number | null> {
-  const res = await sbFetchRaw(env, "/rest/v1/rpc/refund_credit", {
-    method: "POST",
-    body: JSON.stringify({ p_user_id: userId }),
-  });
-  if (!res || !res.ok) return null;
-  const val = (await res.json()) as unknown;
-  return typeof val === "number" ? val : null;
+async function countRecentIpAnalyzeRequests(env: Bindings, ipHash: string): Promise<number> {
+  if (!ipHash) return 0;
+  const sinceIso = new Date(Date.now() - HOUR_WINDOW_MS).toISOString();
+  const res = await sbFetchRaw(
+    env,
+    `/rest/v1/usage_logs?action=eq.ai_analyze&ip_hash=eq.${encodeURIComponent(ipHash)}&created_at=gte.${encodeURIComponent(sinceIso)}&select=id`,
+    {
+      method: "HEAD",
+      headers: { Prefer: "count=exact" },
+    }
+  );
+  if (!res || !res.ok) return 0;
+  const contentRange = res.headers.get("Content-Range") ?? "";
+  const slashIdx = contentRange.lastIndexOf("/");
+  if (slashIdx < 0) return 0;
+  const n = Number(contentRange.slice(slashIdx + 1));
+  return isFinite(n) && n >= 0 ? n : 0;
 }
 
 async function logUsage(
@@ -300,6 +407,7 @@ async function logUsage(
     audio_sec: number;
     credits_used: number;
     status: "ok" | "error" | "rate_limited";
+    ip_hash?: string;
   }
 ): Promise<void> {
   try {
@@ -321,6 +429,7 @@ interface CreditsRow {
 interface UserRow {
   id: string;
   email: string;
+  canonical_email: string | null;
   full_name: string | null;
   avatar_url: string | null;
   plan: string;
@@ -335,30 +444,97 @@ interface ProjectRow {
   updated_at: string;
 }
 
+async function resolveUserAccess(
+  env: Bindings,
+  userId: string,
+  jwtEmail: string,
+  ipHash: string
+): Promise<{
+  profile: UserRow | null;
+  canonicalEmail: string;
+  plan: string;
+  isLifetime: boolean;
+  credits: number | null;
+}> {
+  const rows = await sbFetch<UserRow[]>(
+    env,
+    `/rest/v1/users?id=eq.${encodeURIComponent(userId)}&select=id,email,canonical_email,full_name,avatar_url,plan`
+  );
+  const profile = rows?.[0] ?? null;
+  const rawEmail = profile?.email || jwtEmail || "";
+  const canonicalEmail = canonicalizeEmail(rawEmail);
+  const ownerEmails = getOwnerEmailSet(env);
+  const isLifetime =
+    profile?.plan === "lifetime" || (canonicalEmail !== "" && ownerEmails.has(canonicalEmail));
+
+  // Promote owner emails to plan='lifetime' in DB via service_role if not yet set
+  if (isLifetime && profile && profile.plan !== "lifetime") {
+    await sbFetchRaw(env, `/rest/v1/users?id=eq.${encodeURIComponent(userId)}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        plan: "lifetime",
+        canonical_email: canonicalEmail || profile.canonical_email,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+  } else if (profile && !profile.canonical_email && canonicalEmail) {
+    await sbFetchRaw(env, `/rest/v1/users?id=eq.${encodeURIComponent(userId)}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        canonical_email: canonicalEmail,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+  }
+
+  let balance: number | null = null;
+  if (isLifetime) {
+    const credits = await sbFetch<CreditsRow[]>(
+      env,
+      `/rest/v1/credits?user_id=eq.${encodeURIComponent(userId)}&select=user_id,balance,monthly_allowance`
+    );
+    balance = credits?.[0]?.balance ?? null;
+  } else {
+    const credits = await sbFetch<CreditsRow[]>(
+      env,
+      `/rest/v1/credits?user_id=eq.${encodeURIComponent(userId)}&select=user_id,balance,monthly_allowance`
+    );
+    if (credits?.[0]) {
+      balance = credits[0].balance;
+    } else if (canonicalEmail) {
+      balance = await grantInitialFreeCredits(env, userId, canonicalEmail, ipHash);
+    }
+  }
+
+  return {
+    profile,
+    canonicalEmail,
+    plan: isLifetime ? "lifetime" : profile?.plan ?? "free",
+    isLifetime,
+    credits: balance,
+  };
+}
+
 /* ---------- /api/me (protected) ---------- */
 app.get("/api/me", auth, async (c) => {
   const userId = c.get("userId");
   const email = c.get("email");
-  const rows = await sbFetch<UserRow[]>(
-    c.env,
-    `/rest/v1/users?id=eq.${userId}&select=id,email,full_name,avatar_url,plan`
-  );
-  const credits = await sbFetch<CreditsRow[]>(
-    c.env,
-    `/rest/v1/credits?user_id=eq.${userId}&select=user_id,balance,monthly_allowance`
-  );
-  const profile = rows?.[0] ?? null;
-  const balance = credits?.[0]?.balance ?? null;
+  const ipHash = await hashClientIp(c.req.raw, c.env);
+  const access = await resolveUserAccess(c.env, userId, email, ipHash);
+
   return c.json({
     ok: true,
     user: {
       id: userId,
-      email: profile?.email ?? email,
-      fullName: profile?.full_name ?? null,
-      avatarUrl: profile?.avatar_url ?? null,
+      email: access.profile?.email ?? email,
+      fullName: access.profile?.full_name ?? null,
+      avatarUrl: access.profile?.avatar_url ?? null,
     },
-    plan: profile?.plan ?? "free",
-    credits: balance,
+    plan: access.plan,
+    isLifetime: access.isLifetime,
+    credits: access.credits,
   });
 });
 
@@ -1017,8 +1193,13 @@ async function runMasterLLMChain(
 
 app.post("/api/ai/analyze", auth, async (c) => {
   const userId = c.get("userId");
+  const jwtEmail = c.get("email");
+  const ipHash = await hashClientIp(c.req.raw, c.env);
 
-  // 1) Sliding-window per-user rate limit
+  // 1) Resolve server-side owner/lifetime status & ensure initial free grant exists
+  const access = await resolveUserAccess(c.env, userId, jwtEmail, ipHash);
+
+  // 2) Sliding-window per-user rate limit (skip free-tier IP hourly cap for lifetime owner)
   const rl = checkBucket(userRateBuckets, userId, USER_RATE_LIMIT_MAX);
   if (!rl.allowed) {
     c.header("Retry-After", String(rl.retryAfterSec));
@@ -1029,6 +1210,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       audio_sec: 0,
       credits_used: 0,
       status: "rate_limited",
+      ip_hash: ipHash || undefined,
     });
     return c.json(
       { ok: false, error: "rate_limited", message: `Rate limit exceeded. Retry in ${rl.retryAfterSec}s.` },
@@ -1036,16 +1218,16 @@ app.post("/api/ai/analyze", auth, async (c) => {
     );
   }
 
-  // 2) Early Content-Length check (strict 15 MB audio cap)
+  // 3) Early Content-Length check (strict 25 MB audio cap)
   const contentLength = Number(c.req.header("Content-Length") ?? "0");
   if (contentLength > MAX_MULTIPART_BYTES) {
     return c.json(
-      { ok: false, error: "payload_too_large", message: "Audio payload exceeds 15 MB maximum." },
+      { ok: false, error: "payload_too_large", message: "Audio payload exceeds 25 MB maximum." },
       413
     );
   }
 
-  // 3) Parse multipart FormData and enforce strict 15 MB audio file cap
+  // 4) Parse multipart FormData and enforce strict 25 MB audio file cap
   let form: FormData;
   try {
     form = await c.req.formData();
@@ -1068,7 +1250,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
   const audioFileName = typeof rawAudioField.name === "string" && rawAudioField.name ? rawAudioField.name : "audio.wav";
   if (audioBlob.size > MAX_AUDIO_BYTES) {
     return c.json(
-      { ok: false, error: "payload_too_large", message: "Extracted audio exceeds the 15 MB limit." },
+      { ok: false, error: "payload_too_large", message: "Extracted audio exceeds the 25 MB limit." },
       413
     );
   }
@@ -1149,16 +1331,45 @@ app.post("/api/ai/analyze", auth, async (c) => {
     );
   }
 
-  // 5) Atomic credit deduction for non-BYOK calls BEFORE running AI
+  // 5) Per-IP hourly limit + atomic credit deduction (skipped for lifetime owner & verified BYOK)
   let creditDeducted = false;
-  let creditsRemaining: number | null = null;
-  if (!isByok) {
-    const remaining = await deductCredit(c.env, userId);
-    if (remaining === null) {
-      return c.json({ ok: false, error: "insufficient_credits", message: "No AI credits remaining." }, 402);
+  let creditsRemaining: number | null = access.credits;
+
+  if (!access.isLifetime && !isByok) {
+    if (ipHash) {
+      const memHourly = checkBucket(ipHourlyAnalyzeBuckets, ipHash, IP_ANALYZE_HOURLY_MAX, HOUR_WINDOW_MS);
+      const dbHourlyCount = memHourly.allowed ? await countRecentIpAnalyzeRequests(c.env, ipHash) : IP_ANALYZE_HOURLY_MAX;
+      if (!memHourly.allowed || dbHourlyCount >= IP_ANALYZE_HOURLY_MAX) {
+        c.header("Retry-After", String(memHourly.allowed ? 300 : memHourly.retryAfterSec));
+        await logUsage(c.env, {
+          user_id: userId,
+          action: "ai_analyze",
+          provider: "ip_hourly_limit",
+          audio_sec: 0,
+          credits_used: 0,
+          status: "rate_limited",
+          ip_hash: ipHash,
+        });
+        return c.json(
+          { ok: false, error: "rate_limited", message: "Too many AI requests from this network. Please try again later." },
+          429
+        );
+      }
+    }
+
+    const deduction = await deductCreditAtomic(c.env, userId);
+    if (!deduction.success) {
+      return c.json(
+        {
+          ok: false,
+          error: "OUT_OF_CREDITS",
+          message: "You've used all 3 free AI edits.",
+        },
+        402
+      );
     }
     creditDeducted = true;
-    creditsRemaining = remaining;
+    creditsRemaining = deduction.remaining;
   }
 
   let audioSec = safeDurationHint;
@@ -1241,16 +1452,18 @@ app.post("/api/ai/analyze", auth, async (c) => {
     await logUsage(c.env, {
       user_id: userId,
       action: "ai_analyze",
-      provider: usedProvider,
+      provider: access.isLifetime ? `${usedProvider}:lifetime` : usedProvider,
       audio_sec: Math.round(audioSec * 100) / 100,
       credits_used: creditDeducted ? 1 : 0,
       status: "ok",
+      ip_hash: ipHash || undefined,
     });
 
     return c.json({
       ok: true,
       provider: usedProvider,
       byok: isByok,
+      isLifetime: access.isLifetime,
       creditsRemaining,
       audioSec,
       language: whisper.language ?? legacyLanguage ?? "auto",
@@ -1275,7 +1488,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
     );
     let refunded = false;
     if (creditDeducted) {
-      const refundedBalance = await refundCredit(c.env, userId);
+      const refundedBalance = await refundCreditAtomic(c.env, userId);
       refunded = refundedBalance !== null;
       if (refundedBalance !== null) creditsRemaining = refundedBalance;
     }
@@ -1287,6 +1500,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       audio_sec: Math.round(audioSec * 100) / 100,
       credits_used: 0,
       status: "error",
+      ip_hash: ipHash || undefined,
     });
 
     return c.json(
