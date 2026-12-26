@@ -30,6 +30,9 @@ GEMINI_API_KEY=your-gemini-api-key
 OPENROUTER_API_KEY=your-openrouter-api-key
 CEREBRAS_API_KEY=your-cerebras-api-key
 
+# Pexels B-Roll stock search secret (Sprint 2B — set via `wrangler secret put PEXELS_API_KEY`)
+PEXELS_API_KEY=your-pexels-api-key
+
 # Billing & webhook secrets (Phase 5 — server-only!)
 RAZORPAY_KEY_ID=your-razorpay-key-id
 RAZORPAY_KEY_SECRET=your-razorpay-key-secret

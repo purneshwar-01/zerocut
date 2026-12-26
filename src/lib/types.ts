@@ -56,6 +56,39 @@ export interface NormalizedWordEntry {
   text: string;
 }
 
+export type BrollLayout = "full" | "card";
+
+export interface BrollSuggestion {
+  start: number;
+  end: number;
+  query: string;
+  reason?: string;
+  layout?: BrollLayout;
+}
+
+export interface BrollStockItem {
+  id: string;
+  thumbnail: string;
+  videoUrl: string;
+  width: number;
+  height: number;
+  duration: number;
+  author: string;
+}
+
+export interface BrollClip {
+  id: string;
+  start: number;
+  end: number;
+  source: "pexels" | "local";
+  mediaType: "video" | "image";
+  url: string;
+  thumbnail?: string;
+  query?: string;
+  layout: BrollLayout;
+  author?: string;
+}
+
 export interface AIBlueprint {
   keep_segments: { start: number; end: number }[];
   removed_retakes: { start: number; end: number; reason?: string }[];
@@ -65,6 +98,7 @@ export interface AIBlueprint {
   hook_text: string;
   copy_pack: AICopyPack;
   normalizedWords?: NormalizedWordEntry[];
+  brollSuggestions?: BrollSuggestion[];
 }
 
 export type PacingPresetId = "chill" | "balanced" | "aggressive";
@@ -256,6 +290,7 @@ export interface ProjectMeta {
   transcribeDone: boolean;
   aiDone?: boolean;
   aiBlueprint?: AIBlueprint | null;
+  brollClips?: BrollClip[];
 }
 
 export interface KeepSegment {

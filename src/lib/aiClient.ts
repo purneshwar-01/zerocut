@@ -5,6 +5,7 @@
 import type {
   AIBlueprint,
   AIWordTimestamp,
+  BrollStockItem,
   CaptionLanguage,
   DirectorVibe,
   TranscriptSegment,
@@ -12,6 +13,7 @@ import type {
 import type { ExtractedAudio } from "./audioExtract";
 import type { VideoTelemetryResult } from "./videoTelemetry";
 import { hasActiveByok, readByokKeys } from "./byok";
+import { getSupabase } from "./supabase";
 
 export type AIRequestTelemetry = Omit<
   VideoTelemetryResult,
@@ -214,4 +216,61 @@ export async function requestAIAnalyze(
   }
 
   return response;
+}
+
+export async function searchBrollStock(
+  query: string,
+  orientation: "portrait" | "landscape" | "square" = "portrait",
+  perPage = 6
+): Promise<{ configured: boolean; items: BrollStockItem[] }> {
+  const base = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
+  if (!base) {
+    return { configured: false, items: [] };
+  }
+  const q = query.trim().slice(0, 80);
+  if (!q) {
+    return { configured: true, items: [] };
+  }
+
+  const sb = getSupabase();
+  const token = sb ? (await sb.auth.getSession()).data.session?.access_token ?? null : null;
+  if (!token) {
+    throw new AIAnalyzeError("unauthorized", "Sign in with Google to search stock B-roll.", 401);
+  }
+
+  const safePer = Math.max(1, Math.min(8, Math.round(perPage)));
+  const url = `${base}/api/broll/search?q=${encodeURIComponent(q)}&orientation=${encodeURIComponent(orientation)}&perPage=${safePer}`;
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    throw new AIAnalyzeError("network_error", "Could not reach the B-roll search service.", 0);
+  }
+
+  if (res.status === 401) {
+    throw new AIAnalyzeError("unauthorized", "Your session expired. Please sign in again.", 401);
+  }
+
+  let payload: { ok?: boolean; configured?: boolean; items?: BrollStockItem[]; message?: string } = {};
+  try {
+    payload = (await res.json()) as typeof payload;
+  } catch {
+    /* non-JSON body */
+  }
+
+  if (!res.ok || payload.ok === false) {
+    throw new AIAnalyzeError(
+      "ai_unavailable",
+      payload.message || `B-roll search failed (HTTP ${res.status}).`,
+      res.status
+    );
+  }
+
+  return {
+    configured: payload.configured !== false,
+    items: Array.isArray(payload.items) ? payload.items : [],
+  };
 }

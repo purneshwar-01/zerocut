@@ -26,6 +26,7 @@ interface Bindings {
   GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   CEREBRAS_API_KEY?: string;
+  PEXELS_API_KEY?: string;
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
@@ -728,6 +729,19 @@ const AIBlueprintSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => (v && v.length > 0 ? v : undefined)),
+  brollSuggestions: z
+    .array(
+      z.object({
+        start: NonNegNum,
+        end: NonNegNum,
+        query: z.string(),
+        reason: z.string().nullable().optional().transform((v) => v ?? undefined),
+        layout: z.enum(["full", "card"]).nullable().optional().transform((v) => v ?? "full"),
+      })
+    )
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
 });
 
 type AIBlueprint = z.infer<typeof AIBlueprintSchema>;
@@ -866,6 +880,7 @@ EDITING RULES:
 6. hook_text: One bold 5-9 word on-screen opening hook matching the caption language lock.
 7. copy_pack: 3 viral titles, 1 tight social caption, and 5-8 relevant hashtags (no duplicates).
 8. normalizedWords (optional): Only include words that need script normalization or typo fixes, referencing their exact 0-based [#index] from the transcript. Omit or return [] if none needed.
+9. brollSuggestions: Suggest 2-4 well-spaced B-roll cutaway slots (2.5-4.5s each, NEVER in the first 2s, NEVER overlapping removed_retakes or silenceGaps). Use crisp 2-4 word ENGLISH visual search queries even when spoken audio is Hindi/Hinglish, and default "layout" to "full".
 
 Return STRICT JSON ONLY matching this exact schema (no markdown fences, no commentary):
 {
@@ -876,7 +891,8 @@ Return STRICT JSON ONLY matching this exact schema (no markdown fences, no comme
   "zoom_points": [{ "time": number, "scale": number, "duration": number, "reason": string }],
   "hook_text": string,
   "copy_pack": { "titles": [string], "caption": string, "hashtags": [string] },
-  "normalizedWords": [{ "index": number, "text": string }]
+  "normalizedWords": [{ "index": number, "text": string }],
+  "brollSuggestions": [{ "start": number, "end": number, "query": string, "reason": string, "layout": "full" }]
 }
 
 TRANSCRIPT:
@@ -1424,15 +1440,40 @@ app.post("/api/ai/analyze", auth, async (c) => {
       ?.filter((w) => w.index >= 0 && w.index < whisper.words.length && w.text.trim().length > 0)
       .map((w) => ({ index: w.index, text: w.text.trim() }));
 
+    const safeRetakes = blueprint.removed_retakes
+      .map((r) => ({ ...r, start: Math.max(0, Math.min(maxDur, r.start)), end: Math.max(0, Math.min(maxDur, r.end)) }))
+      .filter((r) => r.end > r.start + 0.05);
+
+    const safeBrollSuggestions = blueprint.brollSuggestions
+      ?.map((b) => {
+        const start = Math.max(2, Math.min(maxDur, b.start));
+        const rawEnd = Math.min(maxDur, b.end);
+        const dur = Math.max(1.5, Math.min(6, rawEnd - start));
+        const end = Math.min(maxDur, start + dur);
+        return {
+          start: Math.round(start * 100) / 100,
+          end: Math.round(end * 100) / 100,
+          query: b.query.trim().slice(0, 60),
+          reason: b.reason?.trim().slice(0, 120) || undefined,
+          layout: (b.layout === "card" ? "card" : "full") as "full" | "card",
+        };
+      })
+      .filter(
+        (b) =>
+          b.query.length > 0 &&
+          b.end - b.start >= 1.5 &&
+          !safeRetakes.some((r) => b.start < r.end && b.end > r.start)
+      )
+      .sort((a, b) => a.start - b.start)
+      .slice(0, 4);
+
     const normalizedBlueprint: AIBlueprint = {
       ...blueprint,
       keep_segments: blueprint.keep_segments
         .map((s) => ({ start: Math.max(0, Math.min(maxDur, s.start)), end: Math.max(0, Math.min(maxDur, s.end)) }))
         .filter((s) => s.end > s.start + 0.05)
         .sort((a, b) => a.start - b.start),
-      removed_retakes: blueprint.removed_retakes
-        .map((r) => ({ ...r, start: Math.max(0, Math.min(maxDur, r.start)), end: Math.max(0, Math.min(maxDur, r.end)) }))
-        .filter((r) => r.end > r.start + 0.05),
+      removed_retakes: safeRetakes,
       removed_fillers: blueprint.removed_fillers
         .map((f) => ({ ...f, start: Math.max(0, Math.min(maxDur, f.start)), end: Math.max(0, Math.min(maxDur, f.end)) }))
         .filter((f) => f.end > f.start + 0.04),
@@ -1447,6 +1488,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
         .map((z) => ({ ...z, time: Math.max(0, Math.min(maxDur, z.time)) }))
         .sort((a, b) => a.time - b.time),
       normalizedWords: safeNormalizedWords && safeNormalizedWords.length > 0 ? safeNormalizedWords : undefined,
+      brollSuggestions: safeBrollSuggestions && safeBrollSuggestions.length > 0 ? safeBrollSuggestions : undefined,
     };
 
     await logUsage(c.env, {
@@ -1860,6 +1902,139 @@ app.post("/api/events", async (c) => {
 
   if (!res) return c.json({ ok: true, stored: false }, 202);
   return c.json({ ok: res.ok, stored: res.ok }, res.ok ? 202 : 200);
+});
+
+/* ============================================================
+   Sprint 2B: GET /api/broll/search — Cached Pexels Video Proxy
+   ============================================================ */
+
+interface PexelsVideoFile {
+  id?: number;
+  quality?: string;
+  file_type?: string;
+  width?: number | null;
+  height?: number | null;
+  link?: string;
+}
+
+interface PexelsVideoEntry {
+  id?: number;
+  width?: number;
+  height?: number;
+  duration?: number;
+  image?: string;
+  user?: { name?: string };
+  video_files?: PexelsVideoFile[];
+}
+
+function pickBestPexelsMp4(files: PexelsVideoFile[] | undefined): PexelsVideoFile | null {
+  if (!Array.isArray(files) || files.length === 0) return null;
+  const mp4s = files.filter((f) => f.file_type === "video/mp4" && typeof f.link === "string" && f.link.startsWith("https://"));
+  if (mp4s.length === 0) return null;
+
+  // Prefer browser-friendly 720p-1080p HD MP4 and avoid giant 4K files that stall preview/export.
+  const score = (f: PexelsVideoFile): number => {
+    const w = f.width ?? 0;
+    const h = f.height ?? 0;
+    const longEdge = Math.max(w, h);
+    const shortEdge = Math.min(w, h);
+    if (longEdge > 2100) return -1000 - (longEdge - 2100);
+    if (shortEdge >= 720 && shortEdge <= 1080) {
+      return 1000 - Math.abs(longEdge - 1280) * 0.2 + (f.quality === "hd" ? 120 : 0);
+    }
+    if (shortEdge >= 480 && shortEdge < 720) {
+      return 500 + shortEdge * 0.3;
+    }
+    return f.quality === "hd" ? 250 : 100;
+  };
+
+  mp4s.sort((a, b) => score(b) - score(a));
+  return mp4s[0] ?? null;
+}
+
+const BrollOrientationSchema = z.enum(["portrait", "landscape", "square"]);
+
+app.get("/api/broll/search", auth, async (c) => {
+  const qRaw = (c.req.query("q") ?? "").trim().slice(0, 80);
+  if (!qRaw) {
+    return c.json({ ok: false, error: "bad_request", message: "Missing query parameter 'q'." }, 400);
+  }
+  const parsedOrientation = BrollOrientationSchema.safeParse((c.req.query("orientation") ?? "portrait").trim().toLowerCase());
+  const orientation = parsedOrientation.success ? parsedOrientation.data : "portrait";
+  const rawPerPage = Number(c.req.query("perPage") ?? "6");
+  const perPage = isFinite(rawPerPage) ? Math.max(1, Math.min(8, Math.round(rawPerPage))) : 6;
+
+  const apiKey = c.env.PEXELS_API_KEY?.trim();
+  if (!apiKey) {
+    return c.json({ ok: true, configured: false, items: [] });
+  }
+
+  const normalizedKey = `https://broll-cache.zerocut.internal/v1?q=${encodeURIComponent(qRaw.toLowerCase())}&orientation=${orientation}&perPage=${perPage}`;
+  const cacheReq = new Request(normalizedKey, { method: "GET" });
+  const cache = caches.default;
+
+  const hit = await cache.match(cacheReq);
+  if (hit) {
+    const cachedBody = await hit.text();
+    return new Response(cachedBody, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Broll-Cache": "HIT",
+      },
+    });
+  }
+
+  const pexelsUrl = `https://api.pexels.com/videos/search?query=${encodeURIComponent(qRaw)}&orientation=${orientation}&per_page=${perPage}&size=medium`;
+  let res: Response;
+  try {
+    res = await fetch(pexelsUrl, {
+      headers: { Authorization: apiKey },
+    });
+  } catch {
+    return c.json({ ok: false, error: "upstream_error", message: "Could not reach Pexels." }, 502);
+  }
+
+  if (!res.ok) {
+    const detail = await readSafeErrorBody(res);
+    console.error(JSON.stringify({ event: "provider_error", provider: "pexels", status: res.status, detail }));
+    return c.json({ ok: false, error: "upstream_error", message: `Pexels returned HTTP ${res.status}.` }, 502);
+  }
+
+  const data = (await res.json()) as { videos?: PexelsVideoEntry[] };
+  const items = (data.videos ?? [])
+    .map((v) => {
+      const best = pickBestPexelsMp4(v.video_files);
+      if (!best?.link || !v.image) return null;
+      return {
+        id: String(v.id ?? best.id ?? ""),
+        thumbnail: v.image,
+        videoUrl: best.link,
+        width: best.width ?? v.width ?? 0,
+        height: best.height ?? v.height ?? 0,
+        duration: typeof v.duration === "number" ? v.duration : 0,
+        author: v.user?.name?.trim() || "Pexels creator",
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null && item.id.length > 0);
+
+  const body = JSON.stringify({ ok: true, configured: true, items });
+  const cacheResp = new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "public, max-age=86400",
+    },
+  });
+  c.executionCtx.waitUntil(cache.put(cacheReq, cacheResp.clone()));
+
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Broll-Cache": "MISS",
+    },
+  });
 });
 
 export default app;
