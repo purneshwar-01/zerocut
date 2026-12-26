@@ -35,6 +35,7 @@ import {
   deleteProject,
   getAICache,
   getVideo,
+  isSampleFileName,
   listProjects,
   saveAICache,
   saveProject,
@@ -45,7 +46,6 @@ import StudioPlayer from "./StudioPlayer";
 import Timeline from "./Timeline";
 import SidePanel from "./SidePanel";
 import SettingsModal from "./SettingsModal";
-import SignInPromptModal from "./SignInPromptModal";
 import UpgradeModal from "@/components/UpgradeModal";
 import AuthButton from "@/components/AuthButton";
 import { trackEvent, trackVisitedOnce } from "@/lib/analytics";
@@ -161,7 +161,7 @@ export const useStudio = (): StudioApi => {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
 export default function StudioApp() {
-  const { configured: authConfigured, user, plan, signInWithGoogle, refreshPlan, getAccessToken } = useAuth();
+  const { user, plan, refreshPlan, getAccessToken } = useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const historyRef = useRef<Cut[][]>([]);
   const rmsRef = useRef<Float32Array | null>(null);
@@ -171,11 +171,12 @@ export default function StudioApp() {
   const exportUrlRef = useRef<string | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const customMusicBufRef = useRef<AudioBuffer | null>(null);
-  // Prevent IndexedDB autosave thrash: track which video blob was already saved & original createdAt
+  // Prevent IndexedDB autosave thrash & empty project spam:
+  // track which video blob was saved, original createdAt, and whether user actually edited.
   const savedVideoKeyRef = useRef<string | null>(null);
   const createdAtRef = useRef<number>(Date.now());
+  const hasUserEditRef = useRef<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [signInPromptOpen, setSignInPromptOpen] = useState(false);
   const [upgradeState, setUpgradeState] = useState<{ open: boolean; reason?: string }>({ open: false });
 
   const openUpgrade = useCallback((reason?: string) => {
@@ -263,6 +264,7 @@ export default function StudioApp() {
   }, [patch]);
 
   const mutateCuts = useCallback((next: Cut[] | ((cur: Cut[]) => Cut[])) => {
+    hasUserEditRef.current = true;
     setS((prev) => {
       const cur = prev.cuts;
       const nextCuts = typeof next === "function" ? next(cur) : next;
@@ -290,15 +292,8 @@ export default function StudioApp() {
       const now = Date.now();
       createdAtRef.current = now;
       savedVideoKeyRef.current = null;
-
-      // Save video blob ONCE immediately on load (never rewritten on 1.2s autosave ticks)
-      const videoKey = `${newProjectId}::${getFileFingerprint(f)}`;
-      try {
-        await saveVideo(newProjectId, f);
-        savedVideoKeyRef.current = videoKey;
-      } catch {
-        /* ignore IDB quota errors */
-      }
+      // Do NOT save to IndexedDB on file drop/select — only after user performs an actual edit!
+      hasUserEditRef.current = false;
 
       trackEvent("uploaded_video", { size_mb: Math.round((f.size / (1024 * 1024)) * 10) / 10 });
 
@@ -339,7 +334,7 @@ export default function StudioApp() {
       rmsRef.current = null;
       savedVideoKeyRef.current = null;
       setS((prev) => {
-        if (prev.projectId) {
+        if (prev.projectId && !isSampleFileName(f.name) && hasUserEditRef.current) {
           const videoKey = `${prev.projectId}::${getFileFingerprint(f)}`;
           void saveVideo(prev.projectId, f)
             .then(() => {
@@ -372,6 +367,7 @@ export default function StudioApp() {
       );
       rmsRef.current = res.rms;
       windowMsRef.current = res.windowMs;
+      hasUserEditRef.current = true;
       setS((prev) => ({
         ...prev,
         analyzing: { active: false, pct: 100, stage: "" },
@@ -442,6 +438,7 @@ export default function StudioApp() {
       }));
 
       setS((prev) => {
+        hasUserEditRef.current = true;
         // Keep manual/silence cuts, replace previous AI retake/filler cuts
         const baseCuts = prev.cuts.filter((c) => c.kind !== "retake" && c.kind !== "filler");
         const nextCuts = [...baseCuts, ...aiCuts].sort((a, b) => a.start - b.start);
@@ -476,7 +473,7 @@ export default function StudioApp() {
 
     const byokActive = hasActiveByok();
     if (!user && !byokActive) {
-      setSignInPromptOpen(true);
+      showToast("Please sign in with Google to run AI Magic Cut");
       return;
     }
 
@@ -502,7 +499,7 @@ export default function StudioApp() {
 
     const token = await getAccessToken();
     if (!token) {
-      setSignInPromptOpen(true);
+      showToast("Session expired — please sign in with Google again");
       return;
     }
 
@@ -609,6 +606,7 @@ export default function StudioApp() {
   /* Apply one of the 3 pacing presets (Chill / Balanced / Aggressive) with 40–60ms pad + 5–10ms crossfade. */
   const applyPreset = useCallback(
     (presetId: PacingPresetId) => {
+      hasUserEditRef.current = true;
       const preset = PACING_PRESETS[presetId];
       setS((prev) => {
         const nextSettings: Settings = {
@@ -643,6 +641,7 @@ export default function StudioApp() {
   /* Apply one of the 4 one-click Preset Vibes — 100% local, 0 API calls! */
   const applyPresetVibe = useCallback(
     (vibeId: PresetVibeId) => {
+      hasUserEditRef.current = true;
       const vibe = getPresetVibe(vibeId);
       setS((prev) => {
         const nextSettings: Settings = {
@@ -816,25 +815,31 @@ export default function StudioApp() {
   /* ---------- captions ---------- */
 
   const rebuildCaptions = useCallback(() => {
+    hasUserEditRef.current = true;
     patch({ captions: cuesFromTranscript(s.transcript), captionsOn: true });
     showToast(s.transcript.length ? "Captions rebuilt from transcript" : "No transcript yet");
   }, [s.transcript, patch, showToast]);
 
   const setCueText = useCallback((id: string, text: string) => {
+    hasUserEditRef.current = true;
     setS((prev) => ({ ...prev, captions: prev.captions.map((c) => (c.id === id ? { ...c, text } : c)) }));
   }, []);
   const setCueTime = useCallback((id: string, start: number, end: number) => {
+    hasUserEditRef.current = true;
     setS((prev) => ({ ...prev, captions: prev.captions.map((c) => (c.id === id ? { ...c, start, end: Math.max(end, start + 0.2) } : c)) }));
   }, []);
   const removeCue = useCallback((id: string) => {
+    hasUserEditRef.current = true;
     setS((prev) => ({ ...prev, captions: prev.captions.filter((c) => c.id !== id) }));
   }, []);
   const addCue = useCallback((at: number) => {
+    hasUserEditRef.current = true;
     setS((prev) => ({ ...prev, captions: [...prev.captions, { id: uid(), start: at, end: at + 1.4, text: "New caption" }].sort((a, b) => a.start - b.start) }));
   }, []);
   const importSrt = useCallback(async (f: File) => {
     const cues = parseSrt(await f.text());
     if (!cues.length) return showToast("No cues found in that SRT");
+    hasUserEditRef.current = true;
     patch({ captions: cues, captionsOn: true });
     showToast(`Imported ${cues.length} caption cues`);
   }, [patch, showToast]);
@@ -999,13 +1004,22 @@ export default function StudioApp() {
     void refreshProjects();
   }, [refreshProjects]);
 
-  const saveNow = useCallback(async (forceVideo = false) => {
+  const saveNow = useCallback(async (forceVideo = false, isManual = false) => {
     if (!s.projectId) return;
+    const fileName = s.file?.name ?? "";
+    // Never persist the sample video to Recent Projects
+    if (isSampleFileName(fileName) || isSampleFileName(s.name)) {
+      if (isManual) showToast("Sample video isn't saved to Recent Projects");
+      return;
+    }
+    // Never auto-save an untouched dropped clip
+    if (!isManual && !hasUserEditRef.current) return;
+
     const fingerprint = s.file ? getFileFingerprint(s.file) : undefined;
     const meta: ProjectMeta = {
       id: s.projectId,
       name: s.name,
-      fileName: s.file?.name ?? "",
+      fileName,
       fileSize: s.file?.size ?? 0,
       fileFingerprint: fingerprint,
       duration: s.duration,
@@ -1032,16 +1046,19 @@ export default function StudioApp() {
         }
       }
       await refreshProjects();
+      if (isManual) showToast("Project saved locally");
     } catch {
       showToast("Could not save project locally");
     }
   }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, refreshProjects, showToast]);
 
-  // debounced autosave (metadata only — video blob is saved once on load)
+  // debounced autosave (ONLY after user actually edits a real non-sample project)
   useEffect(() => {
     if (!s.file || !s.projectId) return;
+    if (isSampleFileName(s.file.name) || isSampleFileName(s.name)) return;
+    if (!hasUserEditRef.current) return;
     if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => void saveNow(false), 1200);
+    saveTimer = setTimeout(() => void saveNow(false, false), 1200);
     return () => {
       if (saveTimer) clearTimeout(saveTimer);
     };
@@ -1068,6 +1085,7 @@ export default function StudioApp() {
       }
       createdAtRef.current = p.createdAt || Date.now();
       savedVideoKeyRef.current = file ? `${p.id}::${getFileFingerprint(file)}` : null;
+      hasUserEditRef.current = true;
 
       // Restore cached AI blueprint if present (0 repeat API calls)
       let aiBlueprint: AIBlueprint | null = p.aiBlueprint ?? null;
@@ -1277,7 +1295,10 @@ export default function StudioApp() {
       applyPreset,
       applyPresetVibe,
       applyBRollCuts,
-      setSettings: (p) => setS((prev) => ({ ...prev, settings: { ...prev.settings, ...p } })),
+      setSettings: (p) => {
+        hasUserEditRef.current = true;
+        setS((prev) => ({ ...prev, settings: { ...prev.settings, ...p } }));
+      },
       updateBrandKit,
       uploadCustomMusic,
       clearCustomMusic,
@@ -1324,7 +1345,7 @@ export default function StudioApp() {
       exportNow,
       cancelExport,
       openUpgrade,
-      saveNow: () => saveNow(false),
+      saveNow: () => saveNow(false, true),
       openProject,
       removeProject,
       refreshProjects,
@@ -1335,7 +1356,10 @@ export default function StudioApp() {
       showToast,
       keptTimeAt,
       setCaptionsOn,
-      rename: (n: string) => setS((prev) => ({ ...prev, name: n })),
+      rename: (n: string) => {
+        hasUserEditRef.current = true;
+        setS((prev) => ({ ...prev, name: n }));
+      },
     }),
     [
       s, loadFile, relinkFile, analyze, runAIMagicCut, applyPreset, applyPresetVibe, applyBRollCuts,
@@ -1426,15 +1450,6 @@ export default function StudioApp() {
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           onSaved={showToast}
-        />
-        <SignInPromptModal
-          open={signInPromptOpen}
-          configured={authConfigured}
-          onClose={() => setSignInPromptOpen(false)}
-          onSignIn={() => void signInWithGoogle()}
-          onLocalFallback={() => {
-            if (s.file && !s.analysis) void analyze();
-          }}
         />
         <UpgradeModal
           open={upgradeState.open}

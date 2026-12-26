@@ -85,11 +85,11 @@ export default function UpgradeModal({
         <div className="grid sm:grid-cols-2 gap-3 mb-5">
           <div className="rounded-xl border border-line bg-ink p-4">
             <div className="font-mono text-[11px] font-bold uppercase tracking-widest text-dune-400">Free</div>
-            <div className="font-display font-extrabold text-2xl mt-1">₹0 <span className="text-xs font-mono text-dune-500">/ forever</span></div>
+            <div className="font-display font-extrabold text-2xl mt-1">FREE <span className="text-xs font-mono text-dune-500">tier</span></div>
             <ul className="mt-3 space-y-1.5 text-xs text-dune-300">
-              <li>✓ Unlimited local silence cutting</li>
-              <li>✓ On-device Whisper &amp; timeline editor</li>
-              <li>✓ 3 free AI Magic Cut credits on signup</li>
+              <li>✓ Local silence cutting &amp; timeline editor</li>
+              <li>✓ On-device Whisper &amp; caption styles</li>
+              <li>✓ 3 free AI Magic Cut credits on sign-in</li>
               <li>✓ MP4 export with subtle ZeroCut mark</li>
             </ul>
           </div>

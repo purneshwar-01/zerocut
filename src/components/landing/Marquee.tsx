@@ -1,12 +1,12 @@
 const ITEMS = [
   "auto silence cut",
-  "filler-word removal",
-  "retake detection",
-  "real MP4 export",
-  "SRT + VTT sidecar",
-  "keyboard-first",
-  "9:16 · 1:1 · 16:9",
-  "nothing uploaded",
+  "AI retake removal",
+  "EN · HI · Hinglish captions",
+  "auto punch-in zooms",
+  "3s hook banner",
+  "Audio Studio polish",
+  "WebCodecs MP4 export",
+  "privacy-first editing",
 ];
 
 function Row() {

@@ -1,16 +1,16 @@
 const FEATURES = [
-  ["Auto Cut", "One click removes long pauses and dead air using adaptive audio-energy detection. Tune sensitivity, minimum silence and padding live."],
-  ["Filler-word removal", "Whisper transcription runs in your browser; “um”, “uh”, “erm” and custom fillers get flagged and cut out."],
-  ["Retake detection", "Say the same sentence twice? ZeroCut spots repeated phrasing and keeps the last take, cutting the first."],
-  ["Auto captions", "Word-grouped caption cues from the transcript, editable text and timings."],
-  ["Caption studio", "Four styles — Clean, Karaoke, Pop, Minimal — with size and position control, burned into the export when supported, or as an SRT sidecar."],
-  ["Real timeline", "Waveform view with kept/cut regions color-coded. Click to seek, drag to cut, double-click to un-cut, micro jump-cuts at the playhead."],
-  ["Live preview of the edit", "Play the video with cuts applied — it jumps cleanly over removed regions. Watch before you export."],
-  ["Aspect-ratio export", "Crop to 9:16, 1:1 or 16:9 at export time — center-cropped, exact."],
-  ["Project library", "Every project auto-saves to your browser (IndexedDB). Reopen and keep editing, even days later."],
-  ["Keyboard-first", "Space, arrows, C, D, Z — cut and review without touching the mouse."],
-  ["SRT / VTT export", "Caption sidecar files with cut-aware time shifting for YouTube, Instagram or any platform."],
-  ["Private by design", "No account, no upload, no tracking of your media. Files are processed locally and stay local."],
+  ["AI Magic Cut", "One click strips dead air, English & Hinglish fillers, and earlier retakes — keeping only your last confident take."],
+  ["Kinetic word captions", "Word-by-word animated captions in Clean, Karaoke, Pop & Minimal styles with full English, Hindi, and Hinglish support."],
+  ["Text-based editing", "Click any word to seek, Shift+select phrases to cut with Delete, or click struck-through words to restore in 1 click."],
+  ["One-click preset vibes", "Switch instantly between Clean Creator, Fast Hormozi, Podcast Chill, and UGC Ad — 0 repeat API calls."],
+  ["Auto zooms & 3s hook", "Smooth ease-in/out punch-in zooms, an editable 3-second top hook banner, and toggleable Reels/Shorts safe-zone guides."],
+  ["Audio Studio", "1-click Voice Polish (80 Hz HPF, compressor, -14 LUFS), copyright-free mood music with -22 dB auto-ducking, and auto SFX."],
+  ["Smart auto-reframe", "Instant Original, 9:16, 1:1, or 16:9 crop with manual horizontal focus offset and live 1:1 export preview."],
+  ["Copy Pack & Brand Kit", "Post-export growth pack with 3 viral titles, caption, and hashtags — plus custom accent color, font weight, and Pro watermark toggle."],
+  ["WebCodecs MP4 export", "Fast browser-native CFR 30fps MP4 encoding with 5–10 ms micro-crossfades, OPFS low-RAM streaming, and ffmpeg.wasm fallback."],
+  ["Local silence & B-Roll mode", "Adaptive silence cutter with 40–60 ms padding plus automatic beat/energy pacing for silent or B-Roll clips."],
+  ["SRT / VTT export", "Cut-aware subtitle sidecar files shifted accurately to match your edited timeline with zero progressive drift."],
+  ["Privacy-first architecture", "Your raw video stays on your device. Only compact 16 kHz audio (max 15 MB) is transiently processed during AI Magic Cut."],
 ];
 
 export default function Features() {
@@ -20,9 +20,9 @@ export default function Features() {
         <div className="text-center">
           <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">Features</div>
           <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
-            Everything CutAI does.
+            Everything pro creators need
             <br />
-            <span className="text-dune-500">Plus the stuff it charges for.</span>
+            <span className="text-dune-500">— without the monthly tax.</span>
           </h2>
         </div>
         <div className="mt-16 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">

@@ -1,5 +1,6 @@
-/* Guest-first auth context. When Supabase is not configured, everything is a
-   safe no-op: users stay guests and the local (IndexedDB) experience is intact. */
+/* Auth context (Sprint 1A).
+   Exposes `loading` so /studio shows a clean loading screen without flashing
+   Studio UI while the Supabase session initializes. */
 
 import {
   createContext,
@@ -26,6 +27,7 @@ export interface PlanInfo {
 
 interface AuthApi {
   configured: boolean;
+  loading: boolean;
   user: AuthUser | null;
   plan: PlanInfo | null;
   signInWithGoogle: () => Promise<void>;
@@ -36,6 +38,7 @@ interface AuthApi {
 
 const Ctx = createContext<AuthApi>({
   configured: supabaseConfigured,
+  loading: supabaseConfigured,
   user: null,
   plan: null,
   signInWithGoogle: async () => {},
@@ -49,11 +52,15 @@ export const useAuth = (): AuthApi => useContext(Ctx);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [plan, setPlan] = useState<PlanInfo | null>(null);
+  const [loading, setLoading] = useState<boolean>(supabaseConfigured);
 
   // session bootstrap + listener
   useEffect(() => {
     const sb = getSupabase();
-    if (!sb) return;
+    if (!sb) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     const applySession = async () => {
       try {
@@ -73,7 +80,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             : null
         );
       } catch {
-        /* guest mode */
+        if (!cancelled) setUser(null);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     };
     void applySession();
@@ -112,7 +121,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // plan + credits via the API worker (best-effort; badge only)
   useEffect(() => {
     if (!user) {
       setPlan(null);
@@ -147,11 +155,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const sb = getSupabase();
     if (sb) await sb.auth.signOut();
     setUser(null);
+    setPlan(null);
   }, []);
 
   const value = useMemo(
     () => ({
       configured: supabaseConfigured,
+      loading,
       user,
       plan,
       signInWithGoogle,
@@ -159,7 +169,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshPlan: fetchPlan,
       getAccessToken,
     }),
-    [user, plan, signInWithGoogle, signOut, fetchPlan, getAccessToken]
+    [loading, user, plan, signInWithGoogle, signOut, fetchPlan, getAccessToken]
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

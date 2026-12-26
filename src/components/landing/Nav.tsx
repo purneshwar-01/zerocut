@@ -1,8 +1,10 @@
 import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import AuthButton from "@/components/AuthButton";
+import { useAuth } from "@/lib/auth";
 
 export default function Nav() {
+  const { user } = useAuth();
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
     const fn = () => setScrolled(window.scrollY > 12);
@@ -24,7 +26,7 @@ export default function Nav() {
             Zero<span className="text-brand">Cut</span>
           </span>
           <span className="hidden sm:inline tag text-[11px] uppercase tracking-widest px-2.5 py-0.5 ml-1 font-mono">
-            ₹0 forever
+            FREE TIER
           </span>
         </Link>
         <div className="hidden md:flex items-center gap-8 text-[15px] font-medium text-dune-600">
@@ -34,7 +36,8 @@ export default function Nav() {
           <a href="#faq" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">FAQ</a>
         </div>
         <div className="flex items-center gap-3">
-          <AuthButton variant="light" />
+          {/* No "Sign in with Google" on Landing navbar; show avatar dropdown ONLY when logged in */}
+          {user && <AuthButton variant="light" />}
           <Link to="/studio" className="btn btn-primary text-sm px-5 py-2.5">
             Open Studio
           </Link>

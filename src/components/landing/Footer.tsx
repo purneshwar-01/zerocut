@@ -12,45 +12,36 @@ export default function Footer() {
                 Zero<span className="text-accent">Cut</span>
               </span>
             </div>
-            <p className="text-base text-dune-300 leading-relaxed max-w-sm">
-              AI video editing that costs nothing because it runs on nothing but your device.
-              Edit less. Post more. Pay nothing.
+            <p className="text-base text-dune-300 leading-relaxed max-w-sm mb-6">
+              Privacy-first AI video editing. Your video stays on your device — edit faster, post
+              cleaner, and scale only when you&apos;re ready.
             </p>
             <Link to="/studio" className="btn btn-accent px-6 py-3 text-sm">
-              Start cutting — ₹0
+              Start editing — free
             </Link>
           </div>
           <div className="text-base">
             <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Product</div>
             <ul className="space-y-3 text-dune-300">
-              <li><a href="/studio" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Studio</a></li>
+              <li><Link to="/studio" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Open Studio</Link></li>
+              <li><a href="#how" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">How it works</a></li>
               <li><a href="#features" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Features</a></li>
-              <li><a href="#compare" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Compare with CutAI</a></li>
+              <li><a href="#compare" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Compare</a></li>
               <li><a href="#faq" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">FAQ</a></li>
             </ul>
           </div>
           <div className="text-base">
-            <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Legal &amp; Open source</div>
+            <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Legal</div>
             <ul className="space-y-3 text-dune-300">
               <li><Link to="/privacy" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Privacy Policy</Link></li>
               <li><Link to="/terms" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Terms of Service</Link></li>
               <li><Link to="/delete-account" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Delete Account</Link></li>
-              <li>
-                <a
-                  href="https://github.com/purneshwar-01/zerocut"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2"
-                >
-                  GitHub — purneshwar-01/zerocut
-                </a>
-              </li>
             </ul>
           </div>
         </div>
         <div className="mt-16 pt-6 border-t border-dune-700 text-[13px] text-dune-400 flex flex-wrap gap-3 justify-between">
-          <span>© {new Date().getFullYear()} ZeroCut · MIT</span>
-          <span>Independent project. Not affiliated with CutAI / usecutai.com.</span>
+          <span>© 2026 ZeroCut. All rights reserved.</span>
+          <span>Browser-native AI video editing</span>
         </div>
       </div>
     </footer>

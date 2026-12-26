@@ -1,43 +1,42 @@
 "use client";
 
 import { useState } from "react";
-
-const QA: [string, string][] = [
-  [
-    "Is it really free? What's the catch?",
-    "There is no catch and no server bill to pass on to you. All the heavy work — audio analysis, Whisper transcription, ffmpeg encoding — runs on your own device inside the browser. Zero compute cost means zero price.",
-  ],
-  [
-    "Does my video get uploaded anywhere?",
-    "No. There is no upload endpoint at all. Your file is read locally, analyzed in memory, and written back out locally. You can even use ZeroCut offline after the first load.",
-  ],
-  [
-    "Is the AI real or fake?",
-    "Real. Silence detection uses adaptive audio-energy analysis; transcription uses OpenAI's Whisper model running in-browser via transformers.js; retake detection compares repeated phrasing; export uses ffmpeg compiled to WebAssembly. Every feature does what it says.",
-  ],
-  [
-    "Which browsers work best?",
-    "Chrome, Edge and other Chromium browsers give the full experience (Whisper transcription needs WebAssembly SIMD — supported everywhere modern). Export works everywhere; transcription is fastest in Chrome.",
-  ],
-  [
-    "How big can my videos be?",
-    "Preview and timeline editing handle long files fine. For MP4 export, the ffmpeg.wasm engine is happiest under ~300 MB or ~10–15 minutes (browser memory limit). Longer videos: use Fast mode export, or split your recording.",
-  ],
-  [
-    "What quality is the export?",
-    "Exact mode re-encodes with H.264 at your chosen CRF — standard social-media quality, MP4 with faststart, no watermark. Fast mode copies streams without re-encoding (instant, but cut points snap to the nearest keyframe).",
-  ],
-  [
-    "Can I use it for client work?",
-    "Yes — the app is MIT licensed and the videos are yours. No watermark, no license restrictions on output.",
-  ],
-  [
-    "How is this different from usecutai.com?",
-    "Same core idea — raw talking video in, tight cut out — but ZeroCut is browser-based, cross-platform, unlimited, private and free. It also adds aspect-ratio cropping, SRT/VTT export and a project library.",
-  ],
-];
+import { getPricingCopy } from "@/lib/locale";
 
 export default function FAQ() {
+  const pricing = getPricingCopy();
+
+  const QA: [string, string][] = [
+    [
+      "What do I get for free?",
+      `Signing in with Google unlocks ZeroCut Studio with 3 free AI Magic Cuts (no credit card required), including retake/filler removal, EN/HI/Hinglish kinetic captions, auto punch-in zooms, 3s hook banner, Audio Studio polish, and your Copy Pack. Local silence editing and MP4 exports stay free; Pro is ${pricing.proMonthly} for 100 AI cuts/month and watermark-free 1080p/4K exports.`,
+    ],
+    [
+      "Does my video file get uploaded?",
+      "No. Your raw video file stays on your device. Only when you run AI Magic Cut does ZeroCut extract a compact 16 kHz mono audio clip (max 15 MB) for transient transcription and edit planning. Rendering, captions, audio mixing, and MP4 export run 100% locally in your browser.",
+    ],
+    [
+      "Why do I need to sign in with Google?",
+      "Sign-in keeps your free AI Magic Cut credit balance secure, prevents abuse, and lets you manage or delete your account and data anytime.",
+    ],
+    [
+      "Does ZeroCut support Hindi and Hinglish?",
+      "Yes. AI Magic Cut transcribes English, Hindi, and Hinglish with word-level timestamps, flags both English fillers (um, uh, like, you know) and Hinglish fillers (matlab, toh na, basically, arre), and renders Devanagari cleanly in preview and exported MP4s.",
+    ],
+    [
+      "Which browsers work best?",
+      "Chrome, Edge, and modern Chromium browsers unlock hardware-accelerated WebCodecs MP4 export (30fps CFR) for the fastest renders. Other modern browsers automatically fall back to our built-in ffmpeg.wasm exporter.",
+    ],
+    [
+      "How long can my videos be?",
+      "On mobile or ≤4 GB RAM devices, local export is capped at 1080p / 10 min (1–5 min clips run best) to prevent tab crashes or overheating. Desktops with ≥8 GB RAM handle up to 20 min smoothly (with 4K on Pro).",
+    ],
+    [
+      "Can I delete my account and data?",
+      "Yes — permanently and instantly. Open Settings → Danger Zone inside Studio, or visit our public Delete Account page anytime to erase your cloud account, credits, and local browser projects.",
+    ],
+  ];
+
   const [open, setOpen] = useState<number>(0);
   return (
     <section id="faq" className="py-28 px-5 bg-paper">

@@ -3,15 +3,16 @@ import { useStudio } from "./StudioApp";
 import { fmtTime } from "@/lib/types";
 import { getSampleVideo } from "@/lib/sampleVideo";
 
-/* Empty state / relink state. Guest-first: no login, no upload — the file is
-   read straight from the device. Recent local projects are listed below the
-   dropzone so returning users don't need to upload a dummy file first. */
+/* Studio Uploader / empty state.
+   Recent Projects stays inside a compact collapsible section and is hidden
+   completely when 0 real edited projects exist. */
 export default function Uploader() {
   const { s, loadFile, relinkFile, openProject, removeProject } = useStudio();
   const inputRef = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
   const [err, setErr] = useState("");
   const [sampleLoading, setSampleLoading] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
 
   const relink = s.relinkMode && !!s.projectId;
 
@@ -63,7 +64,7 @@ export default function Uploader() {
               preview &amp; export again.
             </>
           ) : (
-            "Nothing is uploaded — the file is read straight from your device."
+            "Your video file stays on your device — only compressed audio (≤15 MB) is analyzed for AI Magic Cut."
           )}
         </p>
 
@@ -112,7 +113,7 @@ export default function Uploader() {
             or <span className="text-accent font-semibold underline underline-offset-4">browse your files</span>
           </div>
           <div className="mt-6 flex flex-wrap justify-center gap-2 text-xs text-dune-300 font-medium">
-            {["MP4", "MOV", "WebM", "MKV", "up to 4K", "no size limit for editing", "no watermark"].map((t) => (
+            {["MP4", "MOV", "WebM", "MKV", "EN / HI / Hinglish", "WebCodecs MP4 export"].map((t) => (
               <span key={t} className="chip rounded-full px-3 py-1.5">{t}</span>
             ))}
           </div>
@@ -134,59 +135,65 @@ export default function Uploader() {
           </div>
         )}
 
+        {/* Compact collapsible Recent Projects — hidden completely when 0 real edited projects exist */}
         {s.projects.length > 0 && (
-          <div className="mt-12">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-mono text-xs font-bold uppercase tracking-widest text-dune-500">
-                Recent projects — saved in this browser
-              </h2>
-              <span className="font-mono text-[11px] text-dune-600">{s.projects.length}</span>
-            </div>
-            <div className="space-y-2">
-              {s.projects.slice(0, 6).map((p) => (
-                <div key={p.id} className="card flex items-center gap-3 px-4 py-3">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold truncate">{p.name}</div>
-                    <div className="text-[11px] text-dune-500 font-mono">
-                      {fmtTime(p.duration)} · {p.cuts.filter((c) => !c.disabled).length}{" "}
-                      {p.cuts.filter((c) => !c.disabled).length === 1 ? "cut" : "cuts"} ·{" "}
-                      {p.hasVideo ? "video saved" : "needs relink"} ·{" "}
-                      {new Date(p.updatedAt).toLocaleDateString()}
+          <div className="mt-10">
+            <button
+              type="button"
+              onClick={() => setRecentOpen((v) => !v)}
+              aria-expanded={recentOpen}
+              className="w-full card flex items-center justify-between px-4 py-3 text-left hover:border-accent"
+            >
+              <span className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400">
+                Recent projects ({s.projects.length})
+              </span>
+              <span className="font-mono text-xs text-dune-500">
+                {recentOpen ? "Hide ▴" : "Show ▾"}
+              </span>
+            </button>
+
+            {recentOpen && (
+              <div className="mt-2 space-y-2">
+                {s.projects.slice(0, 3).map((p) => (
+                  <div key={p.id} className="card flex items-center gap-3 px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold truncate">{p.name}</div>
+                      <div className="text-[11px] text-dune-500 font-mono">
+                        {fmtTime(p.duration)} · {p.cuts.filter((c) => !c.disabled).length}{" "}
+                        {p.cuts.filter((c) => !c.disabled).length === 1 ? "cut" : "cuts"} ·{" "}
+                        {p.hasVideo ? "video saved" : "needs relink"} ·{" "}
+                        {new Date(p.updatedAt).toLocaleDateString()}
+                      </div>
                     </div>
+                    <div className="flex-1" />
+                    {!p.hasVideo && (
+                      <span className="chip rounded-md px-2 py-1 text-[10px] text-gold font-semibold">relink</span>
+                    )}
+                    <button
+                      onClick={() => void openProject(p.id)}
+                      className="chip rounded-lg px-3 py-1.5 text-xs font-semibold hover:border-accent"
+                    >
+                      open
+                    </button>
+                    <button
+                      onClick={() => void removeProject(p.id)}
+                      className="text-cut text-sm px-1 hover:underline"
+                      aria-label={`Delete project ${p.name}`}
+                    >
+                      ✕
+                    </button>
                   </div>
-                  <div className="flex-1" />
-                  {!p.hasVideo && (
-                    <span className="chip rounded-md px-2 py-1 text-[10px] text-gold font-semibold">relink</span>
-                  )}
-                  <button
-                    onClick={() => void openProject(p.id)}
-                    className="chip rounded-lg px-3 py-1.5 text-xs font-semibold hover:border-accent"
-                  >
-                    open
-                  </button>
-                  <button
-                    onClick={() => void removeProject(p.id)}
-                    className="text-cut text-sm px-1 hover:underline"
-                    aria-label={`Delete project ${p.name}`}
-                  >
-                    ✕
-                  </button>
-                </div>
-              ))}
-            </div>
-            {s.projects.length > 6 && (
-              <p className="text-[11px] text-dune-600 mt-2 text-center">
-                + {s.projects.length - 6} more in the Library panel inside the editor
-              </p>
+                ))}
+              </div>
             )}
           </div>
         )}
 
         <div className="mt-14 grid sm:grid-cols-3 gap-4 text-base">
           {[
-            ["1", "Analyze", "Adaptive silence detection maps every dead second in your audio."],
-            ["2", "Review", "Toggle cuts, add jump-cuts, style captions, review the transcript."],
-            ["3", "Export", "Real MP4 (H.264 + AAC) with SRT sidecar. Watermark-free."],
+            ["1", "Analyze", "AI Magic Cut or local silence detection maps dead air, fillers & retakes."],
+            ["2", "Polish", "Word-based editing, kinetic EN/HI/Hinglish captions, zooms & Audio Studio."],
+            ["3", "Export", "Hardware-accelerated CFR MP4 with Copy Pack & SRT/VTT sidecar."],
           ].map(([n, t, d]) => (
             <div key={n} className="card p-6">
               <div className="inline-block bg-accent text-ink font-mono text-[11px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-md mb-3">
@@ -199,7 +206,7 @@ export default function Uploader() {
         </div>
 
         <p className="text-center text-[13px] text-dune-500 mt-12">
-          Tip: Chrome or Edge gives you in-browser Whisper transcription. Everything else works in any modern browser.
+          Tip: Chrome or Edge unlocks hardware-accelerated WebCodecs MP4 export.
         </p>
       </div>
     </div>

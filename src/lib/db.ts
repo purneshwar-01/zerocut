@@ -1,11 +1,21 @@
-/* Project library: IndexedDB persistence for projects, small video blobs,
-   and local AI blueprint/transcript cache (prevents repeat API calls). */
+/* Project library: IndexedDB persistence for edited projects, small video blobs,
+   and local AI blueprint/transcript cache (prevents repeat API calls).
+
+   Sprint 1A hygiene:
+   - Never persist sample clips (zerocut-sample.*)
+   - Deduplicate projects by (fileName + fileSize)
+   - Auto-prune to keep at most the 3 most recent edited projects */
 
 import type { AIBlueprint, AIWordTimestamp, ProjectMeta, TranscriptSegment } from "./types";
 
 const DB_NAME = "zerocut";
 const DB_VER = 2;
 const MAX_VIDEO_BLOB = 220 * 1024 * 1024; // keep videos under ~220MB locally
+export const MAX_RECENT_PROJECTS = 3;
+
+export function isSampleFileName(fileName: string): boolean {
+  return /^zerocut-sample\./i.test(fileName.trim());
+}
 
 export interface AICacheEntry {
   key: string; // `${projectId}::${fingerprint}`
@@ -39,9 +49,41 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
+/** Save project with (fileName + fileSize) deduplication and auto-prune to 3 most recent. */
 export async function saveProject(p: ProjectMeta): Promise<void> {
+  if (isSampleFileName(p.fileName) || isSampleFileName(p.name)) return;
   const db = await open();
+
+  // Deduplicate existing entries matching the same fileName + fileSize
+  const existingAll = await getAllRawProjects(db);
+  for (const old of existingAll) {
+    if (
+      old.id !== p.id &&
+      p.fileName &&
+      p.fileSize > 0 &&
+      old.fileName === p.fileName &&
+      old.fileSize === p.fileSize
+    ) {
+      await tx(db, "projects", "readwrite", (s) => s.delete(old.id));
+      await tx(db, "blobs", "readwrite", (s) => s.delete(old.id));
+      await deleteAICacheByProject(old.id);
+    }
+  }
+
   await tx(db, "projects", "readwrite", (s) => s.put(p));
+
+  // Auto-prune to keep at most MAX_RECENT_PROJECTS (excluding any sample leftovers)
+  const after = (await getAllRawProjects(db)).sort((a, b) => b.updatedAt - a.updatedAt);
+  const toDelete = after.filter((x) => isSampleFileName(x.fileName) || isSampleFileName(x.name));
+  const real = after.filter((x) => !isSampleFileName(x.fileName) && !isSampleFileName(x.name));
+  if (real.length > MAX_RECENT_PROJECTS) {
+    toDelete.push(...real.slice(MAX_RECENT_PROJECTS));
+  }
+  for (const stale of toDelete) {
+    await tx(db, "projects", "readwrite", (s) => s.delete(stale.id));
+    await tx(db, "blobs", "readwrite", (s) => s.delete(stale.id));
+    await deleteAICacheByProject(stale.id);
+  }
 }
 
 export async function getProject(id: string): Promise<ProjectMeta | null> {
@@ -54,15 +96,23 @@ export async function getProject(id: string): Promise<ProjectMeta | null> {
   });
 }
 
-export async function listProjects(): Promise<ProjectMeta[]> {
-  const db = await open();
-  const all = await new Promise<ProjectMeta[]>((resolve, reject) => {
+function getAllRawProjects(db: IDBDatabase): Promise<ProjectMeta[]> {
+  return new Promise((resolve, reject) => {
     const s = db.transaction("projects", "readonly").objectStore("projects");
     const r = s.getAll();
-    r.onsuccess = () => resolve(r.result as ProjectMeta[]);
+    r.onsuccess = () => resolve((r.result as ProjectMeta[]) ?? []);
     r.onerror = () => reject(r.error);
   });
-  return all.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** List at most 3 recent real edited projects (sample clips filtered & pruned). */
+export async function listProjects(): Promise<ProjectMeta[]> {
+  const db = await open();
+  const all = await getAllRawProjects(db);
+  const real = all
+    .filter((p) => !isSampleFileName(p.fileName) && !isSampleFileName(p.name))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  return real.slice(0, MAX_RECENT_PROJECTS);
 }
 
 export async function deleteProject(id: string): Promise<void> {
@@ -124,7 +174,6 @@ export async function getAICache(
     });
     if (exact) return exact;
   }
-  // Fall back to fingerprint lookup so re-importing the same file hits cache with 0 API calls.
   return new Promise<AICacheEntry | null>((resolve, reject) => {
     const idx = db.transaction("ai_cache", "readonly").objectStore("ai_cache").index("by_fingerprint");
     const r = idx.getAll(fingerprint);

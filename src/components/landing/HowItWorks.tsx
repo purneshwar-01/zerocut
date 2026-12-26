@@ -1,36 +1,41 @@
+import { getPricingCopy } from "@/lib/locale";
+
 const STEPS = [
   {
     n: "01",
     title: "Drop your raw video",
-    body: "Talking head, vlog, UGC, product shoot — whatever you filmed. Your file never leaves your device; there is no server to upload to.",
-    tag: "works up to 4K",
+    body: "Talking head, reel, podcast, or UGC clip. Your raw video file never leaves your device — only a compact 16 kHz audio clip (max 15 MB) is sent when you run AI Magic Cut.",
+    tag: "video stays local",
   },
   {
     n: "02",
-    title: "ZeroCut scans it",
-    body: "The audio engine maps every pause and the speech engine finds filler words and retakes. You get a cut list in seconds — with sliders to control how aggressive it is.",
-    tag: "real algorithms, not vibes",
+    title: "AI Magic Cut + Preset Vibes",
+    body: "Detect dead air, English & Hinglish fillers, and repeated retakes in one click. Pick Clean Creator, Fast Hormozi, Podcast Chill, or UGC Ad with zero extra API calls.",
+    tag: "3 free AI cuts",
   },
   {
     n: "03",
-    title: "Review, caption, export",
-    body: "Preview the edit instantly by watching only the kept segments. Style your captions, crop for 9:16, and export a real MP4 — with an SRT file if you want it.",
-    tag: "no watermark, ever",
+    title: "Polish & export MP4",
+    body: "Edit directly from words, add kinetic captions, 3s hook, zooms, Audio Studio voice polish & auto-ducked music, then export CFR MP4 locally with your ready-to-post Copy Pack.",
+    tag: "hardware-accelerated",
   },
 ];
 
 export default function HowItWorks() {
+  const pricing = getPricingCopy();
+
   return (
     <section id="how" className="py-28 px-5 bg-cream">
       <div className="max-w-6xl mx-auto">
         <div className="text-center">
           <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">How it works</div>
           <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
-            Three steps. Zero money.
+            Three steps. Studio pace.
           </h2>
           <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
-            Other editors charge ₹1,600–₹7,500 a month for this. ZeroCut does the heavy lifting on
-            your own device with Web Audio, Whisper and ffmpeg.wasm — so there is nothing to bill.
+            Typical AI video editors charge {pricing.typicalMonthlyRange} and upload your entire
+            raw shoot. ZeroCut keeps heavy rendering and MP4 export inside your browser — free to
+            start, {pricing.proMonthly} when you scale.
           </p>
         </div>
         <div className="mt-16 grid md:grid-cols-3 gap-6">
