@@ -7,21 +7,23 @@ import type {
   AIZoomPoint,
   BRollDetection,
   CaptionCue,
+  CaptionLanguage,
   Cut,
+  DirectorVibe,
   PacingPresetId,
   PresetVibeId,
   ProjectMeta,
   Settings,
   TranscriptSegment,
 } from "@/lib/types";
-import { parseLocalCommand } from "@/lib/localCommandParser";
-import { DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, uid } from "@/lib/types";
+import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normalizeCaptionPos, uid } from "@/lib/types";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
 import { analyzeAudio, clampCrossfadeMs, decodeAudio, detectSilence, detectSilentBRoll } from "@/lib/audio";
 import { checkExportDurationGuard, detectDeviceProfile, type DeviceProfile } from "@/lib/deviceGuardrails";
 import { ensureDevanagariFont } from "@/lib/overlayRenderer";
 import { AudioExtractError, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
+import { extractVideoTelemetry, type VideoTelemetryResult } from "@/lib/videoTelemetry";
 import { AIAnalyzeError, requestAIAnalyze } from "@/lib/aiClient";
 import { hasActiveByok } from "@/lib/byok";
 import { useAuth } from "@/lib/auth";
@@ -44,6 +46,7 @@ import {
   saveVideo,
 } from "@/lib/db";
 import Uploader from "./Uploader";
+import DirectorBrief from "./DirectorBrief";
 import StudioPlayer from "./StudioPlayer";
 import Timeline from "./Timeline";
 import SidePanel from "./SidePanel";
@@ -63,8 +66,57 @@ interface AnalysisStore {
 
 export type StudioStep = "cut" | "captions" | "zoom" | "audio" | "export";
 export type TimelineTool = "scrub" | "cut";
+export type StudioStage = "upload" | "brief" | "directing" | "studio";
+
+export interface DirectorConfig {
+  captionLanguage: CaptionLanguage;
+  vibe: DirectorVibe;
+  autoApply: {
+    cuts: boolean;
+    captions: boolean;
+    zooms: boolean;
+    audio: boolean;
+  };
+}
+
+export interface DirectorStepState {
+  status: "pending" | "active" | "done" | "error";
+  detail?: string;
+}
+
+export interface DirectorProgressState {
+  steps: [DirectorStepState, DirectorStepState, DirectorStepState, DirectorStepState];
+  error?: string;
+}
+
+const DEFAULT_DIRECTOR_CONFIG: DirectorConfig = {
+  captionLanguage: "auto",
+  vibe: "snappy",
+  autoApply: {
+    cuts: true,
+    captions: true,
+    zooms: true,
+    audio: true,
+  },
+};
+
+function emptyDirectorProgress(): DirectorProgressState {
+  return {
+    steps: [
+      { status: "pending" },
+      { status: "pending" },
+      { status: "pending" },
+      { status: "pending" },
+    ],
+  };
+}
 
 export interface StudioState {
+  studioStage: StudioStage;
+  telemetry: VideoTelemetryResult | null;
+  telemetryLoading: boolean;
+  directorConfig: DirectorConfig;
+  directorProgress: DirectorProgressState;
   file: File | null;
   videoUrl: string | null;
   name: string;
@@ -126,7 +178,10 @@ interface StudioApi {
   updateZoomTime: (idx: number, newTime: number) => void;
   removeZoom: (idx: number) => void;
   setRemoveDeadAir: (enabled: boolean) => void;
-  applyLocalCommand: (cmd: string) => boolean;
+  setDirectorConfig: (patch: Partial<DirectorConfig>) => void;
+  runDirectorAutoEdit: () => Promise<void>;
+  skipDirectorToStudio: () => void;
+  changeVideoToUpload: () => void;
   updateBrandKit: (patch: { brandAccent?: string; brandFontWeight?: Settings["brandFontWeight"]; hideWatermark?: boolean }) => void;
   uploadCustomMusic: (f: File) => Promise<void>;
   clearCustomMusic: () => void;
@@ -198,6 +253,8 @@ export default function StudioApp() {
   const savedVideoKeyRef = useRef<string | null>(null);
   const createdAtRef = useRef<number>(Date.now());
   const hasUserEditRef = useRef<boolean>(false);
+  const telemetryPromiseRef = useRef<Promise<VideoTelemetryResult | null> | null>(null);
+  const telemetryTokenRef = useRef<number>(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [upgradeState, setUpgradeState] = useState<{ open: boolean; reason?: string }>({ open: false });
   // Resizable CapCut-style splitters (persisted softly in memory)
@@ -218,6 +275,11 @@ export default function StudioApp() {
   const isPro = plan?.plan === "pro";
 
   const [s, setS] = useState<StudioState>({
+    studioStage: "upload",
+    telemetry: null,
+    telemetryLoading: false,
+    directorConfig: DEFAULT_DIRECTOR_CONFIG,
+    directorProgress: emptyDirectorProgress(),
     file: null,
     videoUrl: null,
     name: "Untitled project",
@@ -331,8 +393,37 @@ export default function StudioApp() {
 
       trackEvent("uploaded_video", { size_mb: Math.round((f.size / (1024 * 1024)) * 10) / 10 });
 
+      const token = ++telemetryTokenRef.current;
+      const telPromise = extractVideoTelemetry(f)
+        .then((res) => {
+          if (telemetryTokenRef.current === token) {
+            setS((prev) => ({
+              ...prev,
+              telemetry: res,
+              telemetryLoading: false,
+              duration: prev.duration > 0 ? prev.duration : res.duration,
+            }));
+          }
+          return res;
+        })
+        .catch(() => {
+          if (telemetryTokenRef.current === token) {
+            setS((prev) => ({ ...prev, telemetryLoading: false }));
+          }
+          return null;
+        });
+      telemetryPromiseRef.current = telPromise;
+
       setS((prev) => ({
         ...prev,
+        studioStage: "brief",
+        telemetry: null,
+        telemetryLoading: true,
+        directorConfig: {
+          ...DEFAULT_DIRECTOR_CONFIG,
+          autoApply: { ...DEFAULT_DIRECTOR_CONFIG.autoApply },
+        },
+        directorProgress: emptyDirectorProgress(),
         file: f,
         videoUrl: url,
         name: f.name.replace(/\.[^.]+$/, ""),
@@ -346,6 +437,12 @@ export default function StudioApp() {
         selectedCueId: null,
         zoomPoints: [],
         selectedZoomIdx: null,
+        settings: {
+          ...prev.settings,
+          hookEnabled: false,
+          hookText: "",
+          captionPos: { ...DEFAULT_CAPTION_POS },
+        },
         analysis: null,
         analyzing: { active: false, pct: 0, stage: "" },
         transcribing: { active: false, pct: 0, stage: "" },
@@ -383,6 +480,7 @@ export default function StudioApp() {
         }
         return {
           ...prev,
+          studioStage: "studio",
           file: f,
           videoUrl: url,
           relinkMode: false,
@@ -481,10 +579,11 @@ export default function StudioApp() {
         // Keep manual/silence cuts, replace previous AI retake/filler cuts
         const baseCuts = prev.cuts.filter((c) => c.kind !== "retake" && c.kind !== "filler");
         const nextCuts = [...baseCuts, ...aiCuts].sort((a, b) => a.start - b.start);
-        const nextSettings =
-          !prev.settings.hookText && blueprint.hook_text
-            ? { ...prev.settings, hookText: blueprint.hook_text }
-            : prev.settings;
+        const nextSettings: Settings = {
+          ...prev.settings,
+          hookEnabled: false, // Hook Banner stays OFF by default
+          hookText: !prev.settings.hookText && blueprint.hook_text ? blueprint.hook_text : prev.settings.hookText,
+        };
         return {
           ...prev,
           cuts: nextCuts,
@@ -1154,6 +1253,7 @@ export default function StudioApp() {
       rmsRef.current = null;
       setS((prev) => ({
         ...prev,
+        studioStage: "studio",
         projectId: p.id,
         name: p.name,
         file,
@@ -1167,7 +1267,11 @@ export default function StudioApp() {
         zoomPoints: aiBlueprint?.zoom_points ?? [],
         selectedZoomIdx: null,
         selectedCueId: null,
-        settings: { ...DEFAULT_SETTINGS, ...p.settings },
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...p.settings,
+          captionPos: normalizeCaptionPos(p.settings?.captionPos),
+        },
         analysis: null,
         aiBlueprint,
         aiProvider,
@@ -1209,12 +1313,17 @@ export default function StudioApp() {
       try {
         const d = JSON.parse(await f.text()) as Partial<ProjectMeta>;
         patch({
+          studioStage: "studio",
           name: d.name ?? "Imported project",
           duration: d.duration ?? 0,
           cuts: d.cuts ?? [],
           transcript: d.transcript ?? [],
           captions: d.captions ?? [],
-          settings: { ...DEFAULT_SETTINGS, ...(d.settings ?? {}) },
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...(d.settings ?? {}),
+            captionPos: normalizeCaptionPos(d.settings?.captionPos),
+          },
           projectId: uid(),
           file: null,
           videoUrl: null,
@@ -1413,40 +1522,321 @@ export default function StudioApp() {
     [showToast]
   );
 
-  const applyLocalCommand = useCallback(
-    (cmd: string): boolean => {
-      const res = parseLocalCommand(cmd, s.settings);
-      if (!res.applied) {
-        showToast(res.summary);
-        return false;
+  const setDirectorConfig = useCallback((cfgPatch: Partial<DirectorConfig>) => {
+    setS((prev) => ({
+      ...prev,
+      directorConfig: {
+        ...prev.directorConfig,
+        ...cfgPatch,
+        autoApply: cfgPatch.autoApply
+          ? { ...prev.directorConfig.autoApply, ...cfgPatch.autoApply }
+          : prev.directorConfig.autoApply,
+      },
+    }));
+  }, []);
+
+  const skipDirectorToStudio = useCallback(() => {
+    setS((prev) => ({
+      ...prev,
+      studioStage: "studio",
+      settings: {
+        ...prev.settings,
+        hookEnabled: false,
+        captionPos: normalizeCaptionPos(prev.settings.captionPos),
+      },
+    }));
+  }, []);
+
+  const changeVideoToUpload = useCallback(() => {
+    telemetryTokenRef.current++;
+    telemetryPromiseRef.current = null;
+    if (urlRef.current) {
+      URL.revokeObjectURL(urlRef.current);
+      urlRef.current = null;
+    }
+    if (exportUrlRef.current) {
+      URL.revokeObjectURL(exportUrlRef.current);
+      exportUrlRef.current = null;
+    }
+    hasUserEditRef.current = false;
+    savedVideoKeyRef.current = null;
+    setS((prev) => ({
+      ...prev,
+      studioStage: "upload",
+      telemetry: null,
+      telemetryLoading: false,
+      directorProgress: emptyDirectorProgress(),
+      file: null,
+      videoUrl: null,
+      duration: 0,
+      cuts: [],
+      transcript: [],
+      transcriptWords: [],
+      captions: [],
+      captionsOn: false,
+      zoomPoints: [],
+      aiBlueprint: null,
+      aiProvider: null,
+      analysis: null,
+      relinkMode: false,
+    }));
+  }, []);
+
+  /* Stage 2: Gemini-style live 4-step AI Director Auto-Edit pipeline */
+  const runDirectorAutoEdit = useCallback(async () => {
+    const file = s.file;
+    if (!file) return;
+
+    const cfg = s.directorConfig;
+    const setStep = (idx: 0 | 1 | 2 | 3, next: DirectorStepState, error?: string) => {
+      setS((prev) => {
+        const steps: DirectorProgressState["steps"] = [...prev.directorProgress.steps];
+        steps[idx] = next;
+        return {
+          ...prev,
+          directorProgress: { steps, error },
+        };
+      });
+    };
+
+    setS((prev) => ({
+      ...prev,
+      studioStage: "directing",
+      directorProgress: {
+        steps: [
+          { status: "active", detail: "Inspecting waveform & storyboard…" },
+          { status: "pending" },
+          { status: "pending" },
+          { status: "pending" },
+        ],
+      },
+    }));
+
+    // Step 1: Reuse cached or in-flight local telemetry (no double extraction)
+    let tel: VideoTelemetryResult | null = s.telemetry;
+    if (!tel && telemetryPromiseRef.current) {
+      tel = await telemetryPromiseRef.current.catch(() => null);
+    }
+    if (!tel) {
+      tel = await extractVideoTelemetry(file).catch(() => null);
+    }
+    const gaps = tel?.silenceGaps.length ?? 0;
+    const peaks = tel?.energyPeaks.length ?? 0;
+    const frames = tel?.contactSheetBase64 ? 6 : 0;
+    setStep(0, {
+      status: "done",
+      detail: `Found ${gaps} silence ${gaps === 1 ? "gap" : "gaps"} · ${peaks} energy ${peaks === 1 ? "peak" : "peaks"} · ${frames} frames`,
+    });
+
+    // Step 2: Transcribe speech (cache check -> Whisper STT + multimodal Director)
+    setStep(1, { status: "active", detail: "Preparing compact audio…" });
+    const fingerprint = getFileFingerprint(file);
+
+    let blueprint: AIBlueprint;
+    let transcriptSegs: TranscriptSegment[];
+    let words: AIWordTimestamp[];
+    let provider: string;
+    let fromCache = false;
+    let usedByok = false;
+
+    try {
+      const cached = await getAICache(s.projectId, fingerprint).catch(() => null);
+      if (cached) {
+        blueprint = cached.blueprint;
+        transcriptSegs = cached.transcript;
+        words = cached.words;
+        provider = `${cached.provider} (cached)`;
+        fromCache = true;
+      } else {
+        const byokActive = hasActiveByok();
+        if (!user && !byokActive) {
+          throw new Error("Please sign in with Google to run AI Auto-Edit.");
+        }
+        const token = await getAccessToken();
+        if (!token) {
+          throw new Error("Your session expired. Please sign in with Google again.");
+        }
+
+        const extracted = await extractAudioForAI(file, () => undefined);
+        setStep(1, { status: "active", detail: "Sending audio & storyboard to AI Director…" });
+
+        const result = await requestAIAnalyze(extracted, token, undefined, {
+          captionLanguage: cfg.captionLanguage,
+          vibe: cfg.vibe,
+          telemetry: tel
+            ? {
+                duration: tel.duration,
+                energyPeaks: tel.energyPeaks,
+                silenceGaps: tel.silenceGaps,
+                motionResets: tel.motionResets,
+              }
+            : undefined,
+          contactSheetBase64: tel?.contactSheetBase64 || undefined,
+        });
+
+        blueprint = result.blueprint;
+        transcriptSegs = result.transcript.segments;
+        words = result.transcript.words;
+        provider = result.provider;
+        usedByok = result.byok;
+
+        if (s.projectId) {
+          await saveAICache({
+            projectId: s.projectId,
+            fingerprint,
+            provider: result.provider,
+            language: result.language,
+            audioSec: result.audioSec,
+            blueprint: result.blueprint,
+            transcript: result.transcript.segments,
+            words: result.transcript.words,
+            createdAt: Date.now(),
+          }).catch(() => undefined);
+        }
       }
-      hasUserEditRef.current = true;
-      if (res.presetVibe) applyPresetVibe(res.presetVibe);
-      if (res.pacingPreset) applyPreset(res.pacingPreset);
-      if (Object.keys(res.patch).length > 0 || res.setCaptionsOn !== undefined) {
-        setS((prev) => {
-          const nextSettings = { ...prev.settings, ...res.patch };
-          const nextCuts =
-            res.patch.removeDeadAir !== undefined
-              ? prev.cuts.map((c) =>
-                  c.kind === "silence" ? { ...c, disabled: !res.patch.removeDeadAir } : c
-                )
-              : prev.cuts;
-          return {
-            ...prev,
-            settings: nextSettings,
-            cuts: nextCuts,
-            captionsOn: res.setCaptionsOn !== undefined ? res.setCaptionsOn : prev.captionsOn,
-          };
+
+      const wordCount = words.length || blueprint.captions.reduce((acc, c) => acc + c.text.split(/\s+/).filter(Boolean).length, 0);
+      setStep(1, {
+        status: "done",
+        detail: `${wordCount} words synced${fromCache ? " (cached)" : ""}`,
+      });
+    } catch (e) {
+      const msg =
+        e instanceof AudioExtractError || e instanceof AIAnalyzeError
+          ? e.message
+          : (e as Error).message || "AI Auto-Edit failed.";
+      if (e instanceof AIAnalyzeError && e.code === "insufficient_credits") {
+        openUpgrade("You've used your free AI Magic Cut credits. Upgrade to Pro for more edits.");
+      }
+      setStep(1, { status: "error", detail: msg }, msg);
+      return;
+    }
+
+    // Step 3: Directing cuts, captions & zooms (real blueprint counts)
+    setStep(2, { status: "active", detail: "Reviewing retakes, fillers & framing…" });
+    const rawCutSec = [...blueprint.removed_retakes, ...blueprint.removed_fillers]
+      .sort((a, b) => a.start - b.start)
+      .reduce<Array<{ start: number; end: number }>>((acc, cur) => {
+        const last = acc[acc.length - 1];
+        if (last && cur.start <= last.end) {
+          last.end = Math.max(last.end, cur.end);
+        } else {
+          acc.push({ start: cur.start, end: cur.end });
+        }
+        return acc;
+      }, [])
+      .reduce((sum, r) => sum + Math.max(0, r.end - r.start), 0);
+    const retakeCount = blueprint.removed_retakes.length;
+    const zoomCount = blueprint.zoom_points.length;
+
+    setStep(2, {
+      status: "done",
+      detail: `Cut ${rawCutSec.toFixed(1)}s · ${retakeCount} ${retakeCount === 1 ? "retake" : "retakes"} · ${zoomCount} ${zoomCount === 1 ? "zoom" : "zooms"}`,
+    });
+
+    // Step 4: Build edited timeline honoring ONLY the user's Auto-Apply toggles & Hook Banner OFF
+    setStep(3, { status: "active", detail: "Applying selected layers…" });
+    const cf = clampCrossfadeMs(s.settings.crossfadeMs ?? 8);
+    const aiCuts: Cut[] = [];
+    if (cfg.autoApply.cuts) {
+      for (const r of blueprint.removed_retakes) {
+        aiCuts.push({
+          id: uid(),
+          start: r.start,
+          end: r.end,
+          kind: "retake",
+          label: r.reason ? `Retake: ${r.reason.slice(0, 40)}` : "Retake",
+          crossfadeMs: cf,
         });
       }
-      if (res.addZoomAtPlayhead) addZoomAt(s.currentTime);
-      if (res.recomputeSilence && s.analysis) recomputeSilence();
-      showToast(res.summary);
-      return true;
-    },
-    [s.settings, s.currentTime, s.analysis, applyPresetVibe, applyPreset, addZoomAt, recomputeSilence, showToast]
-  );
+      for (const f of blueprint.removed_fillers) {
+        aiCuts.push({
+          id: uid(),
+          start: f.start,
+          end: f.end,
+          kind: "filler",
+          label: `Filler: "${f.text.slice(0, 24)}"`,
+          crossfadeMs: cf,
+        });
+      }
+    }
+
+    const aiCaptions: CaptionCue[] = cfg.autoApply.captions
+      ? blueprint.captions.map((c) => ({
+          id: uid(),
+          start: c.start,
+          end: c.end,
+          text: c.text,
+          words: c.words,
+        }))
+      : [];
+
+    const vibePresetId: PacingPresetId =
+      cfg.vibe === "snappy" ? "aggressive" : cfg.vibe === "clean" ? "balanced" : "chill";
+    const vibePreset = PACING_PRESETS[vibePresetId];
+
+    historyRef.current = [...historyRef.current.slice(-49), s.cuts];
+    hasUserEditRef.current = true;
+
+    setS((prev) => ({
+      ...prev,
+      telemetry: tel ?? prev.telemetry,
+      duration: prev.duration > 0 ? prev.duration : tel?.duration ?? 0,
+      cuts: aiCuts.sort((a, b) => a.start - b.start),
+      canUndo: true,
+      transcript: transcriptSegs,
+      transcriptWords: words,
+      captions: aiCaptions,
+      captionsOn: cfg.autoApply.captions && aiCaptions.length > 0,
+      zoomPoints: cfg.autoApply.zooms ? blueprint.zoom_points : [],
+      selectedZoomIdx: null,
+      aiBlueprint: blueprint,
+      aiProvider: provider,
+      settings: {
+        ...prev.settings,
+        pacingPreset: vibePreset.id,
+        sensitivity: vibePreset.sensitivity,
+        minSilenceMs: vibePreset.minSilenceMs,
+        paddingMs: vibePreset.paddingMs,
+        crossfadeMs: vibePreset.crossfadeMs,
+        captionPos: { ...DEFAULT_CAPTION_POS },
+        autoZoomEnabled: cfg.autoApply.zooms,
+        voicePolish: cfg.autoApply.audio,
+        hookEnabled: false, // ALWAYS default Hook Banner OFF after Auto-Edit
+        hookText: blueprint.hook_text || prev.settings.hookText,
+      },
+    }));
+
+    if (cfg.autoApply.cuts && !s.analysis) {
+      void analyze();
+    }
+    if (!fromCache && !usedByok) {
+      void refreshPlan();
+    }
+
+    trackEvent("generated_preview", {
+      mode: "ai_director",
+      retakes: retakeCount,
+      fillers: blueprint.removed_fillers.length,
+    });
+
+    setStep(3, { status: "done", detail: "Timeline ready" });
+    await new Promise((r) => setTimeout(r, 450));
+    setS((prev) => ({ ...prev, studioStage: "studio" }));
+  }, [
+    s.file,
+    s.directorConfig,
+    s.telemetry,
+    s.projectId,
+    s.settings.crossfadeMs,
+    s.cuts,
+    s.analysis,
+    user,
+    getAccessToken,
+    openUpgrade,
+    analyze,
+    refreshPlan,
+  ]);
 
   const api: StudioApi = useMemo(
     () => ({
@@ -1472,7 +1862,10 @@ export default function StudioApp() {
       updateZoomTime,
       removeZoom,
       setRemoveDeadAir,
-      applyLocalCommand,
+      setDirectorConfig,
+      runDirectorAutoEdit,
+      skipDirectorToStudio,
+      changeVideoToUpload,
       updateBrandKit,
       uploadCustomMusic,
       clearCustomMusic,
@@ -1542,7 +1935,8 @@ export default function StudioApp() {
       rebuildCaptions, setCueText, setCueTime, removeCue, addCue, importSrt, downloadSrt, downloadVtt,
       seek, togglePlay, togglePreviewCuts, setCaptionsOn, setCurrentTime, setPlaying, exportNow, cancelExport,
       setActiveStep, setTimelineTool, setTimelineZoom, setSelectedCueId, setSelectedZoomIdx,
-      addZoomAt, updateZoomTime, removeZoom, setRemoveDeadAir, applyLocalCommand,
+      addZoomAt, updateZoomTime, removeZoom, setRemoveDeadAir,
+      setDirectorConfig, runDirectorAutoEdit, skipDirectorToStudio, changeVideoToUpload,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
       batchAdd, batchAnalyzeAll, showToast, keptTimeAt, patch, openUpgrade,
     ]
@@ -1656,6 +2050,8 @@ export default function StudioApp() {
         <StudioHeader onOpenSettings={() => setSettingsOpen(true)} />
         {!s.file && !s.videoUrl ? (
           <Uploader />
+        ) : s.studioStage === "brief" || s.studioStage === "directing" ? (
+          <DirectorBrief />
         ) : (
           <div ref={workspaceRef} className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
             {/* Left Vertical 5-Step Tool Rail (~74px desktop, compact bar mobile) */}
@@ -1833,7 +2229,7 @@ function StudioHeader({ onOpenSettings }: { onOpenSettings: () => void }) {
     () => keepSegments(s.cuts, s.duration).reduce((a, k) => a + (k.end - k.start), 0),
     [s.cuts, s.duration]
   );
-  const noVideo = !s.file && !s.videoUrl;
+  const noVideo = (!s.file && !s.videoUrl) || s.studioStage !== "studio";
 
   return (
     <header className="glass h-12 shrink-0 flex items-center gap-2.5 px-3 z-40">

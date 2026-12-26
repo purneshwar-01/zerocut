@@ -11,11 +11,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments, mergeCuts } from "@/lib/cuts";
-import { fmtTime } from "@/lib/types";
-import type { CaptionStyleName } from "@/lib/types";
+import { fmtTime, clampCaptionPos, normalizeCaptionPos } from "@/lib/types";
+import type { CaptionCoords, CaptionStyleName } from "@/lib/types";
 import {
   buildZoomEvents,
-  captionAnchorYRatio,
   captionFontFamily,
   evaluateZoomScale,
   fontWeightNumber,
@@ -27,6 +26,7 @@ import { playPreviewSfx } from "@/lib/audioStudio";
 export default function StudioPlayer() {
   const { s, videoRef, seek, togglePlay, togglePreviewCuts, setSettings, setPlaying, setCurrentTime } = useStudio();
   const stageRef = useRef<HTMLDivElement>(null);
+  const fittedBoxRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef(0);
   const lastUpdate = useRef(0);
   const lastZoomIdxRef = useRef<number>(-1);
@@ -248,6 +248,7 @@ export default function StudioPlayer() {
         className="flex-1 min-h-0 relative flex items-center justify-center bg-black overflow-hidden p-2"
       >
         <div
+          ref={fittedBoxRef}
           className="relative flex items-center justify-center overflow-hidden bg-black rounded-sm shrink-0"
           style={{ width: `${fittedBox.w}px`, height: `${fittedBox.h}px` }}
         >
@@ -285,23 +286,23 @@ export default function StudioPlayer() {
             </div>
           )}
 
-          {/* 3-Second Top Hook Banner */}
+          {/* 3-Second Top Hook Banner (default OFF; sleek compact 1-line translucent pill when enabled) */}
           {activeHook && (
             <div
-              className="absolute left-1/2 -translate-x-1/2 pointer-events-none max-w-[84%] text-center px-3 py-1.5 rounded-lg font-extrabold text-ink border-2 border-ink"
+              className="absolute left-1/2 -translate-x-1/2 pointer-events-none max-w-[84%] truncate whitespace-nowrap text-center px-3.5 py-1 rounded-full font-bold text-cream"
               style={{
-                top: s.settings.ratio === "9:16" ? "7.5%" : "5.5%",
-                background: s.settings.brandAccent,
-                boxShadow: "3px 3px 0 0 #171410",
+                top: s.settings.ratio === "9:16" ? "6.5%" : "4.5%",
+                background: "rgba(23, 20, 16, 0.78)",
+                border: "1px solid rgba(250, 247, 238, 0.24)",
                 fontFamily: captionFontFamily(activeHook),
-                fontSize: `${Math.max(11, Math.round(fittedBox.h * 0.036))}px`,
+                fontSize: `${Math.max(11, Math.round(fittedBox.h * 0.028))}px`,
               }}
             >
               {activeHook}
             </div>
           )}
 
-          {/* Kinetic Word-by-Word Caption Overlay scaled to fittedBox height */}
+          {/* Kinetic Word-by-Word Caption Overlay — directly draggable inside fittedBox */}
           {activeCaption && (
             <KineticCaptionOverlay
               words={activeCaption.words}
@@ -313,6 +314,8 @@ export default function StudioPlayer() {
               accent={s.settings.brandAccent}
               fontWeight={s.settings.brandFontWeight}
               ratio={s.settings.ratio === "original" && naturalDims.h > naturalDims.w ? "9:16" : s.settings.ratio}
+              containerRef={fittedBoxRef}
+              onMove={(next) => setSettings({ captionPos: next })}
             />
           )}
 
@@ -448,28 +451,73 @@ function KineticCaptionOverlay({
   accent,
   fontWeight,
   ratio,
+  containerRef,
+  onMove,
 }: {
   words: { word: string; start: number; end: number }[];
   activeWordIndex: number;
   style: CaptionStyleName;
-  pos: "bottom" | "center" | "top";
+  pos: CaptionCoords;
   sizePct: number;
   boxHeight: number;
   accent: string;
   fontWeight: "normal" | "bold" | "black";
   ratio: "original" | "9:16" | "1:1" | "16:9";
+  containerRef: React.RefObject<HTMLDivElement | null>;
+  onMove: (next: CaptionCoords) => void;
 }) {
+  const [dragging, setDragging] = useState(false);
+  const anchor = normalizeCaptionPos(pos);
   const rawText = words.map((w) => w.word).join(" ");
-  const yPct = captionAnchorYRatio(pos, ratio) * 100;
-  const xPct = ratio === "9:16" ? 46 : 50;
-  const maxWidth = ratio === "9:16" ? "74%" : "84%";
+  const xPct = anchor.x * 100;
+  const yPct = anchor.y * 100;
+  const maxWidth = ratio === "9:16" ? "78%" : "84%";
   const isPop = style === "pop";
   const weight = isPop ? 900 : fontWeightNumber(fontWeight);
   const fontSize = `${Math.max(12, Math.round((sizePct / 100) * boxHeight * 0.72))}px`;
 
+  const updateFromPointer = (clientX: number, clientY: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    onMove(
+      clampCaptionPos({
+        x: (clientX - rect.left) / rect.width,
+        y: (clientY - rect.top) / rect.height,
+      })
+    );
+  };
+
   return (
     <div
-      className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none text-center flex flex-wrap justify-center gap-x-[0.28em] gap-y-[0.12em] leading-[1.22]"
+      role="group"
+      aria-label="Draggable caption position overlay"
+      title="Drag to reposition captions"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragging(true);
+        updateFromPointer(e.clientX, e.clientY);
+      }}
+      onPointerMove={(e) => {
+        if (!dragging) return;
+        e.stopPropagation();
+        updateFromPointer(e.clientX, e.clientY);
+      }}
+      onPointerUp={(e) => {
+        if (!dragging) return;
+        e.stopPropagation();
+        e.currentTarget.releasePointerCapture(e.pointerId);
+        setDragging(false);
+      }}
+      onPointerCancel={() => setDragging(false)}
+      className={`absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto touch-none select-none text-center flex flex-wrap justify-center gap-x-[0.28em] gap-y-[0.12em] leading-[1.22] rounded-md transition-[border-color] ${
+        dragging
+          ? "cursor-grabbing border border-dashed border-accent/90"
+          : "cursor-grab border border-dashed border-transparent hover:border-cream/55"
+      }`}
       style={{
         left: `${xPct}%`,
         top: `${yPct}%`,
@@ -478,10 +526,15 @@ function KineticCaptionOverlay({
         fontSize,
         fontWeight: weight,
         background: style === "clean" ? "rgba(23, 20, 16, 0.82)" : undefined,
-        padding: style === "clean" ? "0.28em 0.56em" : undefined,
+        padding: style === "clean" ? "0.28em 0.56em" : "0.14em 0.28em",
         borderRadius: style === "clean" ? "0.35em" : undefined,
       }}
     >
+      {dragging && (
+        <span className="absolute -top-5 left-1/2 -translate-x-1/2 pointer-events-none px-1.5 py-0.5 rounded bg-ink/90 border border-accent/60 font-mono text-[9px] text-accent whitespace-nowrap">
+          {Math.round(anchor.x * 100)}% · {Math.round(anchor.y * 100)}%
+        </span>
+      )}
       {words.map((w, idx) => {
         const isActive = idx === activeWordIndex;
         const text = isPop ? w.word.toUpperCase() : w.word;

@@ -118,7 +118,31 @@ export interface BRollDetection {
 }
 
 export type CaptionStyleName = "clean" | "karaoke" | "pop" | "minimal";
-export type CaptionPos = "bottom" | "center" | "top";
+export interface CaptionCoords {
+  x: number; // normalized 0..1 relative to video box
+  y: number; // normalized 0..1 relative to video box
+}
+export type CaptionPos = CaptionCoords;
+export const DEFAULT_CAPTION_POS: CaptionCoords = { x: 0.5, y: 0.8 };
+
+export function clampCaptionPos(pos: CaptionCoords): CaptionCoords {
+  const x = isFinite(pos.x) ? Math.max(0.12, Math.min(0.88, pos.x)) : DEFAULT_CAPTION_POS.x;
+  const y = isFinite(pos.y) ? Math.max(0.1, Math.min(0.92, pos.y)) : DEFAULT_CAPTION_POS.y;
+  return { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
+}
+
+/** Migrate legacy "bottom" | "center" | "top" strings safely to normalized coordinates. */
+export function normalizeCaptionPos(pos: unknown): CaptionCoords {
+  if (typeof pos === "object" && pos !== null && "x" in pos && "y" in pos) {
+    const p = pos as { x: unknown; y: unknown };
+    if (typeof p.x === "number" && typeof p.y === "number") {
+      return clampCaptionPos({ x: p.x, y: p.y });
+    }
+  }
+  if (pos === "top") return { x: 0.5, y: 0.14 };
+  if (pos === "center") return { x: 0.5, y: 0.5 };
+  return { ...DEFAULT_CAPTION_POS };
+}
 export type PresetVibeId = "clean_creator" | "fast_hormozi" | "podcast_chill" | "ugc_ad";
 export type BrandFontWeight = "normal" | "bold" | "black";
 export type MusicTrackId = "none" | "lofi" | "upbeat" | "podcast" | "ad_pulse" | "custom";
@@ -180,13 +204,13 @@ export const DEFAULT_SETTINGS: Settings = {
   ],
   retakeSimilarity: 0.72,
   captionStyle: "clean",
-  captionPos: "bottom",
+  captionPos: { ...DEFAULT_CAPTION_POS },
   captionSize: 7,
   safeZoneGuide: false,
   autoZoomEnabled: true,
   autoZoomIntensity: 1.12,
   autoZoomEvery4s: false,
-  hookEnabled: true,
+  hookEnabled: false,
   hookText: "",
   reframeOffsetX: 0,
   voicePolish: true,

@@ -1,30 +1,22 @@
-/* Right Guided 5-Step Inspector (Sprint 1B):
-   - Compact Zero-API-Cost Local Command Bar pinned at top with 4 quick chips
+/* Right Guided 5-Step Inspector:
    - Step 1: Cut (Single primary AI Magic Cut + Preset Vibes + Dead Air toggle + Pacing + collapsible Cut List)
-   - Step 2: Captions (Merged Words + Captions, legacy in-browser Whisper download UI REMOVED)
-   - Step 3: Zoom (Hook Banner + Auto Punch-In Zooms + editable keyframe list + Auto-Reframe)
+   - Step 2: Captions (Merged Words + Captions with draggable preview positioning)
+   - Step 3: Zoom (Hook Banner [default OFF] + Auto Punch-In Zooms + editable keyframe list + Auto-Reframe)
    - Step 4: Audio (Voice Polish -14 LUFS + Mood Music + -22dB Auto-Ducking + Auto SFX)
    - Step 5: Export (Applied Layers Summary + Device Profile + Brand Kit + Copy Pack + MP4/SRT/VTT) */
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments } from "@/lib/cuts";
-import { PACING_PRESETS, fmtBytes, fmtTime } from "@/lib/types";
+import { DEFAULT_CAPTION_POS, PACING_PRESETS, fmtBytes, fmtTime, normalizeCaptionPos } from "@/lib/types";
 import type { BrandFontWeight, CaptionStyleName, Cut, MusicTrackId, PacingPresetId } from "@/lib/types";
 import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
 import { checkExportDurationGuard } from "@/lib/deviceGuardrails";
 import { MUSIC_TRACKS, playPreviewMusicNote, playPreviewSfx } from "@/lib/audioStudio";
-import { QUICK_COMMAND_CHIPS } from "@/lib/localCommandParser";
 
 export default function SidePanel() {
-  const { s, applyLocalCommand } = useStudio();
-  const [cmdText, setCmdText] = useState("");
-
-  const submitCommand = (raw: string) => {
-    const ok = applyLocalCommand(raw);
-    if (ok) setCmdText("");
-  };
+  const { s } = useStudio();
 
   const stepMeta: Record<typeof s.activeStep, { title: string; subtitle: string }> = {
     cut: { title: "1. Smart Cut", subtitle: "AI Magic Cut, presets & dead-air pacing" },
@@ -36,47 +28,8 @@ export default function SidePanel() {
 
   return (
     <aside className="h-full min-h-0 w-full bg-panel border-t lg:border-t-0 border-line flex flex-col">
-      {/* Zero-API-Cost Local Command Bar */}
-      <div className="shrink-0 px-3 pt-3 pb-2.5 border-b border-line bg-panel2/50">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitCommand(cmdText);
-          }}
-          className="flex items-center gap-1.5"
-        >
-          <input
-            type="text"
-            value={cmdText}
-            onChange={(e) => setCmdText(e.target.value)}
-            placeholder="Quick edit: 'Hormozi captions', '9:16'…"
-            aria-label="Quick local editing command"
-            className="flex-1 min-w-0 bg-ink border border-line rounded-lg px-2.5 py-1.5 text-xs text-cream placeholder:text-dune-500 focus:outline-none focus:border-accent"
-          />
-          <button
-            type="submit"
-            disabled={!cmdText.trim()}
-            className="btn-accent rounded-lg px-2.5 py-1.5 text-[11px] shrink-0 disabled:opacity-40"
-          >
-            Run
-          </button>
-        </form>
-        <div className="flex flex-wrap gap-1 mt-2">
-          {QUICK_COMMAND_CHIPS.map((chip) => (
-            <button
-              key={chip}
-              type="button"
-              onClick={() => submitCommand(chip)}
-              className="chip rounded-full px-2 py-0.5 text-[10px] font-mono hover:border-accent hover:text-cream transition-colors"
-            >
-              {chip}
-            </button>
-          ))}
-        </div>
-      </div>
-
       {/* Step Header */}
-      <div className="shrink-0 px-4 py-2.5 border-b border-line flex items-baseline justify-between gap-2">
+      <div className="shrink-0 px-4 py-3 border-b border-line flex items-baseline justify-between gap-2">
         <h2 className="font-display font-bold text-sm text-cream">{stepMeta[s.activeStep].title}</h2>
         <span className="text-[10px] text-dune-500 truncate">{stepMeta[s.activeStep].subtitle}</span>
       </div>
@@ -420,7 +373,7 @@ function StepCaptions() {
           CC
         </div>
         <h3 className="font-display font-bold text-base text-cream">
-          Run Smart Cut first to generate synced EN/HI/Hinglish captions
+          Run Smart Cut first to generate synced captions
         </h3>
         <p className="text-xs text-dune-400 leading-relaxed">
           AI Magic Cut creates word-level timestamps for both kinetic captions and click-to-cut
@@ -475,8 +428,8 @@ function StepCaptions() {
           ))}
         </div>
 
-        <div className="grid grid-cols-2 gap-3 mb-2">
-          <label className="text-xs text-dune-400">
+        <div className="space-y-2.5 mb-2">
+          <label className="text-xs text-dune-400 block">
             Size ({s.settings.captionSize})
             <input
               type="range"
@@ -488,18 +441,30 @@ function StepCaptions() {
               className="w-full mt-1"
             />
           </label>
-          <label className="text-xs text-dune-400">
-            Position
-            <select
-              value={s.settings.captionPos}
-              onChange={(e) => setSettings({ captionPos: e.target.value as "bottom" | "center" | "top" })}
-              className="w-full mt-1 bg-panel2 border border-line rounded-lg px-2 py-1.5 text-xs"
-            >
-              <option value="bottom">Bottom (safe zone)</option>
-              <option value="center">Center</option>
-              <option value="top">Top</option>
-            </select>
-          </label>
+
+          <div className="rounded-lg border border-line bg-panel2/60 p-2.5">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="text-xs text-dune-300 font-semibold">Position</span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10px] text-dune-400 tabular-nums">
+                  {(() => {
+                    const p = normalizeCaptionPos(s.settings.captionPos);
+                    return `X ${Math.round(p.x * 100)}% · Y ${Math.round(p.y * 100)}%`;
+                  })()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSettings({ captionPos: { ...DEFAULT_CAPTION_POS } })}
+                  className="text-[10px] font-semibold text-accent hover:underline"
+                >
+                  Reset position
+                </button>
+              </div>
+            </div>
+            <p className="text-[10px] text-dune-500">
+              Drag captions directly on the video preview to reposition.
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-2 text-xs text-dune-300 mt-2">

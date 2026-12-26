@@ -1,5 +1,3 @@
-import { getPricingCopy } from "@/lib/locale";
-
 const STEPS = [
   {
     n: "01",
@@ -16,14 +14,12 @@ const STEPS = [
   {
     n: "03",
     title: "Polish & export MP4",
-    body: "Edit directly from words, add kinetic captions, 3s hook, punch-in zooms, studio voice polish & auto-ducked music, then export crisp MP4 with your Copy Pack.",
+    body: "Edit directly from words, add kinetic captions, punch-in zooms, studio voice polish & auto-ducked music, then export crisp MP4 with your Copy Pack.",
     tag: "post-ready output",
   },
 ];
 
 export default function HowItWorks() {
-  const pricing = getPricingCopy();
-
   return (
     <section id="how" className="py-28 px-5 bg-cream">
       <div className="max-w-6xl mx-auto">
@@ -33,9 +29,8 @@ export default function HowItWorks() {
             Three steps. Studio pace.
           </h2>
           <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
-            Typical AI video editors charge {pricing.typicalMonthlyRange} and lock you into slow
-            queues. ZeroCut delivers pro pacing, captions, and audio polish — free to start,{" "}
-            {pricing.proMonthly} when you scale.
+            Typical AI video editors lock creators into slow queues and steep subscriptions. ZeroCut
+            is built for solo creators — start free with 3 edits, simple plans coming soon.
           </p>
         </div>
         <div className="mt-16 grid md:grid-cols-3 gap-6">

@@ -1,21 +1,17 @@
-import { getPricingCopy } from "@/lib/locale";
-
 export default function Comparison() {
-  const pricing = getPricingCopy();
-
   const rows: [string, string, string][] = [
-    ["Price", pricing.typicalEditorPrice, pricing.zeroCutPrice],
+    ["Pricing model", "Pricey monthly subscriptions", "Start free with 3 edits"],
     ["Free AI Magic Cuts", "Trial wall or card required", "3 free on Google sign-in"],
     ["Raw video privacy", "Full raw shoot uploaded", "Stays private on your device"],
-    ["Export speed", "Slow cloud render queue", "Instant watermark-free Pro MP4"],
+    ["Export speed", "Slow cloud render queue", "Fast MP4 export"],
     ["Platform", "Often iOS or desktop-locked", "Any modern browser + Android-ready"],
     ["Multilingual captions", "Basic or English-only", "Kinetic word-by-word captions"],
-    ["Retakes & filler removal", "Yes (paid)", "Yes (3 free, 100/mo on Pro)"],
+    ["Retakes & filler removal", "Yes (paid)", "Included in free edits"],
     ["Studio Audio + Ducking", "Separate tool needed", "Built-in voice polish, music & SFX"],
-    ["3s hook & Copy Pack", "Rarely included", "Included with every AI Magic Cut"],
+    ["Copy Pack & hooks", "Rarely included", "Included with every AI edit"],
     ["Smart auto-reframe", "Paid add-on", "9:16 / 1:1 / 16:9 + focus offset"],
     ["SRT / VTT sidecar", "Limited", "Synced cut-aware export"],
-    ["Watermark", "Large lock-in banner", "Clean Pro watermark-free export"],
+    ["Watermark", "Large lock-in banner", "Clean creator-first export"],
   ];
 
   return (
@@ -27,9 +23,9 @@ export default function Comparison() {
             ZeroCut vs Typical AI Editors
           </h2>
           <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
-            Most AI editors upload your entire shoot to expensive cloud servers and pass the bill on
-            to you. ZeroCut delivers studio pacing, sharp captions, and clean audio — at a fraction
-            of the cost.
+            Most AI editors upload your entire shoot to expensive cloud servers and lock basic cuts
+            behind monthly paywalls. ZeroCut is built for solo creators — fast pacing, sharp
+            captions, and clean audio.
           </p>
         </div>
 
@@ -60,7 +56,7 @@ export default function Comparison() {
           </div>
         </div>
         <p className="text-[13px] text-dune-500 mt-5 text-center">
-          Pricing localized automatically ({pricing.currency}).
+          Simple creator plans coming soon.
         </p>
       </div>
     </section>

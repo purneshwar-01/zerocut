@@ -64,7 +64,7 @@ export default function Uploader() {
               preview &amp; export again.
             </>
           ) : (
-            "Your video file stays on your device — only compressed audio (≤15 MB) is analyzed for AI Magic Cut."
+            "Drop MP4, MOV, or WebM · Up to 4K"
           )}
         </p>
 
@@ -113,7 +113,7 @@ export default function Uploader() {
             or <span className="text-accent font-semibold underline underline-offset-4">browse your files</span>
           </div>
           <div className="mt-6 flex flex-wrap justify-center gap-2 text-xs text-dune-300 font-medium">
-            {["MP4", "MOV", "WebM", "MKV", "EN / HI / Hinglish", "WebCodecs MP4 export"].map((t) => (
+            {["MP4", "MOV", "WebM", "Auto Cuts", "Kinetic Captions", "Smart Zooms"].map((t) => (
               <span key={t} className="chip rounded-full px-3 py-1.5">{t}</span>
             ))}
           </div>
@@ -191,9 +191,9 @@ export default function Uploader() {
 
         <div className="mt-14 grid sm:grid-cols-3 gap-4 text-base">
           {[
-            ["1", "Analyze", "AI Magic Cut or local silence detection maps dead air, fillers & retakes."],
-            ["2", "Polish", "Word-based editing, kinetic EN/HI/Hinglish captions, zooms & Audio Studio."],
-            ["3", "Export", "Hardware-accelerated CFR MP4 with Copy Pack & SRT/VTT sidecar."],
+            ["1", "Analyze", "AI Director maps dead air, fillers & repeated retakes."],
+            ["2", "Polish", "Word-based editing, kinetic captions, zooms & Audio Studio."],
+            ["3", "Export", "Fast MP4 export with Copy Pack & SRT/VTT sidecar."],
           ].map(([n, t, d]) => (
             <div key={n} className="card p-6">
               <div className="inline-block bg-accent text-ink font-mono text-[11px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-md mb-3">
@@ -206,7 +206,7 @@ export default function Uploader() {
         </div>
 
         <p className="text-center text-[13px] text-dune-500 mt-12">
-          Tip: Chrome or Edge unlocks hardware-accelerated WebCodecs MP4 export.
+          Tip: Chrome or Edge delivers the fastest MP4 exports.
         </p>
       </div>
     </div>

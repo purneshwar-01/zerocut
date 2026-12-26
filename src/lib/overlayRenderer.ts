@@ -21,6 +21,7 @@ import type {
   KeepSegment,
   Settings,
 } from "./types";
+import { normalizeCaptionPos } from "./types";
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 const NOTO_CSS_ID = "zerocut-noto-devanagari";
@@ -280,17 +281,26 @@ export function resolveActiveCaption(
     if (sourceTime >= words[i].start) activeWordIndex = i;
     else break;
   }
+
+  // Keep kinetic captions crisp: max 4 words visible per chunk around the active word.
+  const MAX_CHUNK = 4;
+  if (words.length > MAX_CHUNK) {
+    const chunkIdx = Math.floor(activeWordIndex / MAX_CHUNK);
+    const startIdx = chunkIdx * MAX_CHUNK;
+    const chunkWords = words.slice(startIdx, startIdx + MAX_CHUNK);
+    return {
+      cue,
+      words: chunkWords,
+      activeWordIndex: Math.max(0, Math.min(chunkWords.length - 1, activeWordIndex - startIdx)),
+    };
+  }
   return { cue, words, activeWordIndex };
 }
 
 /* ---------- Safe-Zone Geometry ---------- */
 
-export function captionAnchorYRatio(pos: CaptionPos, ratio: Settings["ratio"]): number {
-  const isVertical = ratio === "9:16";
-  if (pos === "top") return isVertical ? 0.14 : 0.1;
-  if (pos === "center") return 0.5;
-  // Default bottom sits strictly inside Reels/Shorts bottom safe zone above description & audio bar
-  return isVertical ? 0.72 : 0.84;
+export function captionAnchorCoords(pos: CaptionPos | unknown): { x: number; y: number } {
+  return normalizeCaptionPos(pos);
 }
 
 /* ---------- Unified Canvas 2D Frame Renderer (used by WebCodecs Export) ---------- */
@@ -335,10 +345,10 @@ export function renderVideoFrame(
   ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
   ctx.restore();
 
-  // 2) 3-Second Top Hook Banner
+  // 2) 3-Second Top Hook Banner (only when user manually enables it — sleek translucent pill)
   const hook = getActiveHookText(outputTime, settings, aiHookText);
   if (hook) {
-    drawHookBanner(ctx, outW, outH, hook, settings.brandAccent, settings.ratio, outputTime);
+    drawHookBanner(ctx, outW, outH, hook, settings.ratio, outputTime);
   }
 
   // 3) Kinetic Word-by-Word Caption (EN / HI / Hinglish)
@@ -434,14 +444,15 @@ function drawKineticCaption(
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
 
-  // Keep caption well inside Reels/Shorts horizontal safe zone (avoid right rail icons)
-  const maxWidth = outW * (ratio === "9:16" ? 0.74 : 0.84);
+  // Keep caption well inside safe horizontal bounds around user's normalized anchor
+  const anchor = normalizeCaptionPos(pos);
+  const maxWidth = outW * (ratio === "9:16" ? 0.78 : 0.84);
   const lines = wrapLines(ctx, displayWords, maxWidth);
   const lineHeight = fontSize * 1.28;
   const totalH = lines.length * lineHeight;
-  const centerY = outH * captionAnchorYRatio(pos, ratio);
+  const centerY = outH * anchor.y;
   const startY = centerY - totalH / 2 + lineHeight / 2;
-  const centerX = ratio === "9:16" ? outW * 0.46 : outW * 0.5;
+  const centerX = outW * anchor.x;
   const spaceW = ctx.measureText(" ").width;
 
   // Background pill for Clean style
@@ -517,62 +528,48 @@ function drawHookBanner(
   outW: number,
   outH: number,
   text: string,
-  accent: string,
   ratio: Settings["ratio"],
   outputTime: number
 ): void {
   const alpha = outputTime > 2.65 ? Math.max(0, (3.0 - outputTime) / 0.35) : Math.min(1, outputTime / 0.18);
-  const fontSize = Math.max(16, Math.round(outH * (ratio === "9:16" ? 0.032 : 0.042)));
+  const fontSize = Math.max(14, Math.round(outH * (ratio === "9:16" ? 0.025 : 0.032)));
   const family = captionFontFamily(text);
 
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.font = `800 ${fontSize}px ${family}`;
+  ctx.font = `700 ${fontSize}px ${family}`;
   ctx.textBaseline = "middle";
   ctx.textAlign = "center";
 
-  const maxW = outW * 0.82;
-  const words = text.split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let cur = "";
-  for (const word of words) {
-    const test = cur ? `${cur} ${word}` : word;
-    if (cur && ctx.measureText(test).width > maxW) {
-      lines.push(cur);
-      cur = word;
-    } else {
-      cur = test;
+  // Keep hook banner strictly a compact 1-line translucent dark pill near top safe margin
+  const maxTextW = outW * 0.8;
+  let label = text.trim();
+  if (ctx.measureText(label).width > maxTextW) {
+    while (label.length > 4 && ctx.measureText(`${label}…`).width > maxTextW) {
+      label = label.slice(0, -1).trimEnd();
     }
+    label = `${label}…`;
   }
-  if (cur) lines.push(cur);
 
-  const lineH = fontSize * 1.25;
-  const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
-  const padX = fontSize * 0.7;
-  const padY = fontSize * 0.38;
-  const boxW = widest + padX * 2;
-  const boxH = lines.length * lineH + padY * 2;
-  const topY = Math.round(outH * (ratio === "9:16" ? 0.08 : 0.055));
+  const textW = ctx.measureText(label).width;
+  const padX = fontSize * 0.9;
+  const padY = fontSize * 0.42;
+  const boxW = textW + padX * 2;
+  const boxH = fontSize + padY * 2;
+  const topY = Math.round(outH * (ratio === "9:16" ? 0.065 : 0.045));
   const boxX = (outW - boxW) / 2;
 
-  // Hard Paper & Ink-style solid banner (no gradients)
-  ctx.fillStyle = "#171410";
-  roundRectPath(ctx, boxX + 3, topY + 3, boxW, boxH, 10);
+  ctx.fillStyle = "rgba(23, 20, 16, 0.78)";
+  roundRectPath(ctx, boxX, topY, boxW, boxH, boxH / 2);
   ctx.fill();
 
-  ctx.fillStyle = accent;
-  roundRectPath(ctx, boxX, topY, boxW, boxH, 10);
-  ctx.fill();
-
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = "#171410";
-  roundRectPath(ctx, boxX, topY, boxW, boxH, 10);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = "rgba(250, 247, 238, 0.24)";
+  roundRectPath(ctx, boxX, topY, boxW, boxH, boxH / 2);
   ctx.stroke();
 
-  ctx.fillStyle = "#171410";
-  for (let i = 0; i < lines.length; i++) {
-    ctx.fillText(lines[i], outW / 2, topY + padY + lineH * (i + 0.5));
-  }
+  ctx.fillStyle = "#faf7ee";
+  ctx.fillText(label, outW / 2, topY + boxH / 2 + 0.5);
   ctx.restore();
 }
 

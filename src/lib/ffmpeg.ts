@@ -10,6 +10,7 @@
    - Single -i in.mp4 with trim/atrim/concat filter (no N parallel inputs!) */
 
 import { shiftCuesForCuts } from "./transcript";
+import { normalizeCaptionPos, type CaptionPos } from "./types";
 
 const FF_VER = "0.12.15";
 const CORE_VER = "0.12.10";
@@ -112,7 +113,7 @@ export interface ExportOptions {
   fastMode: boolean;
   cues: { id?: string; start: number; end: number; text: string }[];
   burnCaptions: boolean;
-  captionPos: "bottom" | "center" | "top";
+  captionPos: CaptionPos | "bottom" | "center" | "top";
   captionSizePct: number; // % of video height
 }
 
@@ -282,15 +283,15 @@ export async function exportVideo(
 }
 
 function captionXY(
-  pos: "bottom" | "center" | "top",
-  _vw: number,
+  pos: CaptionPos | "bottom" | "center" | "top",
+  vw: number,
   vh: number,
   fs: number
 ): { x: string; y: string } {
-  const x = "(w-text_w)/2";
-  if (pos === "top") return { x, y: `${Math.round(vh * 0.08)}` };
-  if (pos === "center") return { x, y: `(h-text_h)/2` };
-  return { x, y: `h-th-${Math.round(Math.max(24, fs * 1.1))}` };
+  const c = normalizeCaptionPos(pos);
+  const yPx = Math.max(Math.round(fs * 0.6), Math.min(Math.round(vh - fs * 1.1), Math.round(vh * c.y - fs * 0.5)));
+  const xPx = Math.max(0, Math.round(vw * c.x));
+  return { x: `max(12,min(w-text_w-12,${xPx}-text_w/2))`, y: `${yPx}` };
 }
 
 function cropFilter(ratio: ExportOptions["ratio"], vw: number, vh: number): string | null {
