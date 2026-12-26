@@ -1,7 +1,7 @@
 /* In-browser transcription via Whisper (transformers.js loaded from CDN at runtime).
    Runs on the user's device: free, private, no API keys. */
 
-import type { CaptionCue, TranscriptSegment } from "./types";
+import type { AIWordTimestamp, CaptionCue, TranscriptSegment } from "./types";
 import { uid } from "./types";
 
 const CDN = "https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2";
@@ -102,6 +102,62 @@ export async function transcribe(
 /* ---------- caption cues ---------- */
 
 const MAX_WORDS = 5;
+
+/**
+ * Build continuous 2-4 word caption cues across ALL non-cut words in transcript.words
+ * so every spoken second has synced kinetic captions with zero gaps.
+ */
+export function cuesFromWords(
+  words: AIWordTimestamp[],
+  cuts: { start: number; end: number; disabled?: boolean }[] = [],
+  maxWords = 3
+): CaptionCue[] {
+  if (!words.length) return [];
+  const activeCuts = cuts.filter((c) => !c.disabled && c.end > c.start);
+  const kept = words.filter((w) => {
+    const text = w.word.trim();
+    if (!text) return false;
+    const mid = (w.start + Math.max(w.start, w.end)) / 2;
+    return !activeCuts.some((c) => mid >= c.start && mid <= c.end);
+  });
+  const source = kept.length > 0 ? kept : words.filter((w) => w.word.trim().length > 0);
+  if (!source.length) return [];
+
+  const target = Math.max(2, Math.min(4, maxWords));
+  const cues: CaptionCue[] = [];
+  let chunk: AIWordTimestamp[] = [];
+
+  const flush = () => {
+    if (!chunk.length) return;
+    const start = Math.max(0, chunk[0].start);
+    const lastEnd = Math.max(start, chunk[chunk.length - 1].end);
+    cues.push({
+      id: uid(),
+      start,
+      end: Math.max(lastEnd, start + 0.18),
+      text: chunk.map((w) => w.word.trim()).join(" "),
+      words: chunk.map((w) => ({
+        word: w.word.trim(),
+        start: Math.max(0, w.start),
+        end: Math.max(Math.max(0, w.start), w.end),
+      })),
+    });
+    chunk = [];
+  };
+
+  for (let i = 0; i < source.length; i++) {
+    const w = source[i];
+    if (chunk.length > 0) {
+      const prev = chunk[chunk.length - 1];
+      const gap = w.start - Math.max(prev.start, prev.end);
+      if (gap > 0.65 || chunk.length >= target) flush();
+    }
+    chunk.push(w);
+    if (chunk.length >= 2 && /[.!?।]$/.test(w.word.trim())) flush();
+  }
+  flush();
+  return cues;
+}
 
 /** Turn transcript segments into short caption cues. */
 export function cuesFromTranscript(transcript: TranscriptSegment[]): CaptionCue[] {

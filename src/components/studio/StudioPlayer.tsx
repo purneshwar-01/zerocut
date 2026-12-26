@@ -525,9 +525,7 @@ function KineticCaptionOverlay({
         fontFamily: captionFontFamily(rawText),
         fontSize,
         fontWeight: weight,
-        background: style === "clean" ? "rgba(23, 20, 16, 0.82)" : undefined,
-        padding: style === "clean" ? "0.28em 0.56em" : "0.14em 0.28em",
-        borderRadius: style === "clean" ? "0.35em" : undefined,
+        padding: "0.14em 0.28em",
       }}
     >
       {dragging && (
@@ -574,7 +572,11 @@ function KineticCaptionOverlay({
             <span
               key={`${idx}-${w.start}`}
               className="transition-colors duration-75"
-              style={{ color: isActive ? accent : "#faf7ee" }}
+              style={{
+                color: isActive ? accent : "#faf7ee",
+                textShadow:
+                  "0 1.5px 0 rgba(17,14,10,0.92), 0 -1.5px 0 rgba(17,14,10,0.92), 1.5px 0 0 rgba(17,14,10,0.92), -1.5px 0 0 rgba(17,14,10,0.92), 0 3px 6px rgba(0,0,0,0.72)",
+              }}
             >
               {text}
             </span>

@@ -455,23 +455,6 @@ function drawKineticCaption(
   const centerX = outW * anchor.x;
   const spaceW = ctx.measureText(" ").width;
 
-  // Background pill for Clean style
-  if (style === "clean") {
-    const widest = Math.max(...lines.map((l) => l.width));
-    const padX = fontSize * 0.55;
-    const padY = fontSize * 0.3;
-    ctx.fillStyle = "rgba(23, 20, 16, 0.82)";
-    roundRectPath(
-      ctx,
-      centerX - widest / 2 - padX,
-      startY - lineHeight / 2 - padY + fontSize * 0.05,
-      widest + padX * 2,
-      totalH + padY * 2 - fontSize * 0.1,
-      fontSize * 0.32
-    );
-    ctx.fill();
-  }
-
   for (let li = 0; li < lines.length; li++) {
     const line = lines[li];
     let x = centerX - line.width / 2;
@@ -504,8 +487,18 @@ function drawKineticCaption(
         ctx.fillText(w, x, y);
         ctx.restore();
       } else if (style === "clean") {
+        // Backgroundless high-contrast kinetic text: crisp dark stroke + subtle drop shadow
+        ctx.save();
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(3, fontSize * 0.13);
+        ctx.strokeStyle = "rgba(17, 14, 10, 0.92)";
+        ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+        ctx.shadowBlur = Math.max(3, fontSize * 0.14);
+        ctx.shadowOffsetY = 2;
+        ctx.strokeText(w, x, y);
         ctx.fillStyle = isActive ? accent : "#faf7ee";
         ctx.fillText(w, x, y);
+        ctx.restore();
       } else {
         // minimal
         ctx.shadowColor = "rgba(0,0,0,0.92)";

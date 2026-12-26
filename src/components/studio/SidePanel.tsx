@@ -13,7 +13,7 @@ import type { BrandFontWeight, CaptionStyleName, Cut, MusicTrackId, PacingPreset
 import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
 import { checkExportDurationGuard } from "@/lib/deviceGuardrails";
-import { MUSIC_TRACKS, playPreviewMusicNote, playPreviewSfx } from "@/lib/audioStudio";
+import { MUSIC_TRACKS, playPreviewMusicNote, playPreviewSfx, stopPreviewMusic } from "@/lib/audioStudio";
 
 export default function SidePanel() {
   const { s } = useStudio();
@@ -359,7 +359,7 @@ function StepCaptions() {
   };
 
   const styles: { id: CaptionStyleName; name: string; desc: string }[] = [
-    { id: "clean", name: "Clean", desc: "Ink pill + active word" },
+    { id: "clean", name: "Clean", desc: "Crisp outline + active word" },
     { id: "karaoke", name: "Karaoke", desc: "Accent word highlight" },
     { id: "pop", name: "Pop", desc: "Bold uppercase punch" },
     { id: "minimal", name: "Minimal", desc: "Crisp shadow text" },
@@ -675,25 +675,6 @@ function StepZoom() {
         </div>
       )}
 
-      <Section title="3-second top hook banner">
-        <label className="flex items-center gap-2 text-xs text-dune-300 mb-2 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={s.settings.hookEnabled}
-            onChange={(e) => setSettings({ hookEnabled: e.target.checked })}
-          />
-          Show opening hook for first 3 seconds
-        </label>
-        <input
-          type="text"
-          value={s.settings.hookText}
-          onChange={(e) => setSettings({ hookText: e.target.value })}
-          placeholder={s.aiBlueprint?.hook_text || "Stop scrolling — watch this…"}
-          className="w-full bg-panel2 border border-line rounded-lg px-2.5 py-2 text-xs text-cream focus:outline-none focus:border-accent"
-          aria-label="3-second opening hook text"
-        />
-      </Section>
-
       <Section title="Auto punch-in zooms">
         <label className="flex items-center gap-2 text-xs text-dune-300 mb-2.5 cursor-pointer">
           <input
@@ -818,9 +799,18 @@ function StepZoom() {
 function StepAudio() {
   const { s, setSettings, uploadCustomMusic, clearCustomMusic } = useStudio();
   const musicInputRef = useRef<HTMLInputElement>(null);
+  const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [previewNonce, setPreviewNonce] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      stopPreviewMusic();
+    };
+  }, []);
 
   return (
     <div>
+      <style>{`@keyframes zc-music-fill { from { width: 0%; } to { width: 100%; } }`}</style>
       <Section title="Studio voice polish">
         <div className="rounded-xl border border-line bg-panel2 p-3">
           <label className="flex items-start gap-2.5 cursor-pointer">
@@ -845,23 +835,56 @@ function StepAudio() {
         <div className="grid grid-cols-2 gap-2 mb-3">
           {MUSIC_TRACKS.map((track) => {
             const selected = s.settings.musicTrackId === track.id;
+            const isPreviewing = previewingId === track.id;
             return (
               <button
                 key={track.id}
+                type="button"
                 onClick={() => {
                   if (track.id === "custom" && !s.customMusicName) {
                     musicInputRef.current?.click();
                     return;
                   }
+                  if (isPreviewing) {
+                    stopPreviewMusic();
+                    setPreviewingId(null);
+                    return;
+                  }
                   setSettings({ musicTrackId: track.id as MusicTrackId });
-                  playPreviewMusicNote(track.id, s.settings.musicVolume);
+                  if (track.id === "none" || track.id === "custom") {
+                    stopPreviewMusic();
+                    setPreviewingId(null);
+                    return;
+                  }
+                  setPreviewingId(track.id);
+                  setPreviewNonce((n) => n + 1);
+                  playPreviewMusicNote(track.id, s.settings.musicVolume, () => {
+                    setPreviewingId((cur) => (cur === track.id ? null : cur));
+                  });
                 }}
-                className={`rounded-lg px-2.5 py-2 text-left transition-colors ${
+                className={`relative overflow-hidden rounded-lg px-2.5 py-2 text-left transition-colors ${
                   selected ? "bg-accent text-ink border border-accent" : "chip hover:border-accent"
                 }`}
               >
-                <div className="text-xs font-bold truncate">{track.label}</div>
-                <div className={`text-[10px] truncate ${selected ? "text-ink/80" : "text-dune-500"}`}>
+                {isPreviewing && (
+                  <span
+                    key={`${track.id}-${previewNonce}`}
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-y-0 left-0 ${
+                      selected ? "bg-ink/20" : "bg-accent/20"
+                    }`}
+                    style={{ animation: "zc-music-fill 2.5s linear forwards" }}
+                  />
+                )}
+                <div className="relative flex items-center justify-between gap-1">
+                  <span className="text-xs font-bold truncate">{track.label}</span>
+                  {isPreviewing && (
+                    <span className={`font-mono text-[9px] font-bold uppercase shrink-0 ${selected ? "text-ink/85" : "text-accent"}`}>
+                      Previewing
+                    </span>
+                  )}
+                </div>
+                <div className={`relative text-[10px] truncate ${selected ? "text-ink/80" : "text-dune-500"}`}>
                   {track.id === "custom" && s.customMusicName ? s.customMusicName : track.desc}
                 </div>
               </button>

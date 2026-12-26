@@ -18,7 +18,7 @@ export default function Hero() {
 
         <p className="mt-8 text-dune-600 text-lg md:text-xl max-w-2xl mx-auto leading-relaxed">
           ZeroCut removes dead air, filler words, and retakes — then adds kinetic captions,
-          auto punch-in zooms, a 3s hook banner, studio audio polish, and a ready-to-post
+          auto punch-in zooms, studio audio polish, and a ready-to-post
           Copy Pack. Go from raw recording to{" "}
           <span className="text-ink font-bold underline decoration-brand decoration-4 underline-offset-4">
             post-ready MP4 in minutes

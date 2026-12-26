@@ -1,6 +1,7 @@
 /* Stage 1 (Director Brief) & Stage 2 (Live AI Director Progress).
    Fits comfortably inside locked 100vh Studio viewport using strict Paper & Ink tokens. */
 
+import { useEffect, useState } from "react";
 import { useStudio } from "./StudioApp";
 import type { CaptionLanguage, DirectorVibe } from "@/lib/types";
 import { fmtTime } from "@/lib/types";
@@ -38,6 +39,13 @@ const STAGE2_LABELS = [
   "Building your edited timeline",
 ] as const;
 
+const ACTIVE_SUB_STATUSES = [
+  "Extracting speech timing...",
+  "Syncing word-level captions...",
+  "Auditing retakes & dead air...",
+  "Placing punch-in zooms...",
+] as const;
+
 export default function DirectorBrief() {
   const {
     s,
@@ -52,6 +60,30 @@ export default function DirectorBrief() {
 
   const { directorConfig, telemetry, telemetryLoading, directorProgress } = s;
   const isDirecting = s.studioStage === "directing";
+  const hasError = Boolean(directorProgress.error);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [subIdx, setSubIdx] = useState(0);
+
+  useEffect(() => {
+    if (!isDirecting || hasError) {
+      setElapsedSec(0);
+      setSubIdx(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = window.setInterval(() => {
+      const sec = Math.floor((Date.now() - start) / 1000);
+      setElapsedSec(sec);
+    }, 1000);
+    const rot = window.setInterval(() => {
+      setSubIdx((i) => (i + 1) % ACTIVE_SUB_STATUSES.length);
+    }, 3500);
+    return () => {
+      clearInterval(timer);
+      clearInterval(rot);
+    };
+  }, [isDirecting, hasError]);
+
   const langLabel =
     CAPTION_LANGUAGES.find((l) => l.id === directorConfig.captionLanguage)?.label ?? "Auto";
 
@@ -77,9 +109,9 @@ export default function DirectorBrief() {
   };
 
   if (isDirecting) {
-    const hasError = Boolean(directorProgress.error);
     return (
       <div className="flex-1 min-h-0 flex items-center justify-center p-4 lg:p-6 overflow-y-auto bg-ink">
+        <style>{`@keyframes zc-dir-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }`}</style>
         <div className="max-w-xl w-full bg-panel border-2 border-line rounded-2xl p-6 lg:p-8 shadow-[6px_6px_0_0_#0b0a08]">
           <div className="flex items-center justify-between gap-3 mb-6">
             <div>
@@ -166,6 +198,20 @@ export default function DirectorBrief() {
                       >
                         {st.detail}
                       </p>
+                    )}
+                    {st.status === "active" && !hasError && (
+                      <div className="mt-2.5 space-y-1.5">
+                        <div className="relative h-1.5 w-full rounded-full bg-panel2 border border-line overflow-hidden">
+                          <div
+                            className="absolute inset-y-0 left-0 w-[38%] rounded-full bg-accent"
+                            style={{ animation: "zc-dir-slide 1.6s ease-in-out infinite" }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dune-400">
+                          <span>{ACTIVE_SUB_STATUSES[subIdx]}</span>
+                          <span className="tabular-nums text-accent font-bold">{elapsedSec}s</span>
+                        </div>
+                      </div>
                     )}
                   </div>
                 </li>

@@ -442,8 +442,40 @@ export function playPreviewSfx(kind: SfxKind, volume: number): void {
   }
 }
 
-export function playPreviewMusicNote(trackId: MusicTrackId, volume: number): void {
-  if (trackId === "none" || trackId === "custom" || volume <= 0.01) return;
+let activeMusicSrc: AudioBufferSourceNode | null = null;
+let activeMusicTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function stopPreviewMusic(): void {
+  if (activeMusicTimer) {
+    clearTimeout(activeMusicTimer);
+    activeMusicTimer = null;
+  }
+  if (activeMusicSrc) {
+    try {
+      activeMusicSrc.stop();
+    } catch {
+      /* already stopped */
+    }
+    try {
+      activeMusicSrc.disconnect();
+    } catch {
+      /* ignore */
+    }
+    activeMusicSrc = null;
+  }
+}
+
+export function playPreviewMusicNote(
+  trackId: MusicTrackId,
+  volume: number,
+  onEnded?: () => void
+): void {
+  stopPreviewMusic();
+  if (trackId === "none" || trackId === "custom" || volume <= 0.01) {
+    onEnded?.();
+    return;
+  }
+  const PREVIEW_MS = 2500;
   void (async () => {
     try {
       const AC: typeof AudioContext =
@@ -452,17 +484,26 @@ export function playPreviewMusicNote(trackId: MusicTrackId, volume: number): voi
       if (!liveCtx) liveCtx = new AC();
       if (liveCtx.state === "suspended") await liveCtx.resume();
       const buf = await loadMoodMusicBuffer(trackId, null, 3, liveCtx.sampleRate);
-      if (!buf) return;
+      if (!buf) {
+        onEnded?.();
+        return;
+      }
       const src = liveCtx.createBufferSource();
       src.buffer = buf;
       const g = liveCtx.createGain();
       g.gain.value = Math.min(1, volume) * 0.35;
       src.connect(g);
       g.connect(liveCtx.destination);
+      activeMusicSrc = src;
       src.start(0);
-      src.stop(liveCtx.currentTime + 2.5);
+      src.stop(liveCtx.currentTime + PREVIEW_MS / 1000);
+      activeMusicTimer = setTimeout(() => {
+        if (activeMusicSrc === src) activeMusicSrc = null;
+        activeMusicTimer = null;
+        onEnded?.();
+      }, PREVIEW_MS);
     } catch {
-      /* ignore preview failures */
+      onEnded?.();
     }
   })();
 }

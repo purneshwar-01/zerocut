@@ -34,7 +34,7 @@ import {
   microCut as libMicroCut,
   toggleRegion,
 } from "@/lib/cuts";
-import { buildSrt, buildVtt, cuesFromTranscript, parseSrt, transcribe as whisperTranscribe, toWhisperAudio, type WhisperModel } from "@/lib/transcript";
+import { buildSrt, buildVtt, cuesFromTranscript, cuesFromWords, parseSrt, transcribe as whisperTranscribe, toWhisperAudio, type WhisperModel } from "@/lib/transcript";
 import {
   deleteProject,
   getAICache,
@@ -322,14 +322,21 @@ export default function StudioApp() {
     relinkMode: false,
   });
 
-  // Sync Pro flag + hardware profile from auth plan
+  // Sync Pro/Lifetime flag + hardware profile + default watermark off for paid/lifetime plans
   useEffect(() => {
     const profile = detectDeviceProfile(isPro);
-    setS((prev) =>
-      prev.isPro === isPro && prev.deviceProfile.maxExportEdge === profile.maxExportEdge
-        ? prev
-        : { ...prev, isPro, deviceProfile: profile }
-    );
+    setS((prev) => {
+      if (prev.isPro === isPro && prev.deviceProfile.maxExportEdge === profile.maxExportEdge) {
+        return prev;
+      }
+      const becomingPro = !prev.isPro && isPro;
+      return {
+        ...prev,
+        isPro,
+        deviceProfile: profile,
+        settings: becomingPro ? { ...prev.settings, hideWatermark: true } : prev.settings,
+      };
+    });
   }, [isPro]);
 
   // Detect WebCodecs hardware MP4 export availability once
@@ -567,19 +574,22 @@ export default function StudioApp() {
         });
       }
 
-      const aiCaptions: CaptionCue[] = blueprint.captions.map((c) => ({
-        id: uid(),
-        start: c.start,
-        end: c.end,
-        text: c.text,
-        words: c.words,
-      }));
-
       setS((prev) => {
         hasUserEditRef.current = true;
         // Keep manual/silence cuts, replace previous AI retake/filler cuts
         const baseCuts = prev.cuts.filter((c) => c.kind !== "retake" && c.kind !== "filler");
         const nextCuts = [...baseCuts, ...aiCuts].sort((a, b) => a.start - b.start);
+        // Build continuous 2-4 word captions from ALL non-cut words (fallback to blueprint cues only if no words)
+        const fullCaptions: CaptionCue[] =
+          words.length > 0
+            ? cuesFromWords(words, nextCuts)
+            : blueprint.captions.map((c) => ({
+                id: uid(),
+                start: c.start,
+                end: c.end,
+                text: c.text,
+                words: c.words,
+              }));
         const nextSettings: Settings = {
           ...prev.settings,
           hookEnabled: false, // Hook Banner stays OFF by default
@@ -592,8 +602,8 @@ export default function StudioApp() {
           settings: nextSettings,
           transcript: transcript.length ? transcript : prev.transcript,
           transcriptWords: words,
-          captions: aiCaptions.length ? aiCaptions : prev.captions,
-          captionsOn: aiCaptions.length > 0 ? true : prev.captionsOn,
+          captions: fullCaptions.length ? fullCaptions : prev.captions,
+          captionsOn: fullCaptions.length > 0 ? true : prev.captionsOn,
           zoomPoints: blueprint.zoom_points?.length ? blueprint.zoom_points : prev.zoomPoints,
           selectedZoomIdx: null,
           aiBlueprint: blueprint,
@@ -1763,13 +1773,15 @@ export default function StudioApp() {
     }
 
     const aiCaptions: CaptionCue[] = cfg.autoApply.captions
-      ? blueprint.captions.map((c) => ({
-          id: uid(),
-          start: c.start,
-          end: c.end,
-          text: c.text,
-          words: c.words,
-        }))
+      ? words.length > 0
+        ? cuesFromWords(words, aiCuts)
+        : blueprint.captions.map((c) => ({
+            id: uid(),
+            start: c.start,
+            end: c.end,
+            text: c.text,
+            words: c.words,
+          }))
       : [];
 
     const vibePresetId: PacingPresetId =
@@ -2187,7 +2199,7 @@ function ToolRail() {
   return (
     <nav
       aria-label="Studio editing steps"
-      className="shrink-0 bg-panel border-b lg:border-b-0 lg:border-r border-line flex lg:flex-col items-center lg:w-[74px] gap-1 px-2 py-1.5 lg:py-2.5 overflow-x-auto lg:overflow-x-visible"
+      className="shrink-0 bg-panel border-b lg:border-b-0 lg:border-r border-line flex lg:flex-col items-center lg:w-[80px] gap-1 px-2 py-1.5 lg:py-2.5 overflow-x-auto lg:overflow-x-visible"
     >
       {RAIL_STEPS.map((st) => {
         const active = s.activeStep === st.id;
@@ -2198,12 +2210,20 @@ function ToolRail() {
             type="button"
             onClick={() => setActiveStep(st.id)}
             aria-current={active ? "step" : undefined}
-            className={`relative flex-1 lg:flex-none lg:w-full flex flex-col items-center justify-center gap-1 rounded-xl py-2 px-2 transition-colors ${
+            className={`relative flex-1 lg:flex-none lg:w-full flex flex-col items-center justify-center gap-1 rounded-xl py-2 px-1.5 transition-colors ${
               active
                 ? "bg-accent text-ink font-bold"
                 : "text-dune-400 hover:bg-panel2 hover:text-cream"
             }`}
           >
+            <span
+              className={`absolute top-1 left-1.5 text-[9px] font-mono leading-none ${
+                active ? "text-ink/70 font-bold" : "text-dune-600"
+              }`}
+              aria-hidden="true"
+            >
+              {st.num}
+            </span>
             {done && !active && (
               <span
                 className="absolute top-1 right-1.5 text-[9px] font-bold text-keep leading-none"
@@ -2215,7 +2235,7 @@ function ToolRail() {
             )}
             {icon(st.id)}
             <span className="text-[10px] font-mono font-bold tracking-tight whitespace-nowrap">
-              {st.num}.{st.label}
+              {st.label}
             </span>
           </button>
         );
