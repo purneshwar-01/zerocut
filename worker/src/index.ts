@@ -427,65 +427,131 @@ app.post("/api/projects", auth, async (c) => {
    Phase 2: POST /api/ai/analyze — Single Master AI Pipeline
    ============================================================ */
 
+const NonNegNum = z.coerce
+  .number()
+  .finite()
+  .transform((n) => (n < 0 ? 0 : n));
+
 const WordTimestampSchema = z.object({
   word: z.string(),
-  start: z.number().finite().nonnegative(),
-  end: z.number().finite().nonnegative(),
+  start: NonNegNum,
+  end: NonNegNum,
 });
 
 const SegmentRangeSchema = z.object({
-  start: z.number().finite().nonnegative(),
-  end: z.number().finite().nonnegative(),
+  start: NonNegNum,
+  end: NonNegNum,
 });
 
+const NormalizedWordSchema = z.object({
+  index: z.coerce.number().int().nonnegative(),
+  text: z.string(),
+});
+
+const CaptionLanguageSchema = z.enum(["auto", "en", "hinglish", "hi"]);
+type CaptionLanguage = z.infer<typeof CaptionLanguageSchema>;
+
+const DirectorVibeSchema = z.enum(["snappy", "clean", "cinematic", "calm"]);
+type DirectorVibe = z.infer<typeof DirectorVibeSchema>;
+
+const TelemetryInputSchema = z.object({
+  duration: NonNegNum.optional(),
+  energyPeaks: z
+    .array(
+      z.object({
+        time: NonNegNum,
+        intensity: z.coerce.number().finite().transform((n) => Math.max(0, Math.min(1, n))),
+      })
+    )
+    .max(20)
+    .optional(),
+  silenceGaps: z
+    .array(
+      z.object({
+        start: NonNegNum,
+        end: NonNegNum,
+      })
+    )
+    .max(80)
+    .optional(),
+  motionResets: z.array(NonNegNum).max(20).optional(),
+});
+type TelemetryInput = z.infer<typeof TelemetryInputSchema>;
+
+const MAX_CONTACT_SHEET_BASE64_CHARS = 220_000;
+const BASE64_PATTERN = /^[A-Za-z0-9+/=]+$/;
+
 const AIBlueprintSchema = z.object({
-  keep_segments: z.array(SegmentRangeSchema).default([]),
+  keep_segments: z.array(SegmentRangeSchema).nullable().optional().transform((v) => v ?? []),
   removed_retakes: z
     .array(
       z.object({
-        start: z.number().finite().nonnegative(),
-        end: z.number().finite().nonnegative(),
-        reason: z.string().optional(),
+        start: NonNegNum,
+        end: NonNegNum,
+        reason: z.string().nullable().optional().transform((v) => v ?? undefined),
       })
     )
-    .default([]),
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
   removed_fillers: z
     .array(
       z.object({
-        start: z.number().finite().nonnegative(),
-        end: z.number().finite().nonnegative(),
+        start: NonNegNum,
+        end: NonNegNum,
         text: z.string(),
       })
     )
-    .default([]),
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
   captions: z
     .array(
       z.object({
-        start: z.number().finite().nonnegative(),
-        end: z.number().finite().nonnegative(),
+        start: NonNegNum,
+        end: NonNegNum,
         text: z.string(),
-        words: z.array(WordTimestampSchema).optional(),
+        words: z.array(WordTimestampSchema).nullable().optional().transform((v) => v ?? undefined),
       })
     )
-    .default([]),
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
   zoom_points: z
     .array(
       z.object({
-        time: z.number().finite().nonnegative(),
-        scale: z.number().finite().min(1).max(2).default(1.12),
-        duration: z.number().finite().positive().max(15).default(2.0),
-        reason: z.string().optional(),
+        time: NonNegNum,
+        scale: z.coerce
+          .number()
+          .finite()
+          .transform((n) => Math.max(1.02, Math.min(1.5, n)))
+          .default(1.12),
+        duration: z.coerce
+          .number()
+          .finite()
+          .transform((n) => Math.max(0.5, Math.min(15, n)))
+          .default(2.0),
+        reason: z.string().nullable().optional().transform((v) => v ?? undefined),
       })
     )
-    .default([]),
-  hook_text: z.string().default(""),
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  hook_text: z.string().nullable().optional().transform((v) => v ?? ""),
   copy_pack: z
     .object({
-      titles: z.array(z.string()).default([]),
-      caption: z.string().default(""),
-      hashtags: z.array(z.string()).default([]),
+      titles: z.array(z.string()).nullable().optional().transform((v) => v ?? []),
+      caption: z.string().nullable().optional().transform((v) => v ?? ""),
+      hashtags: z.array(z.string()).nullable().optional().transform((v) => v ?? []),
     })
-    .default({ titles: [], caption: "", hashtags: [] }),
+    .nullable()
+    .optional()
+    .transform((v) => v ?? { titles: [], caption: "", hashtags: [] }),
+  normalizedWords: z
+    .array(NormalizedWordSchema)
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
 });
 
 type AIBlueprint = z.infer<typeof AIBlueprintSchema>;
@@ -536,10 +602,11 @@ function extractJsonObject(raw: string): unknown {
 
 function buildCompactTranscript(words: WhisperWord[], segments: WhisperSegment[]): string {
   if (words.length > 0) {
-    // Cap word list conservatively to protect LLM token budgets
+    // Cap word list conservatively to protect LLM token budgets.
+    // Include 0-based word index (#idx) so normalizedWords preserves exact timing alignment.
     const capped = words.slice(0, 2200);
     return capped
-      .map((w) => `[${w.start.toFixed(2)}-${w.end.toFixed(2)}] ${w.word.trim()}`)
+      .map((w, idx) => `[#${idx} ${w.start.toFixed(2)}-${w.end.toFixed(2)}] ${w.word.trim()}`)
       .join(" ");
   }
   return segments
@@ -548,17 +615,81 @@ function buildCompactTranscript(words: WhisperWord[], segments: WhisperSegment[]
     .join("\n");
 }
 
-function buildMasterPrompt(compactTranscript: string, durationSec: number, language?: string): string {
-  return `You are ZeroCut's precision video editing AI. Analyze this word-timestamped transcript (duration: ${durationSec.toFixed(2)}s, detected language: ${language ?? "auto"}).
+function getVibeGuidance(vibe: DirectorVibe): string {
+  switch (vibe) {
+    case "snappy":
+      return "Vibe: SNAPPY — high-retention Reels/Shorts pacing, tight pauses (<= 0.25s), punchy 2-4 word captions, energetic zoom hits (scale 1.12-1.20).";
+    case "clean":
+      return "Vibe: CLEAN — crisp modern YouTube/creator pacing, natural pauses (<= 0.40s), clean 3-5 word captions, subtle zooms (scale 1.08-1.13).";
+    case "cinematic":
+      return "Vibe: CINEMATIC — intentional breathing room (<= 0.55s), minimal tasteful zooms (scale 1.06-1.10), composed storytelling captions.";
+    case "calm":
+      return "Vibe: CALM — relaxed podcast/explainer pacing, preserve comfortable breathing pauses (<= 0.65s), gentle rare zooms (scale 1.05-1.08).";
+  }
+}
 
-RULES:
+function getCaptionLanguageRules(captionLanguage: CaptionLanguage, detectedLanguage?: string): string {
+  switch (captionLanguage) {
+    case "hinglish":
+      return `CAPTION LANGUAGE LOCK (HINGLISH):
+- Output captions, hook_text, and normalizedWords in NATURAL ROMANIZED HINGLISH (Latin script) preserving the EXACT spoken Hindi + English words.
+- NEVER translate Hindi words into English! Keep words like "bhai", "dekho", "matlab", "ekdum", "yaar" in Romanized Hindi.
+- If the transcript contains Devanagari words, include them in "normalizedWords" with their exact 0-based [#index] and clean Romanized Hinglish text.`;
+    case "hi":
+      return `CAPTION LANGUAGE LOCK (HINDI):
+- Output captions, hook_text, and normalizedWords in clean Devanagari script matching the spoken Hindi.
+- NEVER translate Hindi speech into English.
+- If any spoken Hindi words appear in Latin/garbled script, return corrected Devanagari replacements in "normalizedWords" with their exact 0-based [#index].`;
+    case "en":
+      return `CAPTION LANGUAGE LOCK (ENGLISH):
+- Output captions, hook_text, and normalizedWords in clean, natural English.
+- If minor transcription typos exist, you may provide cleaned text in "normalizedWords" using exact [#index] values.`;
+    case "auto":
+    default:
+      return `CAPTION LANGUAGE LOCK (AUTO — detected: ${detectedLanguage ?? "auto"}):
+- STRICTLY preserve the speaker's EXACT original spoken language and script.
+- NEVER translate the speaker's language into English or any other language!
+- Only provide "normalizedWords" for obvious transcription typos while preserving exact [#index] and language.`;
+  }
+}
+
+function buildMasterPrompt(opts: {
+  compactTranscript: string;
+  durationSec: number;
+  detectedLanguage?: string;
+  captionLanguage: CaptionLanguage;
+  vibe: DirectorVibe;
+  telemetry?: TelemetryInput;
+  hasContactSheet: boolean;
+}): string {
+  const telemetryBlock = opts.telemetry
+    ? `\nLOCAL SENSORY TELEMETRY (use for sharper cuts & zoom timing):\n${JSON.stringify({
+        duration: opts.telemetry.duration ?? Number(opts.durationSec.toFixed(2)),
+        energyPeaks: opts.telemetry.energyPeaks ?? [],
+        silenceGaps: opts.telemetry.silenceGaps ?? [],
+        motionResets: opts.telemetry.motionResets ?? [],
+      })}\n`
+    : "";
+
+  const visualBlock = opts.hasContactSheet
+    ? "\nVISUAL CONTACT SHEET: A 3x2 timestamped storyboard JPEG (6 evenly spaced frames with top-left time pills) is attached. Use framing, subject posture, and visual energy together with energyPeaks and motionResets to pick high-impact zoom_points and cleaner retake cuts.\n"
+    : "";
+
+  return `You are ZeroCut's multimodal AI video director. Analyze this indexed word-timestamped transcript (duration: ${opts.durationSec.toFixed(2)}s, detected language: ${opts.detectedLanguage ?? "auto"}).
+
+${getVibeGuidance(opts.vibe)}
+
+${getCaptionLanguageRules(opts.captionLanguage, opts.detectedLanguage)}
+${telemetryBlock}${visualBlock}
+EDITING RULES:
 1. Fillers: Detect BOTH English fillers ("um", "uh", "erm", "hmm", "like", "you know", "I mean") AND Hinglish fillers ("matlab", "toh na", "basically", "arre", "yaar", "woh"). Mark filler spans in "removed_fillers".
 2. Retakes: When a sentence or phrase is repeated or restarted, KEEP ONLY the LAST confident take and place every earlier failed/repeated take inside "removed_retakes" with a short reason.
-3. keep_segments: Return sorted, non-overlapping [start, end] spans inside [0, ${durationSec.toFixed(2)}] that remain after removing retakes and fillers (keep crisp pauses <= 0.35s for natural rhythm).
-4. captions: Short punchy creator captions (3-6 words per cue) covering the kept speech, with accurate word-level timestamps copied from the transcript.
-5. zoom_points: 2-6 subtle punch-in zoom moments (scale 1.08-1.18, duration 1.5-3.0s) on hooks, numbers, or emphasis words.
-6. hook_text: One bold 5-9 word on-screen opening hook.
+3. keep_segments: Return sorted, non-overlapping [start, end] spans inside [0, ${opts.durationSec.toFixed(2)}] that remain after removing retakes and fillers. Cross-check silenceGaps and motionResets so cuts land cleanly.
+4. captions: Short punchy creator captions covering the kept speech, with accurate word-level timestamps copied from the transcript and strictly obeying the CAPTION LANGUAGE LOCK above.
+5. zoom_points: 2-6 punch-in zoom moments aligned to energyPeaks, visual framing cues, hooks, numbers, or emphasis words.
+6. hook_text: One bold 5-9 word on-screen opening hook matching the caption language lock.
 7. copy_pack: 3 viral titles, 1 tight social caption, and 5-8 relevant hashtags (no duplicates).
+8. normalizedWords (optional): Only include words that need script normalization or typo fixes, referencing their exact 0-based [#index] from the transcript. Omit or return [] if none needed.
 
 Return STRICT JSON ONLY matching this exact schema (no markdown fences, no commentary):
 {
@@ -568,27 +699,72 @@ Return STRICT JSON ONLY matching this exact schema (no markdown fences, no comme
   "captions": [{ "start": number, "end": number, "text": string, "words": [{ "word": string, "start": number, "end": number }] }],
   "zoom_points": [{ "time": number, "scale": number, "duration": number, "reason": string }],
   "hook_text": string,
-  "copy_pack": { "titles": [string], "caption": string, "hashtags": [string] }
+  "copy_pack": { "titles": [string], "caption": string, "hashtags": [string] },
+  "normalizedWords": [{ "index": number, "text": string }]
 }
 
 TRANSCRIPT:
-${compactTranscript}`;
+${opts.compactTranscript}`;
+}
+
+/** Strip any potential key/token fragments and collapse whitespace for safe logging. */
+function safeErrorSnippet(raw: string): string {
+  return raw
+    .replace(/(gsk_|AIza|sk-or-|sb_)[A-Za-z0-9_-]+/g, "[REDACTED]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+}
+
+async function readSafeErrorBody(res: Response): Promise<string> {
+  try {
+    const txt = await res.text();
+    try {
+      const json = JSON.parse(txt) as { error?: { message?: string } | string; message?: string };
+      const msg =
+        typeof json.error === "string"
+          ? json.error
+          : typeof json.error?.message === "string"
+            ? json.error.message
+            : typeof json.message === "string"
+              ? json.message
+              : txt;
+      return safeErrorSnippet(msg);
+    } catch {
+      return safeErrorSnippet(txt);
+    }
+  } catch {
+    return "unreadable_body";
+  }
 }
 
 async function runGroqWhisper(
   groqKey: string,
   audio: Blob,
   fileName: string,
-  language?: string
+  captionLanguage: CaptionLanguage,
+  legacyLanguage?: string
 ): Promise<WhisperResult> {
+  const bytes = await audio.arrayBuffer();
+  const safeBlob = new Blob([bytes], { type: audio.type || "audio/wav" });
   const form = new FormData();
-  form.append("file", audio, fileName || "audio.wav");
+  form.append("file", safeBlob, fileName || "audio.wav");
   form.append("model", "whisper-large-v3-turbo");
   form.append("response_format", "verbose_json");
   form.append("timestamp_granularities[]", "word");
   form.append("timestamp_granularities[]", "segment");
-  if (language && language !== "auto") {
-    form.append("language", language);
+
+  // Strictly use /audio/transcriptions (never /audio/translations).
+  if (captionLanguage === "en") {
+    form.append("language", "en");
+  } else if (captionLanguage === "hi") {
+    form.append("language", "hi");
+  } else if (captionLanguage === "hinglish") {
+    // Omit language so Whisper doesn't force English translation; guide Romanized Hinglish via prompt.
+    form.append("prompt", "Hinglish conversation, jaise bhai dekho ye video ekdum clean hai.");
+  } else if (legacyLanguage && legacyLanguage !== "auto") {
+    form.append("language", legacyLanguage);
   }
 
   const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
@@ -598,7 +774,9 @@ async function runGroqWhisper(
   });
 
   if (!res.ok) {
-    throw new Error(`groq_whisper_${res.status}`);
+    const detail = await readSafeErrorBody(res);
+    console.error(JSON.stringify({ event: "provider_error", provider: "groq-whisper", status: res.status, detail }));
+    throw new Error(`groq-whisper:${res.status}`);
   }
 
   const raw = (await res.json()) as {
@@ -641,29 +819,61 @@ async function runGroqWhisper(
   };
 }
 
-async function callGeminiFlash(apiKey: string, prompt: string): Promise<AIBlueprint> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+async function callGemini(
+  apiKey: string,
+  model: string,
+  prompt: string,
+  contactSheetBase64?: string
+): Promise<AIBlueprint> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+    { text: prompt },
+  ];
+  if (contactSheetBase64) {
+    parts.push({
+      inlineData: {
+        mimeType: "image/jpeg",
+        data: contactSheetBase64,
+      },
+    });
+  }
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
     body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      contents: [{ role: "user", parts }],
       generationConfig: {
         responseMimeType: "application/json",
         temperature: 0.2,
       },
     }),
   });
-  if (!res.ok) throw new Error(`gemini_${res.status}`);
+  if (!res.ok) {
+    const detail = await readSafeErrorBody(res);
+    console.error(JSON.stringify({ event: "provider_error", provider: model, status: res.status, detail }));
+    throw new Error(`${model}:${res.status}`);
+  }
   const data = (await res.json()) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
   };
   const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error("gemini_empty");
-  return AIBlueprintSchema.parse(extractJsonObject(text));
+  if (!text) {
+    throw new Error(`${model}:empty`);
+  }
+  try {
+    return AIBlueprintSchema.parse(extractJsonObject(text));
+  } catch (e) {
+    const detail = safeErrorSnippet(e instanceof Error ? e.message : "schema_error");
+    console.error(JSON.stringify({ event: "provider_schema_error", provider: model, detail }));
+    throw new Error(`${model}:invalid_schema`);
+  }
 }
 
 async function callOpenAICompatible(
+  providerTag: string,
   url: string,
   apiKey: string,
   model: string,
@@ -687,13 +897,23 @@ async function callOpenAICompatible(
       ],
     }),
   });
-  if (!res.ok) throw new Error(`llm_${res.status}`);
+  if (!res.ok) {
+    const detail = await readSafeErrorBody(res);
+    console.error(JSON.stringify({ event: "provider_error", provider: providerTag, status: res.status, detail }));
+    throw new Error(`${providerTag}:${res.status}`);
+  }
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   const text = data.choices?.[0]?.message?.content;
-  if (!text) throw new Error("llm_empty");
-  return AIBlueprintSchema.parse(extractJsonObject(text));
+  if (!text) throw new Error(`${providerTag}:empty`);
+  try {
+    return AIBlueprintSchema.parse(extractJsonObject(text));
+  } catch (e) {
+    const detail = safeErrorSnippet(e instanceof Error ? e.message : "schema_error");
+    console.error(JSON.stringify({ event: "provider_schema_error", provider: providerTag, detail }));
+    throw new Error(`${providerTag}:invalid_schema`);
+  }
 }
 
 async function runMasterLLMChain(
@@ -703,36 +923,60 @@ async function runMasterLLMChain(
     openRouterKey: string | null;
     cerebrasKey: string | null;
   },
-  prompt: string
+  prompt: string,
+  contactSheetBase64?: string
 ): Promise<{ blueprint: AIBlueprint; provider: string }> {
   const attempts: Array<{ name: string; run: () => Promise<AIBlueprint> }> = [];
 
+  // 1) Current active Gemini Flash models (multimodal when contactSheetBase64 is provided)
   if (keys.geminiKey) {
     const k = keys.geminiKey;
-    attempts.push({ name: "gemini-flash", run: () => callGeminiFlash(k, prompt) });
+    attempts.push({
+      name: "gemini-3.5-flash-lite",
+      run: () => callGemini(k, "gemini-3.5-flash-lite", prompt, contactSheetBase64),
+    });
+    attempts.push({
+      name: "gemini-3.8-flash",
+      run: () => callGemini(k, "gemini-3.8-flash", prompt, contactSheetBase64),
+    });
   }
+  // 2) Current active Groq JSON-capable models (llama-3.3-70b-versatile retired Aug 2026)
   if (keys.groqKey) {
     const k = keys.groqKey;
     attempts.push({
-      name: "groq-llama-3.3-70b",
+      name: "groq-gpt-oss-120b",
       run: () =>
         callOpenAICompatible(
+          "groq-gpt-oss-120b",
           "https://api.groq.com/openai/v1/chat/completions",
           k,
-          "llama-3.3-70b-versatile",
+          "openai/gpt-oss-120b",
+          prompt
+        ),
+    });
+    attempts.push({
+      name: "groq-qwen3.6-27b",
+      run: () =>
+        callOpenAICompatible(
+          "groq-qwen3.6-27b",
+          "https://api.groq.com/openai/v1/chat/completions",
+          k,
+          "qwen/qwen3.6-27b",
           prompt
         ),
     });
   }
+  // 3) Optional OpenRouter / Cerebras fallbacks
   if (keys.openRouterKey) {
     const k = keys.openRouterKey;
     attempts.push({
       name: "openrouter",
       run: () =>
         callOpenAICompatible(
+          "openrouter",
           "https://openrouter.ai/api/v1/chat/completions",
           k,
-          "meta-llama/llama-3.3-70b-instruct",
+          "openai/gpt-oss-120b",
           prompt,
           { "X-Title": "ZeroCut" }
         ),
@@ -744,9 +988,10 @@ async function runMasterLLMChain(
       name: "cerebras",
       run: () =>
         callOpenAICompatible(
+          "cerebras",
           "https://api.cerebras.ai/v1/chat/completions",
           k,
-          "llama-3.3-70b",
+          "gpt-oss-120b",
           prompt
         ),
     });
@@ -756,17 +1001,18 @@ async function runMasterLLMChain(
     throw new Error("no_llm_providers_configured");
   }
 
-  let lastErr: Error = new Error("all_providers_failed");
+  const reasons: string[] = [];
   for (const attempt of attempts) {
     try {
       const blueprint = await attempt.run();
       return { blueprint, provider: attempt.name };
     } catch (e) {
-      lastErr = e instanceof Error ? e : new Error("provider_error");
-      console.warn(`AI provider ${attempt.name} failed:`, lastErr.message);
+      const msg = e instanceof Error ? e.message : "error";
+      reasons.push(msg);
+      console.warn(JSON.stringify({ event: "llm_fallback", provider: attempt.name, reason: msg }));
     }
   }
-  throw lastErr;
+  throw new Error(reasons.join(" | ") || "all_providers_failed");
 }
 
 app.post("/api/ai/analyze", auth, async (c) => {
@@ -840,7 +1086,42 @@ app.post("/api/ai/analyze", auth, async (c) => {
   }
 
   const languageRaw = form.get("language");
-  const language = typeof languageRaw === "string" && languageRaw.trim() ? languageRaw.trim().slice(0, 12) : undefined;
+  const legacyLanguage = typeof languageRaw === "string" && languageRaw.trim() ? languageRaw.trim().slice(0, 12) : undefined;
+
+  const captionLangRaw = form.get("captionLanguage");
+  const parsedCaptionLang =
+    typeof captionLangRaw === "string"
+      ? CaptionLanguageSchema.safeParse(captionLangRaw.trim().toLowerCase())
+      : null;
+  const captionLanguage: CaptionLanguage = parsedCaptionLang?.success ? parsedCaptionLang.data : "auto";
+
+  const vibeRaw = form.get("vibe");
+  const parsedVibe =
+    typeof vibeRaw === "string"
+      ? DirectorVibeSchema.safeParse(vibeRaw.trim().toLowerCase())
+      : null;
+  const vibe: DirectorVibe = parsedVibe?.success ? parsedVibe.data : "snappy";
+
+  let telemetry: TelemetryInput | undefined;
+  const telemetryRaw = form.get("telemetry");
+  if (typeof telemetryRaw === "string" && telemetryRaw.trim().length > 0 && telemetryRaw.length <= 32_000) {
+    try {
+      const parsedTel = TelemetryInputSchema.safeParse(JSON.parse(telemetryRaw));
+      if (parsedTel.success) telemetry = parsedTel.data;
+    } catch {
+      /* ignore malformed optional telemetry */
+    }
+  }
+
+  let contactSheetBase64: string | undefined;
+  const sheetRaw = form.get("contactSheetBase64");
+  if (typeof sheetRaw === "string") {
+    const cleaned = sheetRaw.trim().replace(/^data:image\/jpeg;base64,/, "");
+    if (cleaned.length > 0 && cleaned.length <= MAX_CONTACT_SHEET_BASE64_CHARS && BASE64_PATTERN.test(cleaned)) {
+      contactSheetBase64 = cleaned;
+    }
+  }
+
   const durationHint = Number(form.get("duration_sec") ?? "0");
   const safeDurationHint = isFinite(durationHint) && durationHint > 0 ? durationHint : 0;
 
@@ -882,15 +1163,32 @@ app.post("/api/ai/analyze", auth, async (c) => {
 
   let audioSec = safeDurationHint;
   let usedProvider = "groq-whisper";
+  let currentStage: "stt" | "llm" = "stt";
 
   try {
-    // 6) Step 1: Groq Whisper STT (English / Hindi / Hinglish word + segment timestamps)
-    const whisper = await runGroqWhisper(sttGroqKey, audioBlob, audioFileName, language);
-    audioSec = whisper.duration || safeDurationHint;
+    // 6) Step 1: Groq Whisper STT (/audio/transcriptions with strict language handling)
+    const whisper = await runGroqWhisper(
+      sttGroqKey,
+      audioBlob,
+      audioFileName,
+      captionLanguage,
+      captionLangRaw === null ? legacyLanguage : undefined
+    );
+    audioSec = whisper.duration || safeDurationHint || telemetry?.duration || 0;
+    currentStage = "llm";
+    usedProvider = "groq-whisper+llm";
 
-    // 7) Step 2: Single Master LLM Call with strict Zod validation & fallback chain
+    // 7) Step 2: Single Master Multimodal LLM Call with strict Zod validation & fallback chain
     const compact = buildCompactTranscript(whisper.words, whisper.segments);
-    const prompt = buildMasterPrompt(compact, Math.max(0.5, audioSec), whisper.language ?? language);
+    const prompt = buildMasterPrompt({
+      compactTranscript: compact,
+      durationSec: Math.max(0.5, audioSec),
+      detectedLanguage: whisper.language ?? legacyLanguage,
+      captionLanguage,
+      vibe,
+      telemetry,
+      hasContactSheet: Boolean(contactSheetBase64),
+    });
 
     const llmKeys = isByok
       ? {
@@ -906,11 +1204,15 @@ app.post("/api/ai/analyze", auth, async (c) => {
           cerebrasKey: c.env.CEREBRAS_API_KEY ?? null,
         };
 
-    const { blueprint, provider } = await runMasterLLMChain(llmKeys, prompt);
+    const { blueprint, provider } = await runMasterLLMChain(llmKeys, prompt, contactSheetBase64);
     usedProvider = `groq-whisper+${provider}${isByok ? ":byok" : ""}`;
 
     // Clamp blueprint segment bounds safely to audio duration
     const maxDur = Math.max(0.5, audioSec);
+    const safeNormalizedWords = blueprint.normalizedWords
+      ?.filter((w) => w.index >= 0 && w.index < whisper.words.length && w.text.trim().length > 0)
+      .map((w) => ({ index: w.index, text: w.text.trim() }));
+
     const normalizedBlueprint: AIBlueprint = {
       ...blueprint,
       keep_segments: blueprint.keep_segments
@@ -933,6 +1235,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       zoom_points: blueprint.zoom_points
         .map((z) => ({ ...z, time: Math.max(0, Math.min(maxDur, z.time)) }))
         .sort((a, b) => a.time - b.time),
+      normalizedWords: safeNormalizedWords && safeNormalizedWords.length > 0 ? safeNormalizedWords : undefined,
     };
 
     await logUsage(c.env, {
@@ -950,7 +1253,9 @@ app.post("/api/ai/analyze", auth, async (c) => {
       byok: isByok,
       creditsRemaining,
       audioSec,
-      language: whisper.language ?? language ?? "auto",
+      language: whisper.language ?? legacyLanguage ?? "auto",
+      captionLanguage,
+      vibe,
       transcript: {
         text: whisper.text,
         segments: whisper.segments,
@@ -959,7 +1264,15 @@ app.post("/api/ai/analyze", auth, async (c) => {
       blueprint: normalizedBlueprint,
     });
   } catch (e) {
-    console.error("ai_analyze failed:", (e as Error).message);
+    const debugReason = safeErrorSnippet(e instanceof Error ? e.message : "unknown_error").slice(0, 220);
+    console.error(
+      JSON.stringify({
+        event: "ai_analyze_failed",
+        stage: currentStage,
+        provider: usedProvider,
+        debugReason,
+      })
+    );
     let refunded = false;
     if (creditDeducted) {
       const refundedBalance = await refundCredit(c.env, userId);
@@ -970,7 +1283,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
     await logUsage(c.env, {
       user_id: userId,
       action: "ai_analyze",
-      provider: usedProvider,
+      provider: `${usedProvider}:err(${currentStage})`,
       audio_sec: Math.round(audioSec * 100) / 100,
       credits_used: 0,
       status: "error",
@@ -980,6 +1293,8 @@ app.post("/api/ai/analyze", auth, async (c) => {
       {
         ok: false,
         error: "ai_unavailable",
+        stage: currentStage,
+        debugReason,
         refunded,
         creditsRemaining,
         fallback: "local_silence",

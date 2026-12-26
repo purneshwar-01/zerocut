@@ -48,6 +48,14 @@ export interface AICopyPack {
   hashtags: string[];
 }
 
+export type CaptionLanguage = "auto" | "en" | "hinglish" | "hi";
+export type DirectorVibe = "snappy" | "clean" | "cinematic" | "calm";
+
+export interface NormalizedWordEntry {
+  index: number;
+  text: string;
+}
+
 export interface AIBlueprint {
   keep_segments: { start: number; end: number }[];
   removed_retakes: { start: number; end: number; reason?: string }[];
@@ -56,6 +64,7 @@ export interface AIBlueprint {
   zoom_points: AIZoomPoint[];
   hook_text: string;
   copy_pack: AICopyPack;
+  normalizedWords?: NormalizedWordEntry[];
 }
 
 export type PacingPresetId = "chill" | "balanced" | "aggressive";

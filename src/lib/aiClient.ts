@@ -2,9 +2,28 @@
    Sends ONLY extracted 16 kHz mono audio (<= 15 MB) — never the video file.
    No provider keys are bundled in frontend code. */
 
-import type { AIBlueprint, AIWordTimestamp, TranscriptSegment } from "./types";
+import type {
+  AIBlueprint,
+  AIWordTimestamp,
+  CaptionLanguage,
+  DirectorVibe,
+  TranscriptSegment,
+} from "./types";
 import type { ExtractedAudio } from "./audioExtract";
+import type { VideoTelemetryResult } from "./videoTelemetry";
 import { hasActiveByok, readByokKeys } from "./byok";
+
+export type AIRequestTelemetry = Omit<
+  VideoTelemetryResult,
+  "thumbnailDataUrl" | "contactSheetBase64"
+>;
+
+export interface AIAnalyzeOptions {
+  captionLanguage?: CaptionLanguage;
+  vibe?: DirectorVibe;
+  telemetry?: AIRequestTelemetry;
+  contactSheetBase64?: string;
+}
 
 export interface AIAnalyzeResponse {
   ok: true;
@@ -13,6 +32,8 @@ export interface AIAnalyzeResponse {
   creditsRemaining: number | null;
   audioSec: number;
   language?: string;
+  captionLanguage?: CaptionLanguage;
+  vibe?: DirectorVibe;
   transcript: {
     text: string;
     segments: TranscriptSegment[];
@@ -50,7 +71,8 @@ export class AIAnalyzeError extends Error {
 export async function requestAIAnalyze(
   audio: ExtractedAudio,
   accessToken: string | null,
-  language?: string
+  language?: string,
+  options?: AIAnalyzeOptions
 ): Promise<AIAnalyzeResponse> {
   const base = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
   if (!base) {
@@ -73,6 +95,18 @@ export async function requestAIAnalyze(
   form.append("duration_sec", String(Math.round(audio.durationSec * 100) / 100));
   if (language && language !== "auto") {
     form.append("language", language);
+  }
+  if (options?.captionLanguage) {
+    form.append("captionLanguage", options.captionLanguage);
+  }
+  if (options?.vibe) {
+    form.append("vibe", options.vibe);
+  }
+  if (options?.telemetry) {
+    form.append("telemetry", JSON.stringify(options.telemetry));
+  }
+  if (options?.contactSheetBase64) {
+    form.append("contactSheetBase64", options.contactSheetBase64);
   }
 
   const headers: Record<string, string> = {
@@ -136,14 +170,46 @@ export async function requestAIAnalyze(
   }
   if (!res.ok || payload.ok !== true) {
     const refunded = payload.refunded === true;
+    const debugReason =
+      typeof payload.debugReason === "string" && payload.debugReason
+        ? ` [${payload.debugReason}]`
+        : "";
     const msg =
       typeof payload.message === "string"
-        ? payload.message
+        ? `${payload.message}${debugReason}`
         : refunded
-          ? "AI providers are temporarily unavailable (credit refunded). Falling back to local silence cutting."
-          : "AI analysis failed. Falling back to local silence cutting.";
+          ? `AI providers are temporarily unavailable (credit refunded).${debugReason}`
+          : `AI analysis failed.${debugReason}`;
     throw new AIAnalyzeError("ai_unavailable", msg, res.status, refunded);
   }
 
-  return payload as unknown as AIAnalyzeResponse;
+  const response = payload as unknown as AIAnalyzeResponse;
+  const normalizedWords = response.blueprint?.normalizedWords;
+  if (Array.isArray(normalizedWords) && normalizedWords.length > 0 && Array.isArray(response.transcript?.words)) {
+    const updatedWords = response.transcript.words.map((w) => ({ ...w }));
+    for (const entry of normalizedWords) {
+      if (
+        typeof entry?.index === "number" &&
+        Number.isInteger(entry.index) &&
+        entry.index >= 0 &&
+        entry.index < updatedWords.length &&
+        typeof entry.text === "string" &&
+        entry.text.trim().length > 0
+      ) {
+        updatedWords[entry.index] = {
+          ...updatedWords[entry.index],
+          word: entry.text.trim(),
+        };
+      }
+    }
+    return {
+      ...response,
+      transcript: {
+        ...response.transcript,
+        words: updatedWords,
+      },
+    };
+  }
+
+  return response;
 }
