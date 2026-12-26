@@ -774,17 +774,18 @@ function sanitizeKeyHeader(raw: string | undefined): string | null {
 }
 
 function extractJsonObject(raw: string): unknown {
-  const trimmed = raw.trim();
+  // Strip reasoning tags (<think>...</think>) and markdown code fences before parsing
+  const stripped = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/```(?:json)?\s*([\s\S]*?)```/gi, "$1")
+    .trim();
   try {
-    return JSON.parse(trimmed);
+    return JSON.parse(stripped);
   } catch {
-    // Strip markdown code fences if a fallback model wrapped JSON
-    const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fence?.[1]) return JSON.parse(fence[1].trim());
-    const start = trimmed.indexOf("{");
-    const end = trimmed.lastIndexOf("}");
+    const start = stripped.indexOf("{");
+    const end = stripped.lastIndexOf("}");
     if (start >= 0 && end > start) {
-      return JSON.parse(trimmed.slice(start, end + 1));
+      return JSON.parse(stripped.slice(start, end + 1));
     }
     throw new Error("invalid_json");
   }
@@ -1029,20 +1030,36 @@ async function callGemini(
       },
     });
   }
-  const res = await fetch(url, {
+  const reqBody = JSON.stringify({
+    contents: [{ role: "user", parts }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.2,
+    },
+  });
+
+  let res = await fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "x-goog-api-key": apiKey,
     },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts }],
-      generationConfig: {
-        responseMimeType: "application/json",
-        temperature: 0.2,
-      },
-    }),
+    body: reqBody,
   });
+
+  // Smart single retry on transient Gemini 503 overload or 429 throttle
+  if (res.status === 503 || res.status === 429) {
+    await new Promise((r) => setTimeout(r, 900));
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: reqBody,
+    });
+  }
+
   if (!res.ok) {
     const detail = await readSafeErrorBody(res);
     console.error(JSON.stringify({ event: "provider_error", provider: model, status: res.status, detail }));
@@ -1070,25 +1087,44 @@ async function callOpenAICompatible(
   apiKey: string,
   model: string,
   prompt: string,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  isGroq = false
 ): Promise<AIBlueprint> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      ...(extraHeaders ?? {}),
-    },
-    body: JSON.stringify({
+  const send = async (useResponseFormat: boolean) => {
+    const body: Record<string, unknown> = {
       model,
       temperature: 0.2,
-      response_format: { type: "json_object" },
       messages: [
         { role: "system", content: "You output strict JSON blueprints only." },
         { role: "user", content: prompt },
       ],
-    }),
-  });
+    };
+    if (isGroq) {
+      body.max_completion_tokens = 4096;
+    }
+    if (useResponseFormat) {
+      body.response_format = { type: "json_object" };
+    }
+    return fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        ...(extraHeaders ?? {}),
+      },
+      body: JSON.stringify(body),
+    });
+  };
+
+  let res = await send(true);
+
+  // If Groq rejects response_format: json_object with HTTP 400, retry once without it
+  if (isGroq && res.status === 400) {
+    const firstDetail = await readSafeErrorBody(res);
+    console.warn(JSON.stringify({ event: "groq_retry_no_response_format", provider: providerTag, detail: firstDetail }));
+    res = await send(false);
+  }
+
   if (!res.ok) {
     const detail = await readSafeErrorBody(res);
     console.error(JSON.stringify({ event: "provider_error", provider: providerTag, status: res.status, detail }));
@@ -1108,6 +1144,103 @@ async function callOpenAICompatible(
   }
 }
 
+const GROQ_NON_CHAT_RE = /whisper|guard|orpheus|tts|safeguard|embed|vision|audio|playai|compound/i;
+
+/** Query Groq's active /models list (cached 6h in caches.default) to self-heal model renames. */
+async function discoverActiveGroqModel(
+  groqKey: string,
+  triedModels: Set<string>,
+  waitUntil?: (p: Promise<unknown>) => void
+): Promise<string | null> {
+  const cacheReq = new Request("https://groq-models-cache.zerocut.internal/v1/models", { method: "GET" });
+  const cache = caches.default;
+  let models: string[] = [];
+
+  const hit = await cache.match(cacheReq);
+  if (hit) {
+    try {
+      const parsed = (await hit.json()) as { ids?: string[] };
+      if (Array.isArray(parsed.ids)) models = parsed.ids;
+    } catch {
+      /* ignore corrupt cache */
+    }
+  }
+
+  if (models.length === 0) {
+    try {
+      const res = await fetch("https://api.groq.com/openai/v1/models", {
+        headers: { Authorization: `Bearer ${groqKey}` },
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { data?: Array<{ id?: string; active?: boolean }> };
+      models = (data.data ?? [])
+        .filter((m) => typeof m.id === "string" && m.id.length > 0 && m.active !== false && !GROQ_NON_CHAT_RE.test(m.id))
+        .map((m) => m.id!);
+      if (models.length > 0) {
+        const cacheResp = new Response(JSON.stringify({ ids: models }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "public, max-age=21600",
+          },
+        });
+        if (waitUntil) waitUntil(cache.put(cacheReq, cacheResp));
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return models.find((id) => !triedModels.has(id)) ?? null;
+}
+
+function buildDeterministicFallbackBlueprint(
+  audioSec: number,
+  telemetry?: TelemetryInput
+): AIBlueprint {
+  const maxDur = Math.max(0.5, audioSec);
+  const gaps = (telemetry?.silenceGaps ?? [])
+    .filter((g) => g.end > g.start && g.start < maxDur)
+    .sort((a, b) => a.start - b.start);
+
+  const keep_segments: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  for (const g of gaps) {
+    const gs = Math.max(cursor, Math.min(maxDur, g.start));
+    const ge = Math.max(gs, Math.min(maxDur, g.end));
+    if (gs - cursor > 0.15) {
+      keep_segments.push({ start: Math.round(cursor * 100) / 100, end: Math.round(gs * 100) / 100 });
+    }
+    cursor = ge;
+  }
+  if (maxDur - cursor > 0.15) {
+    keep_segments.push({ start: Math.round(cursor * 100) / 100, end: Math.round(maxDur * 100) / 100 });
+  }
+  if (keep_segments.length === 0) {
+    keep_segments.push({ start: 0, end: Math.round(maxDur * 100) / 100 });
+  }
+
+  const zoom_points = (telemetry?.energyPeaks ?? [])
+    .slice(0, 4)
+    .map((p) => ({
+      time: Math.max(0, Math.min(maxDur, p.time)),
+      scale: 1.12,
+      duration: 2.0,
+      reason: "Vocal energy peak",
+    }))
+    .sort((a, b) => a.time - b.time);
+
+  return {
+    keep_segments,
+    removed_retakes: [],
+    removed_fillers: [],
+    captions: [],
+    zoom_points,
+    hook_text: "",
+    copy_pack: { titles: [], caption: "", hashtags: [] },
+  };
+}
+
 async function runMasterLLMChain(
   keys: {
     geminiKey: string | null;
@@ -1116,9 +1249,15 @@ async function runMasterLLMChain(
     cerebrasKey: string | null;
   },
   prompt: string,
-  contactSheetBase64?: string
+  contactSheetBase64?: string,
+  waitUntil?: (p: Promise<unknown>) => void
 ): Promise<{ blueprint: AIBlueprint; provider: string }> {
-  const attempts: Array<{ name: string; run: () => Promise<AIBlueprint> }> = [];
+  const attempts: Array<{ name: string; groqModel?: string; run: () => Promise<AIBlueprint> }> = [];
+  const groqHardcoded = [
+    { name: "groq-gpt-oss-120b", model: "openai/gpt-oss-120b" },
+    { name: "groq-qwen3.8-27b", model: "qwen/qwen3.8-27b" },
+    { name: "groq-gpt-oss-20b", model: "openai/gpt-oss-20b" },
+  ];
 
   // 1) Current active Gemini Flash models (multimodal when contactSheetBase64 is provided)
   if (keys.geminiKey) {
@@ -1132,31 +1271,25 @@ async function runMasterLLMChain(
       run: () => callGemini(k, "gemini-3.8-flash", prompt, contactSheetBase64),
     });
   }
-  // 2) Current active Groq JSON-capable models (llama-3.3-70b-versatile retired Aug 2026)
+  // 2) Current live Groq chat models with max_completion_tokens + 400 response_format retry
   if (keys.groqKey) {
     const k = keys.groqKey;
-    attempts.push({
-      name: "groq-gpt-oss-120b",
-      run: () =>
-        callOpenAICompatible(
-          "groq-gpt-oss-120b",
-          "https://api.groq.com/openai/v1/chat/completions",
-          k,
-          "openai/gpt-oss-120b",
-          prompt
-        ),
-    });
-    attempts.push({
-      name: "groq-qwen3.6-27b",
-      run: () =>
-        callOpenAICompatible(
-          "groq-qwen3.6-27b",
-          "https://api.groq.com/openai/v1/chat/completions",
-          k,
-          "qwen/qwen3.6-27b",
-          prompt
-        ),
-    });
+    for (const g of groqHardcoded) {
+      attempts.push({
+        name: g.name,
+        groqModel: g.model,
+        run: () =>
+          callOpenAICompatible(
+            g.name,
+            "https://api.groq.com/openai/v1/chat/completions",
+            k,
+            g.model,
+            prompt,
+            undefined,
+            true
+          ),
+      });
+    }
   }
   // 3) Optional OpenRouter / Cerebras fallbacks
   if (keys.openRouterKey) {
@@ -1194,16 +1327,52 @@ async function runMasterLLMChain(
   }
 
   const reasons: string[] = [];
+  const groqTried = new Set<string>();
+  let groqNotFoundCount = 0;
+  let groqTotalCount = 0;
+
   for (const attempt of attempts) {
+    if (attempt.groqModel) {
+      groqTried.add(attempt.groqModel);
+      groqTotalCount++;
+    }
     try {
       const blueprint = await attempt.run();
       return { blueprint, provider: attempt.name };
     } catch (e) {
       const msg = e instanceof Error ? e.message : "error";
       reasons.push(msg);
+      if (attempt.groqModel && /:404\b/i.test(msg)) {
+        groqNotFoundCount++;
+      }
       console.warn(JSON.stringify({ event: "llm_fallback", provider: attempt.name, reason: msg }));
     }
   }
+
+  // Self-healing Groq discovery if all hardcoded Groq models returned 404
+  if (keys.groqKey && groqTotalCount > 0 && groqNotFoundCount === groqTotalCount) {
+    const discovered = await discoverActiveGroqModel(keys.groqKey, groqTried, waitUntil);
+    if (discovered) {
+      const tag = `groq-auto(${discovered})`;
+      try {
+        const blueprint = await callOpenAICompatible(
+          tag,
+          "https://api.groq.com/openai/v1/chat/completions",
+          keys.groqKey,
+          discovered,
+          prompt,
+          undefined,
+          true
+        );
+        return { blueprint, provider: tag };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "error";
+        reasons.push(msg);
+        console.warn(JSON.stringify({ event: "llm_fallback", provider: tag, reason: msg }));
+      }
+    }
+  }
+
   throw new Error(reasons.join(" | ") || "all_providers_failed");
 }
 
@@ -1391,6 +1560,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
   let audioSec = safeDurationHint;
   let usedProvider = "groq-whisper";
   let currentStage: "stt" | "llm" = "stt";
+  let lastWhisper: WhisperResult | null = null;
 
   try {
     // 6) Step 1: Groq Whisper STT (/audio/transcriptions with strict language handling)
@@ -1401,6 +1571,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       captionLanguage,
       captionLangRaw === null ? legacyLanguage : undefined
     );
+    lastWhisper = whisper;
     audioSec = whisper.duration || safeDurationHint || telemetry?.duration || 0;
     currentStage = "llm";
     usedProvider = "groq-whisper+llm";
@@ -1431,7 +1602,12 @@ app.post("/api/ai/analyze", auth, async (c) => {
           cerebrasKey: c.env.CEREBRAS_API_KEY ?? null,
         };
 
-    const { blueprint, provider } = await runMasterLLMChain(llmKeys, prompt, contactSheetBase64);
+    const { blueprint, provider } = await runMasterLLMChain(
+      llmKeys,
+      prompt,
+      contactSheetBase64,
+      (p) => c.executionCtx.waitUntil(p)
+    );
     usedProvider = `groq-whisper+${provider}${isByok ? ":byok" : ""}`;
 
     // Clamp blueprint segment bounds safely to audio duration
@@ -1533,6 +1709,42 @@ app.post("/api/ai/analyze", auth, async (c) => {
       const refundedBalance = await refundCreditAtomic(c.env, userId);
       refunded = refundedBalance !== null;
       if (refundedBalance !== null) creditsRemaining = refundedBalance;
+    }
+
+    // Graceful deterministic fallback: if Whisper succeeded with words, return 200
+    // with full transcript + energy-peak zooms/silence segments so the user is never blocked.
+    if (currentStage === "llm" && lastWhisper && lastWhisper.words.length > 0) {
+      const fallbackBlueprint = buildDeterministicFallbackBlueprint(audioSec, telemetry);
+      await logUsage(c.env, {
+        user_id: userId,
+        action: "ai_analyze",
+        provider: "local-fallback",
+        audio_sec: Math.round(audioSec * 100) / 100,
+        credits_used: 0,
+        status: "ok",
+        ip_hash: ipHash || undefined,
+      });
+
+      return c.json({
+        ok: true,
+        degraded: true,
+        provider: "local-fallback",
+        debugReason,
+        refunded,
+        byok: isByok,
+        isLifetime: access.isLifetime,
+        creditsRemaining,
+        audioSec,
+        language: lastWhisper.language ?? legacyLanguage ?? "auto",
+        captionLanguage,
+        vibe,
+        transcript: {
+          text: lastWhisper.text,
+          segments: lastWhisper.segments,
+          words: lastWhisper.words,
+        },
+        blueprint: fallbackBlueprint,
+      });
     }
 
     await logUsage(c.env, {
