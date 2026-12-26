@@ -275,7 +275,7 @@ create or replace function public.grant_initial_free_credits(
   p_user_id uuid,
   p_canonical_email text,
   p_ip_hash text,
-  p_initial_credits int default 3,
+  p_initial_credits int default 1,
   p_max_per_ip int default 2
 )
 returns int
@@ -289,7 +289,7 @@ declare
   v_ip text := nullif(trim(coalesce(p_ip_hash, '')), '');
   v_email_exists boolean := false;
   v_ip_count int := 0;
-  v_initial int := greatest(0, coalesce(p_initial_credits, 3));
+  v_initial int := greatest(0, coalesce(p_initial_credits, 1));
   v_max_ip int := greatest(1, coalesce(p_max_per_ip, 2));
 begin
   select balance into v_existing_balance

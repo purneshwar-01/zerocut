@@ -5,7 +5,7 @@ import { useState } from "react";
 const QA: [string, string][] = [
   [
     "What do I get for free?",
-    "Signing in with Google unlocks ZeroCut Studio with 3 free AI Magic Cuts (no credit card required), including retake and filler removal, kinetic multilingual captions, auto punch-in zooms, Studio Audio polish, and your ready-to-post Copy Pack. Built for solo creators — simple plans coming soon.",
+    "Signing in with Google unlocks ZeroCut Studio with 1 free AI Magic Cut (no credit card required), including retake and filler removal, kinetic multilingual captions, auto punch-in zooms, Studio Audio polish, and your ready-to-post Copy Pack. Built for solo creators — simple plans coming soon.",
   ],
   [
     "Does my raw video get uploaded?",

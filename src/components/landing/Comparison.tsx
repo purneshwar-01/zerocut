@@ -1,7 +1,7 @@
 export default function Comparison() {
   const rows: [string, string, string][] = [
-    ["Pricing model", "Pricey monthly subscriptions", "Start free with 3 edits"],
-    ["Free AI Magic Cuts", "Trial wall or card required", "3 free on Google sign-in"],
+    ["Pricing model", "Pricey monthly subscriptions", "Start free with 1 edit"],
+    ["Free AI Magic Cuts", "Trial wall or card required", "1 free on Google sign-in"],
     ["Raw video privacy", "Full raw shoot uploaded", "Stays private on your device"],
     ["Export speed", "Slow cloud render queue", "Fast MP4 export"],
     ["Platform", "Often iOS or desktop-locked", "Any modern browser + Android-ready"],

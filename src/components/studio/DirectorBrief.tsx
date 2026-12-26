@@ -99,11 +99,11 @@ export default function DirectorBrief() {
         ? creditsLeft <= 0
           ? "0 free edits left"
           : `1 credit per AI edit · ${creditsLeft} left`
-        : "1 credit per AI edit · 3 free on sign-in";
+        : "1 credit per AI edit · 1 free on sign-in";
 
   const handleAutoEditClick = () => {
     if (outOfCredits) {
-      openUpgrade("You've used all 3 free AI edits. Upgrade to continue auto-editing.");
+      openUpgrade("You've used your free AI edit. Upgrade to continue auto-editing.");
       return;
     }
     void runDirectorAutoEdit();

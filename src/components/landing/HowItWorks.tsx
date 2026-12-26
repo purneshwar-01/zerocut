@@ -9,7 +9,7 @@ const STEPS = [
     n: "02",
     title: "AI Magic Cut + Preset Vibes",
     body: "Strip dead air, filler words, and repeated retakes in one click. Switch instantly between Clean Creator, Fast Hormozi, Podcast Chill, or UGC Ad.",
-    tag: "3 free AI cuts",
+    tag: "1 free AI cut",
   },
   {
     n: "03",
@@ -30,7 +30,7 @@ export default function HowItWorks() {
           </h2>
           <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
             Typical AI video editors lock creators into slow queues and steep subscriptions. ZeroCut
-            is built for solo creators — start free with 3 edits, simple plans coming soon.
+            is built for solo creators — start free with 1 edit, simple plans coming soon.
           </p>
         </div>
         <div className="mt-16 grid md:grid-cols-3 gap-6">

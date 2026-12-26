@@ -61,7 +61,7 @@ export default function Studio() {
           </h1>
 
           <p className="text-dune-600 text-sm mt-3 leading-relaxed">
-            Includes <strong className="text-ink">3 Free AI Magic Cuts</strong> · No credit card required.
+            Includes <strong className="text-ink">1 Free AI Magic Cut</strong> · No credit card required.
             Your video stays on your device.
           </p>
 

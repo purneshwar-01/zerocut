@@ -26,12 +26,14 @@ IP_HASH_SALT=your-random-ip-hash-salt
 # AI provider secrets (Phase 2 — set via `wrangler secret put <NAME>` in prod)
 # NEVER commit real keys or expose them to the frontend.
 GROQ_API_KEY=your-groq-api-key
+DEEPGRAM_API_KEY=your-deepgram-api-key
 GEMINI_API_KEY=your-gemini-api-key
 OPENROUTER_API_KEY=your-openrouter-api-key
 CEREBRAS_API_KEY=your-cerebras-api-key
 
-# Pexels B-Roll stock search secret (Sprint 2B — set via `wrangler secret put PEXELS_API_KEY`)
+# B-Roll stock search secrets (Sprint 2B/2C — set via `wrangler secret put <NAME>`)
 PEXELS_API_KEY=your-pexels-api-key
+PIXABAY_API_KEY=your-pixabay-api-key
 
 # Billing & webhook secrets (Phase 5 — server-only!)
 RAZORPAY_KEY_ID=your-razorpay-key-id

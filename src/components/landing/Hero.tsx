@@ -7,7 +7,7 @@ export default function Hero() {
       <div className="max-w-6xl mx-auto text-center">
         <div className="inline-flex items-center gap-2.5 tag px-4 py-2 text-[13px] text-ink mb-8">
           <span className="w-2.5 h-2.5 rounded-full bg-keep" />
-          3 Free AI Magic Cuts · No credit card required
+          1 Free AI Magic Cut · No credit card required
         </div>
 
         <h1 className="font-display font-extrabold leading-[0.95] text-[3.2rem] sm:text-7xl md:text-[6.2rem]">
@@ -37,7 +37,7 @@ export default function Hero() {
 
         <div className="mt-14 grid sm:grid-cols-3 gap-4 max-w-3xl mx-auto">
           {[
-            ["3 Free", "AI Magic Cuts on sign-in"],
+            ["1 Free", "AI Magic Cut on sign-in"],
             ["1-Click", "Cuts, Captions & Zooms"],
             ["4K MP4", "Fast Watermark-Free Export"],
           ].map(([big, small]) => (

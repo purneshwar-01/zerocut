@@ -23,10 +23,13 @@ interface Bindings {
   OWNER_EMAILS?: string;
   IP_HASH_SALT?: string;
   GROQ_API_KEY?: string;
+  DEEPGRAM_API_KEY?: string;
   GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   CEREBRAS_API_KEY?: string;
   PEXELS_API_KEY?: string;
+  PIXABAY_API_KEY?: string;
+  AI?: { run: (model: string, input: Record<string, unknown>) => Promise<unknown> };
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
@@ -344,7 +347,7 @@ async function grantInitialFreeCredits(
       p_user_id: userId,
       p_canonical_email: canonicalEmail,
       p_ip_hash: ipHash,
-      p_initial_credits: 3,
+      p_initial_credits: 1,
       p_max_per_ip: 2,
     }),
   });
@@ -1012,6 +1015,233 @@ async function runGroqWhisper(
   };
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function buildSegmentsFromWords(words: WhisperWord[]): WhisperSegment[] {
+  const segments: WhisperSegment[] = [];
+  let buf: WhisperWord[] = [];
+  const flush = () => {
+    if (buf.length === 0) return;
+    segments.push({
+      start: buf[0].start,
+      end: Math.max(buf[0].start, buf[buf.length - 1].end),
+      text: buf.map((w) => w.word).join(" ").trim(),
+    });
+    buf = [];
+  };
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (buf.length > 0 && w.start - buf[buf.length - 1].end > 0.8) flush();
+    buf.push(w);
+    if (buf.length >= 12 || /[.!?।]$/.test(w.word)) flush();
+  }
+  flush();
+  return segments;
+}
+
+async function runDeepgramNova3(
+  deepgramKey: string,
+  audio: Blob,
+  captionLanguage: CaptionLanguage
+): Promise<WhisperResult> {
+  const dgLang = captionLanguage === "en" ? "en" : captionLanguage === "hi" ? "hi" : "multi";
+  const url = `https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&language=${dgLang}`;
+  const bytes = await audio.arrayBuffer();
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Token ${deepgramKey}`,
+      "Content-Type": audio.type || "audio/wav",
+    },
+    body: bytes,
+  });
+
+  if (!res.ok) {
+    const detail = await readSafeErrorBody(res);
+    console.error(JSON.stringify({ event: "provider_error", provider: "deepgram-nova-3", status: res.status, detail }));
+    throw new Error(`deepgram-nova-3:${res.status}`);
+  }
+
+  const raw = (await res.json()) as {
+    metadata?: { duration?: number };
+    results?: {
+      channels?: Array<{
+        detected_language?: string;
+        alternatives?: Array<{
+          transcript?: string;
+          words?: Array<{ word?: string; punctuated_word?: string; start?: number; end?: number }>;
+        }>;
+      }>;
+    };
+  };
+
+  const ch = raw.results?.channels?.[0];
+  const alt = ch?.alternatives?.[0];
+  const words: WhisperWord[] = (alt?.words ?? [])
+    .map((w) => {
+      const text = (w.punctuated_word ?? w.word ?? "").trim();
+      const start = typeof w.start === "number" ? Math.max(0, w.start) : 0;
+      const end = typeof w.end === "number" ? Math.max(start, w.end) : start;
+      return { word: text, start, end };
+    })
+    .filter((w) => w.word.length > 0);
+
+  const segments = buildSegmentsFromWords(words);
+  const inferredDuration =
+    typeof raw.metadata?.duration === "number" && raw.metadata.duration > 0
+      ? raw.metadata.duration
+      : words[words.length - 1]?.end ?? 0;
+
+  return {
+    duration: inferredDuration,
+    language: ch?.detected_language ?? (dgLang === "multi" ? undefined : dgLang),
+    text: (alt?.transcript ?? "").trim() || words.map((w) => w.word).join(" "),
+    words,
+    segments,
+  };
+}
+
+async function runWorkersAiWhisper(
+  ai: NonNullable<Bindings["AI"]>,
+  audio: Blob,
+  captionLanguage: CaptionLanguage
+): Promise<WhisperResult> {
+  const bytes = new Uint8Array(await audio.arrayBuffer());
+  const input: Record<string, unknown> = { audio: bytesToBase64(bytes) };
+  if (captionLanguage === "en") input.language = "en";
+  else if (captionLanguage === "hi") input.language = "hi";
+
+  const raw = (await ai.run("@cf/openai/whisper-large-v3-turbo", input)) as {
+    text?: string;
+    words?: Array<{ word?: string; start?: number; end?: number }>;
+    segments?: Array<{ start?: number; end?: number; text?: string }>;
+    vtt?: string;
+  };
+
+  let words: WhisperWord[] = (raw.words ?? [])
+    .filter((w) => typeof w.word === "string" && typeof w.start === "number" && typeof w.end === "number")
+    .map((w) => ({
+      word: w.word!.trim(),
+      start: Math.max(0, w.start!),
+      end: Math.max(w.start!, w.end!),
+    }))
+    .filter((w) => w.word.length > 0);
+
+  const segments: WhisperSegment[] = (raw.segments ?? [])
+    .filter((s) => typeof s.text === "string" && typeof s.start === "number" && typeof s.end === "number")
+    .map((s) => ({
+      start: Math.max(0, s.start!),
+      end: Math.max(s.start!, s.end!),
+      text: s.text!.trim(),
+    }))
+    .filter((s) => s.text.length > 0);
+
+  // Evenly interpolate word timestamps across segments when only segment timestamps are returned
+  if (words.length === 0 && segments.length > 0) {
+    for (const seg of segments) {
+      const toks = seg.text.split(/\s+/).filter(Boolean);
+      if (toks.length === 0) continue;
+      const dur = Math.max(0.2, seg.end - seg.start);
+      const step = dur / toks.length;
+      for (let i = 0; i < toks.length; i++) {
+        words.push({
+          word: toks[i],
+          start: Math.round((seg.start + i * step) * 1000) / 1000,
+          end: Math.round((seg.start + (i + 1) * step) * 1000) / 1000,
+        });
+      }
+    }
+  }
+
+  const inferredDuration =
+    segments[segments.length - 1]?.end ?? words[words.length - 1]?.end ?? 0;
+
+  return {
+    duration: inferredDuration,
+    language: captionLanguage === "auto" || captionLanguage === "hinglish" ? undefined : captionLanguage,
+    text: (raw.text ?? "").trim() || words.map((w) => w.word).join(" "),
+    words,
+    segments: segments.length > 0 ? segments : buildSegmentsFromWords(words),
+  };
+}
+
+/** 3-tier auto-failover STT: Groq Whisper -> Deepgram Nova-3 -> Cloudflare Workers AI. */
+async function transcribeWithFailover(params: {
+  groqKey: string | null;
+  deepgramKey: string | null;
+  aiBinding?: Bindings["AI"];
+  audio: Blob;
+  fileName: string;
+  captionLanguage: CaptionLanguage;
+  legacyLanguage?: string;
+}): Promise<WhisperResult & { sttProvider: string }> {
+  const errors: string[] = [];
+
+  // Tier 1: Groq Whisper large-v3-turbo
+  if (params.groqKey) {
+    try {
+      const res = await runGroqWhisper(
+        params.groqKey,
+        params.audio,
+        params.fileName,
+        params.captionLanguage,
+        params.legacyLanguage
+      );
+      if (res.words.length > 0) {
+        return { ...res, sttProvider: "groq-whisper" };
+      }
+      errors.push("groq-whisper:empty_words");
+      console.warn(JSON.stringify({ event: "stt_failover", from: "groq-whisper", reason: "empty_words" }));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "error";
+      errors.push(msg);
+      console.warn(JSON.stringify({ event: "stt_failover", from: "groq-whisper", reason: msg }));
+    }
+  }
+
+  // Tier 2: Deepgram Nova-3
+  if (params.deepgramKey) {
+    try {
+      const res = await runDeepgramNova3(params.deepgramKey, params.audio, params.captionLanguage);
+      if (res.words.length > 0) {
+        return { ...res, sttProvider: "deepgram-nova-3" };
+      }
+      errors.push("deepgram-nova-3:empty_words");
+      console.warn(JSON.stringify({ event: "stt_failover", from: "deepgram-nova-3", reason: "empty_words" }));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "error";
+      errors.push(msg);
+      console.warn(JSON.stringify({ event: "stt_failover", from: "deepgram-nova-3", reason: msg }));
+    }
+  }
+
+  // Tier 3: Cloudflare Workers AI Whisper
+  if (params.aiBinding) {
+    try {
+      const res = await runWorkersAiWhisper(params.aiBinding, params.audio, params.captionLanguage);
+      if (res.words.length > 0) {
+        return { ...res, sttProvider: "cf-ai-whisper" };
+      }
+      errors.push("cf-ai-whisper:empty_words");
+      console.warn(JSON.stringify({ event: "stt_failover", from: "cf-ai-whisper", reason: "empty_words" }));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "error";
+      errors.push(msg);
+      console.warn(JSON.stringify({ event: "stt_failover", from: "cf-ai-whisper", reason: msg }));
+    }
+  }
+
+  throw new Error(errors.join(" | ") || "no_stt_providers_configured");
+}
+
 async function callGemini(
   apiKey: string,
   model: string,
@@ -1291,17 +1521,17 @@ async function runMasterLLMChain(
       });
     }
   }
-  // 3) Optional OpenRouter / Cerebras fallbacks
+  // 3) Optional OpenRouter (:free auto-routed live model) / Cerebras fallbacks
   if (keys.openRouterKey) {
     const k = keys.openRouterKey;
     attempts.push({
-      name: "openrouter",
+      name: "openrouter-free",
       run: () =>
         callOpenAICompatible(
-          "openrouter",
+          "openrouter-free",
           "https://openrouter.ai/api/v1/chat/completions",
           k,
-          "openai/gpt-oss-120b",
+          "openrouter/free",
           prompt,
           { "X-Title": "ZeroCut" }
         ),
@@ -1509,7 +1739,9 @@ app.post("/api/ai/analyze", auth, async (c) => {
 
   const isByok = Boolean(byokGroq);
   const sttGroqKey = isByok ? byokGroq : c.env.GROQ_API_KEY ?? null;
-  if (!sttGroqKey) {
+  const sttDeepgramKey = isByok ? null : c.env.DEEPGRAM_API_KEY ?? null;
+  const sttAiBinding = isByok ? undefined : c.env.AI;
+  if (!sttGroqKey && !sttDeepgramKey && !sttAiBinding) {
     return c.json(
       { ok: false, error: "not_configured", message: "Speech-to-text provider is not configured on the server." },
       503
@@ -1548,7 +1780,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
         {
           ok: false,
           error: "OUT_OF_CREDITS",
-          message: "You've used all 3 free AI edits.",
+          message: "You've used your free AI edit.",
         },
         402
       );
@@ -1563,18 +1795,20 @@ app.post("/api/ai/analyze", auth, async (c) => {
   let lastWhisper: WhisperResult | null = null;
 
   try {
-    // 6) Step 1: Groq Whisper STT (/audio/transcriptions with strict language handling)
-    const whisper = await runGroqWhisper(
-      sttGroqKey,
-      audioBlob,
-      audioFileName,
+    // 6) Step 1: 3-tier auto-failover STT (Groq Whisper -> Deepgram Nova-3 -> Cloudflare Workers AI)
+    const whisper = await transcribeWithFailover({
+      groqKey: sttGroqKey,
+      deepgramKey: sttDeepgramKey,
+      aiBinding: sttAiBinding,
+      audio: audioBlob,
+      fileName: audioFileName,
       captionLanguage,
-      captionLangRaw === null ? legacyLanguage : undefined
-    );
+      legacyLanguage: captionLangRaw === null ? legacyLanguage : undefined,
+    });
     lastWhisper = whisper;
     audioSec = whisper.duration || safeDurationHint || telemetry?.duration || 0;
     currentStage = "llm";
-    usedProvider = "groq-whisper+llm";
+    usedProvider = `${whisper.sttProvider}+llm`;
 
     // 7) Step 2: Single Master Multimodal LLM Call with strict Zod validation & fallback chain
     const compact = buildCompactTranscript(whisper.words, whisper.segments);
@@ -1608,7 +1842,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       contactSheetBase64,
       (p) => c.executionCtx.waitUntil(p)
     );
-    usedProvider = `groq-whisper+${provider}${isByok ? ":byok" : ""}`;
+    usedProvider = `${whisper.sttProvider}+${provider}${isByok ? ":byok" : ""}`;
 
     // Clamp blueprint segment bounds safely to audio duration
     const maxDur = Math.max(0.5, audioSec);
@@ -2166,6 +2400,24 @@ function pickBestPexelsMp4(files: PexelsVideoFile[] | undefined): PexelsVideoFil
 
 const BrollOrientationSchema = z.enum(["portrait", "landscape", "square"]);
 
+interface PixabayVideoVariant {
+  url?: string;
+  width?: number;
+  height?: number;
+  thumbnail?: string;
+}
+
+interface PixabayVideoHit {
+  id?: number;
+  duration?: number;
+  user?: string;
+  videos?: {
+    medium?: PixabayVideoVariant;
+    small?: PixabayVideoVariant;
+    tiny?: PixabayVideoVariant;
+  };
+}
+
 app.get("/api/broll/search", auth, async (c) => {
   const qRaw = (c.req.query("q") ?? "").trim().slice(0, 80);
   if (!qRaw) {
@@ -2176,12 +2428,13 @@ app.get("/api/broll/search", auth, async (c) => {
   const rawPerPage = Number(c.req.query("perPage") ?? "6");
   const perPage = isFinite(rawPerPage) ? Math.max(1, Math.min(8, Math.round(rawPerPage))) : 6;
 
-  const apiKey = c.env.PEXELS_API_KEY?.trim();
-  if (!apiKey) {
+  const pexelsKey = c.env.PEXELS_API_KEY?.trim() || "";
+  const pixabayKey = c.env.PIXABAY_API_KEY?.trim() || "";
+  if (!pexelsKey && !pixabayKey) {
     return c.json({ ok: true, configured: false, items: [] });
   }
 
-  const normalizedKey = `https://broll-cache.zerocut.internal/v1?q=${encodeURIComponent(qRaw.toLowerCase())}&orientation=${orientation}&perPage=${perPage}`;
+  const normalizedKey = `https://broll-cache.zerocut.internal/v2?q=${encodeURIComponent(qRaw.toLowerCase())}&orientation=${orientation}&perPage=${perPage}`;
   const cacheReq = new Request(normalizedKey, { method: "GET" });
   const cache = caches.default;
 
@@ -2197,48 +2450,95 @@ app.get("/api/broll/search", auth, async (c) => {
     });
   }
 
-  const pexelsUrl = `https://api.pexels.com/videos/search?query=${encodeURIComponent(qRaw)}&orientation=${orientation}&per_page=${perPage}&size=medium`;
-  let res: Response;
-  try {
-    res = await fetch(pexelsUrl, {
-      headers: { Authorization: apiKey },
+  type StockOut = {
+    id: string;
+    thumbnail: string;
+    videoUrl: string;
+    width: number;
+    height: number;
+    duration: number;
+    author: string;
+  };
+
+  let items: StockOut[] = [];
+  let source = "pexels";
+
+  // Tier 1: Pexels
+  if (pexelsKey) {
+    try {
+      const pexelsUrl = `https://api.pexels.com/videos/search?query=${encodeURIComponent(qRaw)}&orientation=${orientation}&per_page=${perPage}&size=medium`;
+      const res = await fetch(pexelsUrl, {
+        headers: { Authorization: pexelsKey },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { videos?: PexelsVideoEntry[] };
+        items = (data.videos ?? [])
+          .map((v) => {
+            const best = pickBestPexelsMp4(v.video_files);
+            if (!best?.link || !v.image) return null;
+            return {
+              id: String(v.id ?? best.id ?? ""),
+              thumbnail: v.image,
+              videoUrl: best.link,
+              width: best.width ?? v.width ?? 0,
+              height: best.height ?? v.height ?? 0,
+              duration: typeof v.duration === "number" ? v.duration : 0,
+              author: v.user?.name?.trim() || "Pexels creator",
+            };
+          })
+          .filter((item): item is StockOut => item !== null && item.id.length > 0);
+      } else {
+        const detail = await readSafeErrorBody(res);
+        console.warn(JSON.stringify({ event: "provider_error", provider: "pexels", status: res.status, detail }));
+      }
+    } catch {
+      console.warn(JSON.stringify({ event: "provider_error", provider: "pexels", status: 0, detail: "network_error" }));
+    }
+  }
+
+  // Tier 2: Pixabay auto-failover if Pexels is unconfigured, errored, or returned 0 hits
+  if (items.length === 0 && pixabayKey) {
+    source = "pixabay";
+    try {
+      const pbUrl = `https://pixabay.com/api/videos/?key=${encodeURIComponent(pixabayKey)}&q=${encodeURIComponent(qRaw)}&per_page=${perPage}&safesearch=true`;
+      const res = await fetch(pbUrl);
+      if (res.ok) {
+        const data = (await res.json()) as { hits?: PixabayVideoHit[] };
+        items = (data.hits ?? [])
+          .map((h) => {
+            const variant = h.videos?.medium?.url ? h.videos.medium : h.videos?.small?.url ? h.videos.small : h.videos?.tiny;
+            if (!variant?.url || !h.id) return null;
+            return {
+              id: `pxb-${h.id}`,
+              thumbnail: variant.thumbnail || h.videos?.small?.thumbnail || "",
+              videoUrl: variant.url,
+              width: variant.width ?? 0,
+              height: variant.height ?? 0,
+              duration: typeof h.duration === "number" ? h.duration : 0,
+              author: h.user?.trim() || "Pixabay creator",
+            };
+          })
+          .filter((item): item is StockOut => item !== null && item.videoUrl.startsWith("https://"));
+      } else {
+        const detail = await readSafeErrorBody(res);
+        console.warn(JSON.stringify({ event: "provider_error", provider: "pixabay", status: res.status, detail }));
+      }
+    } catch {
+      console.warn(JSON.stringify({ event: "provider_error", provider: "pixabay", status: 0, detail: "network_error" }));
+    }
+  }
+
+  const body = JSON.stringify({ ok: true, configured: true, source, items });
+  if (items.length > 0) {
+    const cacheResp = new Response(body, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "public, max-age=86400",
+      },
     });
-  } catch {
-    return c.json({ ok: false, error: "upstream_error", message: "Could not reach Pexels." }, 502);
+    c.executionCtx.waitUntil(cache.put(cacheReq, cacheResp.clone()));
   }
-
-  if (!res.ok) {
-    const detail = await readSafeErrorBody(res);
-    console.error(JSON.stringify({ event: "provider_error", provider: "pexels", status: res.status, detail }));
-    return c.json({ ok: false, error: "upstream_error", message: `Pexels returned HTTP ${res.status}.` }, 502);
-  }
-
-  const data = (await res.json()) as { videos?: PexelsVideoEntry[] };
-  const items = (data.videos ?? [])
-    .map((v) => {
-      const best = pickBestPexelsMp4(v.video_files);
-      if (!best?.link || !v.image) return null;
-      return {
-        id: String(v.id ?? best.id ?? ""),
-        thumbnail: v.image,
-        videoUrl: best.link,
-        width: best.width ?? v.width ?? 0,
-        height: best.height ?? v.height ?? 0,
-        duration: typeof v.duration === "number" ? v.duration : 0,
-        author: v.user?.name?.trim() || "Pexels creator",
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null && item.id.length > 0);
-
-  const body = JSON.stringify({ ok: true, configured: true, items });
-  const cacheResp = new Response(body, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "public, max-age=86400",
-    },
-  });
-  c.executionCtx.waitUntil(cache.put(cacheReq, cacheResp.clone()));
 
   return new Response(body, {
     status: 200,
@@ -2249,7 +2549,7 @@ app.get("/api/broll/search", auth, async (c) => {
   });
 });
 
-/* ---------- GET /api/broll/media — CORS-safe Pexels/Vimeo media streaming proxy ---------- */
+/* ---------- GET /api/broll/media — CORS-safe Pexels/Vimeo/Pixabay media streaming proxy ---------- */
 app.get("/api/broll/media", async (c) => {
   const raw = (c.req.query("url") ?? "").trim();
   if (!raw || raw.length > 2048) {
@@ -2266,9 +2566,11 @@ app.get("/api/broll/media", async (c) => {
   const hostAllowed =
     host === "player.vimeo.com" ||
     host === "pexels.com" ||
-    host.endsWith(".pexels.com");
+    host.endsWith(".pexels.com") ||
+    host === "pixabay.com" ||
+    host.endsWith(".pixabay.com");
   if (target.protocol !== "https:" || !hostAllowed) {
-    return c.json({ ok: false, error: "forbidden_host", message: "Only Pexels / Vimeo HTTPS media URLs are allowed." }, 400);
+    return c.json({ ok: false, error: "forbidden_host", message: "Only Pexels / Vimeo / Pixabay HTTPS media URLs are allowed." }, 400);
   }
 
   const upstreamHeaders: Record<string, string> = {};
@@ -2301,4 +2603,20 @@ app.get("/api/broll/media", async (c) => {
   });
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(_event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) {
+    if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return;
+    ctx.waitUntil(
+      fetch(`${env.SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/users?select=id&limit=1`, {
+        headers: supabaseServiceHeaders(env.SUPABASE_SERVICE_ROLE_KEY),
+      })
+        .then((r) => {
+          console.log(JSON.stringify({ event: "supabase_keepalive", status: r.status }));
+        })
+        .catch((e) => {
+          console.warn(JSON.stringify({ event: "supabase_keepalive_failed", reason: safeErrorSnippet(String(e)) }));
+        })
+    );
+  },
+};

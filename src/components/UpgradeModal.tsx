@@ -89,7 +89,7 @@ export default function UpgradeModal({
             <ul className="mt-3 space-y-1.5 text-xs text-dune-300">
               <li>✓ Local silence cutting &amp; timeline editor</li>
               <li>✓ On-device Whisper &amp; caption styles</li>
-              <li>✓ 3 free AI Magic Cut credits on sign-in</li>
+              <li>✓ 1 free AI Magic Cut credit on sign-in</li>
               <li>✓ MP4 export with subtle ZeroCut mark</li>
             </ul>
           </div>

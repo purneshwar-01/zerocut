@@ -154,7 +154,7 @@ export async function requestAIAnalyze(
       "insufficient_credits",
       typeof payload.message === "string" && payload.message
         ? payload.message
-        : "You've used all 3 free AI edits.",
+        : "You've used your free AI edit.",
       402
     );
   }
@@ -296,7 +296,11 @@ export function getProxiedBrollUrl(rawUrl: string): string {
     const host = parsed.hostname.toLowerCase();
     if (
       parsed.protocol === "https:" &&
-      (host === "player.vimeo.com" || host === "pexels.com" || host.endsWith(".pexels.com"))
+      (host === "player.vimeo.com" ||
+        host === "pexels.com" ||
+        host.endsWith(".pexels.com") ||
+        host === "pixabay.com" ||
+        host.endsWith(".pixabay.com"))
     ) {
       return `${base}/api/broll/media?url=${encodeURIComponent(rawUrl)}`;
     }
