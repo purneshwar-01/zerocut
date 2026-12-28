@@ -5,15 +5,19 @@
    WebCodecs MP4 export (per-frame) for Spotlight Intros & Depth Captions. */
 
 import { FilesetResolver, ImageSegmenter } from "@mediapipe/tasks-vision";
+import type { FaceProfile } from "./types";
 
 const MEDIAPIPE_WASM_URL =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm";
 const SELFIE_SEGMENTER_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite";
 
-const MASK_INFER_W = 256;
-const ALPHA_LOW = 0.38;
-const ALPHA_HIGH = 0.68;
+const LIVE_MASK_INFER_W = 256;
+const SPOTLIGHT_MASK_INFER_W = 448;
+const LIVE_ALPHA_LOW = 0.45;
+const LIVE_ALPHA_HIGH = 0.74;
+const SPOTLIGHT_ALPHA_LOW = 0.55;
+const SPOTLIGHT_ALPHA_HIGH = 0.80;
 
 let segmenterPromise: Promise<ImageSegmenter | null> | null = null;
 
@@ -73,30 +77,145 @@ export interface SegmentationCropRect {
 
 /**
  * Compute a strict single-speaker crop rectangle for Spotlight intros so the
- * second speaker in a 2-person interview is completely excluded from the cutout.
+ * second speaker & surrounding chairs are excluded from the cutout.
+ * Uses detected FaceProfile anchor X coordinates when available.
  */
 export function getSpeakerCropRectForSpotlight(
   focusSide: "left" | "right" | "center",
   videoW: number,
-  videoH: number
+  videoH: number,
+  faceProfile?: FaceProfile | null
 ): SegmentationCropRect {
   const safeW = Math.max(1, videoW || 1280);
   const safeH = Math.max(1, videoH || 720);
+
   if (focusSide === "left") {
-    return { sx: 0, sy: 0, sw: Math.round(safeW * 0.52), sh: safeH };
+    const anchor = faceProfile?.left;
+    const otherX = faceProfile?.right?.x;
+    if (anchor && isFinite(anchor.x)) {
+      const halfSpan = Math.max(0.2, Math.min(0.28, otherX ? Math.max(0.18, (otherX - anchor.x) * 0.48) : 0.24));
+      const x0 = Math.max(0, anchor.x - halfSpan);
+      const x1 = Math.min(otherX ? Math.min(0.54, otherX - 0.08) : 0.50, anchor.x + halfSpan);
+      const sx = Math.round(x0 * safeW);
+      const sw = Math.max(Math.round(safeW * 0.26), Math.round((x1 - x0) * safeW));
+      return { sx, sy: 0, sw: Math.min(safeW - sx, sw), sh: safeH };
+    }
+    return { sx: 0, sy: 0, sw: Math.round(safeW * 0.48), sh: safeH };
   }
+
   if (focusSide === "right") {
-    const startX = Math.round(safeW * 0.48);
+    const anchor = faceProfile?.right;
+    const otherX = faceProfile?.left?.x;
+    if (anchor && isFinite(anchor.x)) {
+      const halfSpan = Math.max(0.2, Math.min(0.28, otherX ? Math.max(0.18, (anchor.x - otherX) * 0.48) : 0.24));
+      const x0 = Math.max(otherX ? Math.max(0.46, otherX + 0.08) : 0.50, anchor.x - halfSpan);
+      const x1 = Math.min(1, anchor.x + halfSpan);
+      const sx = Math.round(x0 * safeW);
+      const sw = Math.max(Math.round(safeW * 0.26), Math.round((x1 - x0) * safeW));
+      return { sx: Math.min(safeW - sw, sx), sy: 0, sw: Math.min(safeW, sw), sh: safeH };
+    }
+    const startX = Math.round(safeW * 0.52);
     return { sx: startX, sy: 0, sw: safeW - startX, sh: safeH };
   }
-  const cw = Math.round(safeW * 0.72);
-  return { sx: Math.round((safeW - cw) / 2), sy: 0, sw: cw, sh: safeH };
+
+  const anchor = faceProfile?.left ?? faceProfile?.right;
+  const cw = Math.round(safeW * (faceProfile && faceProfile.speakerCount >= 2 ? 0.5 : 0.62));
+  const cx = anchor && isFinite(anchor.x) ? anchor.x * safeW : safeW / 2;
+  const sx = Math.max(0, Math.min(safeW - cw, Math.round(cx - cw / 2)));
+  return { sx, sy: 0, sw: cw, sh: safeH };
+}
+
+/** 1–2px radial morphological alpha erosion + 1px soft feather to drop stray chair/halo pixels. */
+function erodeAndFeatherMask(alpha: Uint8Array, w: number, h: number): Uint8Array {
+  const eroded = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let minA = alpha[row + x];
+      if (minA === 0) continue;
+      // 8-connected 1px radial erosion + cardinal 2px check removes thin chair edges
+      if (x > 0) minA = Math.min(minA, alpha[row + x - 1]);
+      if (x < w - 1) minA = Math.min(minA, alpha[row + x + 1]);
+      if (y > 0) minA = Math.min(minA, alpha[row - w + x]);
+      if (y < h - 1) minA = Math.min(minA, alpha[row + w + x]);
+      if (x > 1) minA = Math.min(minA, alpha[row + x - 2]);
+      if (x < w - 2) minA = Math.min(minA, alpha[row + x + 2]);
+      if (y > 1) minA = Math.min(minA, alpha[row - 2 * w + x]);
+      if (y < h - 2) minA = Math.min(minA, alpha[row + 2 * w + x]);
+      if (x > 0 && y > 0) minA = Math.min(minA, alpha[row - w + x - 1]);
+      if (x < w - 1 && y > 0) minA = Math.min(minA, alpha[row - w + x + 1]);
+      if (x > 0 && y < h - 1) minA = Math.min(minA, alpha[row + w + x - 1]);
+      if (x < w - 1 && y < h - 1) minA = Math.min(minA, alpha[row + w + x + 1]);
+      eroded[row + x] = minA;
+    }
+  }
+  // 1px soft 3x3 box feather after erosion for clean hair/shoulder edge
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      let count = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        const nrow = ny * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= w) continue;
+          const wt = dx === 0 && dy === 0 ? 4 : dx === 0 || dy === 0 ? 2 : 1;
+          sum += eroded[nrow + nx] * wt;
+          count += wt;
+        }
+      }
+      out[y * w + x] = Math.round(sum / count);
+    }
+  }
+  return out;
+}
+
+/** Trim empty outer transparent bounds around the segmented speaker cutout. */
+function trimTransparentBounds(src: HTMLCanvasElement): HTMLCanvasElement {
+  const w = src.width;
+  const h = src.height;
+  const ctx = src.getContext("2d");
+  if (!ctx || w <= 2 || h <= 2) return src;
+  const data = ctx.getImageData(0, 0, w, h).data;
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (data[row + x * 4 + 3] > 20) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX <= minX || maxY <= minY) return src;
+  const pad = 4;
+  const tx = Math.max(0, minX - pad);
+  const ty = Math.max(0, minY - pad);
+  // Keep bottom anchored flush to source floor so shoulders sit cleanly on frame bottom
+  const tw = Math.min(w - tx, maxX - tx + pad + 1);
+  const th = Math.min(h - ty, maxY - ty + 1);
+  if (tw < 40 || th < 40) return src;
+  const out = document.createElement("canvas");
+  out.width = tw;
+  out.height = th;
+  const oCtx = out.getContext("2d");
+  if (!oCtx) return src;
+  oCtx.drawImage(src, tx, ty, tw, th, 0, 0, tw, th);
+  return out;
 }
 
 /**
- * Segment ONE clean single-speaker frame cropped strictly to speakerCropRect
- * and cache the resulting dedicated canvas per cacheKey (e.g. motionGraphic.id)
- * so Spotlight intros render at 60fps with ZERO lag and ZERO second person.
+ * Segment ONE clean single-speaker frame at 448px internal width, apply hard
+ * alpha threshold + erosion + feather + outer-bound trim, and cache per cacheKey
+ * so Spotlight intros render at 60fps with ZERO lag and ZERO background clutter.
  */
 export async function segmentSingleSpeakerFrozenCutout(
   source: HTMLVideoElement | HTMLCanvasElement,
@@ -108,18 +227,26 @@ export async function segmentSingleSpeakerFrozenCutout(
 
   const targetW = Math.max(64, Math.min(720, Math.round(speakerCropRect.sw)));
   const targetH = Math.max(64, Math.round((targetW * speakerCropRect.sh) / Math.max(1, speakerCropRect.sw)));
-  const scratch = await segmentPersonCutout(source, targetW, targetH, speakerCropRect);
+  const scratch = await segmentPersonCutout(source, targetW, targetH, speakerCropRect, {
+    inferWidth: SPOTLIGHT_MASK_INFER_W,
+    hardCutout: true,
+  });
   if (!scratch) return null;
 
-  // Clone into a dedicated canvas so live depth segmentation never overwrites it
-  const out = document.createElement("canvas");
-  out.width = scratch.width;
-  out.height = scratch.height;
-  const ctx = out.getContext("2d");
+  // Clone into a dedicated canvas & trim stray outer transparent margin
+  const cloned = document.createElement("canvas");
+  cloned.width = scratch.width;
+  cloned.height = scratch.height;
+  const ctx = cloned.getContext("2d");
   if (!ctx) return null;
   ctx.drawImage(scratch, 0, 0);
-  frozenCutoutCache.set(cacheKey, out);
-  return out;
+  const trimmed = trimTransparentBounds(cloned);
+  if (trimmed !== cloned) {
+    cloned.width = 0;
+    cloned.height = 0;
+  }
+  frozenCutoutCache.set(cacheKey, trimmed);
+  return trimmed;
 }
 
 export function clearFrozenCutoutCache(cacheKey?: string): void {
@@ -139,6 +266,11 @@ export function clearFrozenCutoutCache(cacheKey?: string): void {
   frozenCutoutCache.clear();
 }
 
+export interface SegmentationOptions {
+  inferWidth?: number;
+  hardCutout?: boolean;
+}
+
 /**
  * Segment the speaker from a video/canvas frame and return a crisp feathered
  * foreground-only HTMLCanvasElement sized (targetW, targetH).
@@ -148,7 +280,8 @@ export async function segmentPersonCutout(
   source: HTMLVideoElement | HTMLCanvasElement,
   targetW: number,
   targetH: number,
-  cropRect?: SegmentationCropRect
+  cropRect?: SegmentationCropRect,
+  options?: SegmentationOptions
 ): Promise<HTMLCanvasElement | null> {
   if (typeof document === "undefined" || targetW <= 0 || targetH <= 0) return null;
 
@@ -164,7 +297,12 @@ export async function segmentPersonCutout(
   const sw = cropRect ? Math.max(1, Math.min(srcW - sx, cropRect.sw)) : srcW;
   const sh = cropRect ? Math.max(1, Math.min(srcH - sy, cropRect.sh)) : srcH;
 
-  const inferW = Math.max(64, Math.min(MASK_INFER_W, targetW));
+  const hardCutout = Boolean(options?.hardCutout);
+  const inferCap = options?.inferWidth ?? LIVE_MASK_INFER_W;
+  const alphaLow = hardCutout ? SPOTLIGHT_ALPHA_LOW : LIVE_ALPHA_LOW;
+  const alphaHigh = hardCutout ? SPOTLIGHT_ALPHA_HIGH : LIVE_ALPHA_HIGH;
+
+  const inferW = Math.max(64, Math.min(inferCap, targetW));
   const inferH = Math.max(36, Math.round((inferW * targetH) / Math.max(1, targetW)));
   const { inferCanvas: ic, maskCanvas: mc, cutoutCanvas: cc } = ensureScratch(
     targetW,
@@ -197,25 +335,28 @@ export async function segmentPersonCutout(
       mc.height = mh;
     }
 
-    // Feathered soft-edge alpha ramp (0.38..0.68) for clean hair & shoulders
-    const imgData = mCtx.createImageData(mw, mh);
-    const px = imgData.data;
-    const span = ALPHA_HIGH - ALPHA_LOW;
+    // Smoothstep foreground alpha ramp (0.55..0.80 + radial erosion for clean spotlight cutouts)
+    const rawAlpha = new Uint8Array(mw * mh);
+    const span = alphaHigh - alphaLow;
     for (let i = 0; i < rawFloat.length; i++) {
       const conf = rawFloat[i];
-      let a: number;
-      if (conf <= ALPHA_LOW) a = 0;
-      else if (conf >= ALPHA_HIGH) a = 255;
+      if (conf <= alphaLow) rawAlpha[i] = 0;
+      else if (conf >= alphaHigh) rawAlpha[i] = 255;
       else {
-        const t = (conf - ALPHA_LOW) / span;
-        // Smoothstep feathering
-        a = Math.round(t * t * (3 - 2 * t) * 255);
+        const t = (conf - alphaLow) / span;
+        rawAlpha[i] = Math.round(t * t * (3 - 2 * t) * 255);
       }
+    }
+    const finalAlpha = hardCutout ? erodeAndFeatherMask(rawAlpha, mw, mh) : rawAlpha;
+
+    const imgData = mCtx.createImageData(mw, mh);
+    const px = imgData.data;
+    for (let i = 0; i < finalAlpha.length; i++) {
       const p = i * 4;
       px[p] = 255;
       px[p + 1] = 255;
       px[p + 2] = 255;
-      px[p + 3] = a;
+      px[p + 3] = finalAlpha[i];
     }
     mCtx.putImageData(imgData, 0, 0);
     result.close();

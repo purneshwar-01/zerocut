@@ -27,7 +27,11 @@ import type {
 } from "./types";
 import { normalizeCaptionPos } from "./types";
 import { normalizeEmphasisToken } from "./captionTemplates";
-import { renderMotionGraphicsOnCanvas } from "./motionGraphics";
+import {
+  hasActiveBehindWaveMotion,
+  renderBehindWaveOnCanvas,
+  renderMotionGraphicsOnCanvas,
+} from "./motionGraphics";
 import { getCameraTransformAtTime } from "./virtualCam";
 import { clamp01, easeOutCubic, springIn } from "./motionMath";
 
@@ -512,6 +516,17 @@ export function renderVideoFrame(
   // 1b) Active B-Roll Cutaway / Floating Card (drawn below captions & watermark)
   if (activeBroll) {
     drawBrollOverlay(ctx, outW, outH, activeBroll);
+  }
+
+  // 1c) Behind-Speaker Wave Layer (true 3-layer compositing: Video -> Wave -> Speaker Cutout)
+  if (params.motionGraphics && params.motionGraphics.length > 0) {
+    const waveActive = hasActiveBehindWaveMotion(params.motionGraphics, sourceTime);
+    if (waveActive) {
+      renderBehindWaveOnCanvas(ctx, outW, outH, sourceTime, params.motionGraphics, params.motionAccentColor);
+      if (params.personCutoutCanvas && params.personCutoutCanvas.width > 0) {
+        ctx.drawImage(params.personCutoutCanvas, 0, 0, outW, outH);
+      }
+    }
   }
 
   // 2) Active Motion Graphics Layer (drawn below captions & watermark; 1:1 preview + export)

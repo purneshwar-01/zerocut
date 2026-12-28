@@ -689,6 +689,8 @@ const MotionGraphicKindSchema = z.enum([
   "before_after",
   "line_chart",
   "bar_chart",
+  "side_element",
+  "behind_wave",
   "callout_pill",
 ]);
 
@@ -733,6 +735,16 @@ const MotionGraphicItemSchema = z.object({
   afterText: z.string().nullable().optional().transform((v) => v ?? undefined),
   position: z
     .enum(["top", "center", "bottom", "overlay"])
+    .nullable()
+    .optional()
+    .transform((v) => v ?? undefined),
+  displayMode: z
+    .enum(["cutaway", "spotlight", "overlay", "behind"])
+    .nullable()
+    .optional()
+    .transform((v) => v ?? undefined),
+  side: z
+    .enum(["left", "right"])
     .nullable()
     .optional()
     .transform((v) => v ?? undefined),
@@ -988,7 +1000,6 @@ function buildMasterPrompt(opts: {
   telemetry?: TelemetryInput;
   hasContactSheet: boolean;
 }): string {
-  const maxMotion = opts.videoFormat === "long" ? 12 : 4;
   const telemetryBlock = opts.telemetry
     ? `\nLOCAL SENSORY TELEMETRY (use for sharper cuts & zoom timing):\n${JSON.stringify({
         duration: opts.telemetry.duration ?? Number(opts.durationSec.toFixed(2)),
@@ -1036,7 +1047,8 @@ EDITING RULES:
 7. copy_pack: 3 viral titles, 1 tight social caption, and 5-8 relevant hashtags (no duplicates).
 8. normalizedWords (optional): Only include words that need script normalization or typo fixes, referencing their exact 0-based [#index] from the transcript. Omit or return [] if none needed.
 9. brollSuggestions: Suggest 2-4 well-spaced B-roll cutaway slots (2.5-4.5s each, NEVER in the first 2s, NEVER overlapping removed_retakes or silenceGaps). Use crisp 2-4 word ENGLISH visual search queries even when spoken audio is Hindi/Hinglish, and default "layout" to "full".
-10. motionGraphics: Generate ${opts.videoFormat === "long" ? "4-8 well-spaced, high-impact" : `up to ${maxMotion}`} editorial motion graphics STRICTLY grounded in spoken transcript facts (ZERO invented stats, numbers, or names!). Duration 2.6-6.5s each, start >= 1.5s, space cutaways at least 12s apart on long videos, NO overlap with removed_retakes or silenceGaps:
+10. motionGraphics: Compose ${opts.videoFormat === "long" ? "6-10 mixed living multi-layer" : "3-5 mixed living multi-layer"} editorial motion layers STRICTLY grounded in spoken transcript facts (ZERO invented stats, numbers, or names!). Duration 2.6-6.5s each, start >= 1.5s, space FULL-SCREEN cutaways at least 10s apart (living overlays "side_element" and "behind_wave" may interleave between cutaways!), NO overlap with removed_retakes or silenceGaps:
+   - Mix living layers with cutaways so the video feels alive: include "speaker_intro", at least 1 "side_element" slide-in callout, and at least 1 "behind_wave" depth-wave emphasis moment when natural.
    - Career path / story progression / steps -> "timeline_step" with steps: ["Developer", "Tech Architect", "Founder"]
    - Contrast / myth vs reality / old vs new -> "before_after" with beforeText + afterText
    - Multi-point growth / trajectory mentioned -> "line_chart" with chartData: [{ label, value, highlight? }]
@@ -1044,7 +1056,9 @@ EDITING RULES:
    - Single big number / milestone / money -> "stat_counter" (value, optional fromValue, unit — ALWAYS include a space for word units like "Years", "People", e.g., value: 15, unit: "Years", never "15Years")
    - Percentages / ratios / retention -> "dot_matrix" (value: 1..100, unit: "%")
    - Punchy quotable line -> "quote_card"
-   - Speaker / podcast intro (1st card when appropriate) -> "speaker_intro" (title: name, subtitle: role)
+   - Speaker / podcast intro (1st card when appropriate) -> "speaker_intro" (title: name, subtitle: role, displayMode: "spotlight")
+   - Live slide-in callout beside active speaker (never hides video!) -> "side_element" (title, subtitle: "MENTIONED" | "TOOL" | "METRIC" | "INSIGHT", optional value + unit, side: "left" | "right", displayMode: "overlay")
+   - Animated glowing waves sweeping BEHIND the speaker during peak emphasis -> "behind_wave" (title: short label, displayMode: "behind")
    - Major topic transitions in long videos -> "chapter_slate"
    - Short contextual entity callouts -> "callout_pill"
 
@@ -1064,7 +1078,7 @@ Return STRICT JSON ONLY matching this exact schema (no markdown fences, no comme
   "copy_pack": { "titles": [string], "caption": string, "hashtags": [string] },
   "normalizedWords": [{ "index": number, "text": string }],
   "brollSuggestions": [{ "start": number, "end": number, "query": string, "reason": string, "layout": "full" }],
-  "motionGraphics": [{ "id": string, "kind": string, "theme": string, "start": number, "end": number, "title": string, "subtitle": string, "value": number, "fromValue": number, "unit": string, "steps": [string], "chartData": [{ "label": string, "value": number, "highlight": boolean }], "beforeText": string, "afterText": string, "items": [{ "label": string, "value": string }], "position": "top" | "center" | "bottom" | "overlay" }]
+  "motionGraphics": [{ "id": string, "kind": string, "theme": string, "start": number, "end": number, "title": string, "subtitle": string, "value": number, "fromValue": number, "unit": string, "steps": [string], "chartData": [{ "label": string, "value": number, "highlight": boolean }], "beforeText": string, "afterText": string, "items": [{ "label": string, "value": string }], "position": "top" | "center" | "bottom" | "overlay", "displayMode": "cutaway" | "spotlight" | "overlay" | "behind", "side": "left" | "right" }]
 }
 
 TRANSCRIPT:
@@ -1626,7 +1640,7 @@ function sanitizeMotionGraphics(
   }
 ): MotionGraphicItem[] {
   if (!Array.isArray(raw) || raw.length === 0 || opts.maxDur < 3.7) return [];
-  const cap = opts.format === "long" ? 12 : 4;
+  const cap = opts.format === "long" ? 10 : 5;
   const blocked = [...opts.retakes, ...opts.silenceGaps];
 
   const sorted = raw
@@ -1678,6 +1692,8 @@ function sanitizeMotionGraphics(
         afterText: m.afterText?.trim().slice(0, 64) || undefined,
         items: safeItems && safeItems.length > 0 ? safeItems : undefined,
         position: m.position,
+        displayMode: m.displayMode,
+        side: m.side,
         x: m.x,
         y: m.y,
       } satisfies MotionGraphicItem;
@@ -1686,17 +1702,27 @@ function sanitizeMotionGraphics(
     .sort((a, b) => a.start - b.start);
 
   const kept: MotionGraphicItem[] = [];
-  const minGapSec = opts.format === "long" ? 12 : 0.2;
+  const minGapSec = opts.format === "long" ? 10 : 0.2;
+  const isFullCutawayKind = (it: MotionGraphicItem) => {
+    if (it.displayMode === "overlay" || it.displayMode === "behind" || it.displayMode === "spotlight") {
+      return false;
+    }
+    return (
+      it.kind !== "callout_pill" &&
+      it.kind !== "side_element" &&
+      it.kind !== "behind_wave" &&
+      it.kind !== "speaker_intro" &&
+      it.kind !== "lower_third"
+    );
+  };
   for (const item of sorted) {
     if (kept.length >= cap) break;
-    // Skip items overlapping retakes, silence gaps, or spaced too tightly on long videos
+    // Skip items overlapping retakes, silence gaps, or cutaways spaced <10s apart on long videos
     if (blocked.some((b) => item.start < b.end && item.end > b.start)) continue;
-    const isFullCutaway =
-      item.kind !== "callout_pill" && item.kind !== "speaker_intro" && item.kind !== "lower_third";
+    const isFullCutaway = isFullCutawayKind(item);
     if (
       kept.some((k) => {
-        const kFull =
-          k.kind !== "callout_pill" && k.kind !== "speaker_intro" && k.kind !== "lower_third";
+        const kFull = isFullCutawayKind(k);
         const pad = isFullCutaway && kFull ? minGapSec : 0.15;
         return item.start < k.end + pad && item.end > k.start - pad;
       })

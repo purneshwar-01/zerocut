@@ -22,13 +22,14 @@ import type {
   CaptionAnimationStyle,
   CaptionCue,
   CaptionTemplateId,
+  FaceProfile,
   KeepSegment,
   MotionGraphicItem,
   Settings,
 } from "./types";
 import { decodeAudio } from "./audio";
 import { renderMixedAudio } from "./audioStudio";
-import { resolveMotionDisplayMode } from "./motionGraphics";
+import { hasActiveBehindWaveMotion, resolveMotionDisplayMode } from "./motionGraphics";
 import {
   getSpeakerCropRectForSpotlight,
   releaseSegmentationScratch,
@@ -58,6 +59,7 @@ export interface WebCodecsExportOptions {
   captionAnimationStyle?: CaptionAnimationStyle;
   emphasisWords?: string[];
   cameraSegments?: CameraSegment[];
+  faceProfile?: FaceProfile | null;
   virtualCamEnabled?: boolean;
   customMusicBuffer: AudioBuffer | null;
   showWatermark: boolean;
@@ -520,21 +522,25 @@ export async function exportWithWebCodecs(
       const needsDepthCutout =
         opts.cues.length > 0 &&
         (opts.captionTemplateId ?? opts.settings.captionTemplateId) === "depth_behind";
+      const needsBehindWave = hasActiveBehindWaveMotion(opts.motionGraphics, sourceTime);
 
       let personCutoutCanvas: HTMLCanvasElement | null = null;
       if (activeSpotlight) {
-        const focusSide = activeSpotlight.focusSide ?? "left";
+        const focusSide =
+          activeSpotlight.focusSide ??
+          (opts.faceProfile && opts.faceProfile.speakerCount >= 2 ? "left" : "center");
         const speakerCrop = getSpeakerCropRectForSpotlight(
           focusSide,
           video.videoWidth || outW,
-          video.videoHeight || outH
+          video.videoHeight || outH,
+          opts.faceProfile
         );
         personCutoutCanvas = await segmentSingleSpeakerFrozenCutout(
           video,
           speakerCrop,
           `export-${activeSpotlight.id}`
         );
-      } else if (needsDepthCutout) {
+      } else if (needsDepthCutout || needsBehindWave) {
         let segCrop: { sx: number; sy: number; sw: number; sh: number } | undefined;
         if (opts.virtualCamEnabled && opts.cameraSegments?.length) {
           const cam = getCameraTransformAtTime(

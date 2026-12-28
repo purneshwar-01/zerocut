@@ -965,12 +965,13 @@ function StepMotion() {
                         <span className="text-[9px] font-mono text-dune-400 uppercase block mb-1">
                           Display Mode
                         </span>
-                        <div className="grid grid-cols-3 gap-1">
+                        <div className="grid grid-cols-4 gap-1">
                           {(
                             [
-                              ["cutaway", "Full Cutaway"],
+                              ["cutaway", "Cutaway"],
                               ["spotlight", "Spotlight"],
                               ["overlay", "Overlay"],
+                              ["behind", "Behind"],
                             ] as Array<[MotionDisplayMode, string]>
                           ).map(([dm, label]) => {
                             const active = resolveMotionDisplayMode(m) === dm;
@@ -991,6 +992,38 @@ function StepMotion() {
                           })}
                         </div>
                       </div>
+
+                      {m.kind === "side_element" && (
+                        <div>
+                          <span className="text-[9px] font-mono text-dune-400 uppercase block mb-1">
+                            Slide-In Side
+                          </span>
+                          <div className="grid grid-cols-2 gap-1">
+                            {(
+                              [
+                                ["left", "Left Edge"],
+                                ["right", "Right Edge"],
+                              ] as const
+                            ).map(([side, label]) => {
+                              const active = (m.side ?? "right") === side;
+                              return (
+                                <button
+                                  key={side}
+                                  type="button"
+                                  onClick={() => updateMotionGraphic(m.id, { side, x: undefined, y: undefined })}
+                                  className={`rounded py-1 px-1 text-[9px] font-mono font-bold border transition-colors ${
+                                    active
+                                      ? "bg-accent text-ink border-accent"
+                                      : "bg-ink border-line text-dune-300 hover:border-accent"
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       {resolveMotionDisplayMode(m) === "spotlight" && (
                         <div>

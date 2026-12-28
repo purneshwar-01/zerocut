@@ -189,9 +189,23 @@ export function resolveMotionPalette(
 
 export function resolveMotionDisplayMode(item: MotionGraphicItem): MotionDisplayMode {
   if (item.displayMode) return item.displayMode;
+  if (item.kind === "behind_wave") return "behind";
   if (item.kind === "lower_third" || item.kind === "speaker_intro") return "spotlight";
-  if (item.kind === "callout_pill") return "overlay";
+  if (item.kind === "callout_pill" || item.kind === "side_element") return "overlay";
   return "cutaway";
+}
+
+export function hasActiveBehindWaveMotion(
+  motionGraphics: MotionGraphicItem[] | undefined,
+  currentTime: number
+): boolean {
+  if (!motionGraphics) return false;
+  return motionGraphics.some(
+    (m) =>
+      currentTime >= m.start &&
+      currentTime <= m.end &&
+      resolveMotionDisplayMode(m) === "behind"
+  );
 }
 
 export function hasActiveSpotlightMotion(
@@ -341,6 +355,32 @@ export const MOTION_GRAPHIC_CATALOG: MotionCatalogEntry[] = [
       title: "The Growth Playbook",
       subtitle: "Part 02 · Distribution",
       displayMode: "cutaway",
+    },
+  },
+  {
+    kind: "side_element",
+    name: "Side Slide-In",
+    tagline: "Live slide-in metric card",
+    icon: "◫",
+    defaultItem: {
+      kind: "side_element",
+      title: "Growth Engine",
+      subtitle: "MENTIONED",
+      value: 3,
+      unit: "x",
+      side: "right",
+      displayMode: "overlay",
+    },
+  },
+  {
+    kind: "behind_wave",
+    name: "Behind Wave",
+    tagline: "Animated speaker depth waves",
+    icon: "〜",
+    defaultItem: {
+      kind: "behind_wave",
+      title: "Kinetic Wave",
+      displayMode: "behind",
     },
   },
   {
@@ -1252,9 +1292,16 @@ function drawSpotlightCutout(
     const drawY = h - dh;
 
     ctx.save();
+    // Subtle soft accent rim glow + editorial drop shadow behind the clean cutout
+    ctx.shadowColor = hexToRgba(theme.accent.startsWith("#") ? theme.accent : "#38BDF8", theme.isLight ? 0.24 : 0.34);
+    ctx.shadowBlur = Math.max(18, Math.round(minD * 0.055));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.drawImage(personCutout, drawX, drawY, dw, dh);
     ctx.shadowColor = theme.shadow;
     ctx.shadowBlur = Math.max(14, Math.round(minD * 0.045));
     ctx.shadowOffsetX = 6;
+    ctx.shadowOffsetY = 4;
     ctx.drawImage(personCutout, drawX, drawY, dw, dh);
     ctx.restore();
   }
@@ -1313,6 +1360,36 @@ export function getMotionGraphicBounds(
 ): MotionRect {
   const isVertical = outH > outW;
   const base = Math.min(outW, outH);
+
+  if (item.kind === "side_element") {
+    const w = Math.min(
+      Math.round(outW * (isVertical ? 0.54 : 0.31)),
+      Math.max(118, Math.round(base * (isVertical ? 0.54 : 0.48)))
+    );
+    const h = Math.min(
+      Math.round(outH * 0.28),
+      Math.max(58, Math.round(base * (isVertical ? 0.21 : 0.205)))
+    );
+    const safeX = Math.max(10, Math.round(outW * (isVertical ? 0.05 : 0.038)));
+    if (typeof item.x === "number" && typeof item.y === "number") {
+      const cx = Math.max(0.12, Math.min(0.88, item.x)) * outW;
+      const cy = Math.max(0.14, Math.min(0.82, item.y)) * outH;
+      return {
+        x: Math.max(8, Math.min(outW - w - 8, Math.round(cx - w / 2))),
+        y: Math.max(8, Math.min(outH - h - 8, Math.round(cy - h / 2))),
+        w,
+        h,
+      };
+    }
+    const side = item.side ?? "right";
+    return {
+      x: side === "left" ? safeX : outW - w - safeX,
+      y: Math.round(isVertical ? outH * 0.14 : outH * 0.24),
+      w,
+      h,
+    };
+  }
+
   const w = Math.min(Math.round(outW * 0.9), Math.max(110, Math.round(isVertical ? outW * 0.68 : outW * 0.34)));
   const h = Math.min(Math.round(outH * 0.4), Math.max(38, Math.round(base * 0.11)));
 
@@ -1406,9 +1483,299 @@ function drawOverlayPill(
   ctx.restore();
 }
 
+function inferSideTag(item: MotionGraphicItem): string {
+  const raw = (item.subtitle ?? "").trim().toUpperCase();
+  if (raw === "MENTIONED" || raw === "TOOL" || raw === "METRIC" || raw === "INSIGHT") return raw;
+  if (typeof item.value === "number" && isFinite(item.value)) return "METRIC";
+  if (/tool|app|stack|software|ai/i.test(item.title)) return "TOOL";
+  return "INSIGHT";
+}
+
+/**
+ * Living side slide-in editorial callout (never darkens or covers the live speaker).
+ * Enters with spring slide + 0.92->1.0 scale over 0.38s, breathes gently, exits over 0.32s.
+ */
+function drawSideElement(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  rect: MotionRect,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette,
+  selected: boolean
+): void {
+  const enter = springIn(elapsed, 0.38);
+  const exit = easeOutCubic(clamp01(remaining / 0.32));
+  const vis = clamp01(enter) * exit;
+  if (vis <= 0.01) return;
+
+  const side = item.side ?? "right";
+  const dir = side === "left" ? -1 : 1;
+  const slidePx = ((1 - enter) + (1 - exit)) * (rect.w * 0.55) * dir;
+  const breathe = Math.sin(elapsed * 2.2) * 1.6;
+  const scale = 0.92 + 0.08 * clamp01(enter);
+
+  const { x, y, w, h } = rect;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const padX = Math.max(10, Math.round(w * 0.08));
+  const padY = Math.max(8, Math.round(h * 0.14));
+  const radius = Math.max(10, Math.round(h * 0.18));
+
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, vis);
+  ctx.translate(cx + slidePx, cy + breathe);
+  ctx.scale(scale, scale);
+  ctx.translate(-cx, -cy);
+
+  // Soft editorial drop shadow + crisp card fill
+  ctx.shadowColor = theme.shadow;
+  ctx.shadowBlur = Math.max(12, Math.round(h * 0.24));
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = theme.bg;
+  roundRect(ctx, x, y, w, h, radius);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.strokeStyle = theme.border;
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, x, y, w, h, radius);
+  ctx.stroke();
+
+  // Accent vertical edge strip on facing side
+  const stripW = Math.max(3, Math.round(w * 0.02));
+  ctx.fillStyle = theme.accent;
+  const stripX = side === "left" ? x + w - stripW : x;
+  roundRect(ctx, stripX, y + radius * 0.5, stripW, h - radius, stripW / 2);
+  ctx.fill();
+
+  const innerX = x + padX + (side === "left" ? 0 : stripW * 0.5);
+  const innerW = w - padX * 2 - stripW * 0.5;
+
+  // Pill label (MENTIONED / TOOL / METRIC / INSIGHT)
+  const tag = inferSideTag(item);
+  const tagFs = Math.max(7, Math.round(h * 0.115));
+  ctx.font = `800 ${tagFs}px ${MONO_FONT}`;
+  const tagW = ctx.measureText(tag).width + tagFs * 1.1;
+  const tagH = tagFs * 1.65;
+  ctx.fillStyle = theme.accent;
+  roundRect(ctx, innerX, y + padY, tagW, tagH, tagH / 2);
+  ctx.fill();
+  ctx.fillStyle = theme.accentText;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(tag, innerX + tagW / 2, y + padY + tagH / 2 + 0.5);
+
+  const hasStat = typeof item.value === "number" && isFinite(item.value);
+  const bodyTop = y + padY + tagH + Math.max(4, h * 0.07);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+
+  if (hasStat) {
+    const statText = formatAnimatedStat(
+      item.fromValue ?? 0,
+      item.value!,
+      easeOutExpo(elapsed / 0.75),
+      item.unit ?? ""
+    );
+    const statFs = fitFontSize(
+      ctx,
+      statText,
+      innerW * 0.55,
+      Math.max(14, Math.round(h * 0.34)),
+      11,
+      (fs) => `900 ${fs}px ${TITLE_FONT}`
+    );
+    ctx.font = `900 ${statFs}px ${TITLE_FONT}`;
+    ctx.fillStyle = theme.text;
+    ctx.fillText(statText, innerX, bodyTop);
+
+    // Compact mini sparkline on the right of the metric
+    const spW = Math.min(Math.round(innerW * 0.36), Math.round(h * 0.62));
+    const spH = Math.max(12, Math.round(statFs * 0.76));
+    const spX = innerX + innerW - spW;
+    const spY = bodyTop + Math.max(2, (statFs - spH) / 2);
+    const pts = [0.22, 0.36, 0.32, 0.6, 0.55, 0.94];
+    const drawP = easeOutExpo(elapsed / 0.72);
+    ctx.save();
+    ctx.strokeStyle = theme.isLight && theme.accent.toUpperCase() === "#F4E84A" ? theme.text : theme.accent;
+    ctx.lineWidth = Math.max(1.8, Math.round(h * 0.028));
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    const maxSeg = Math.max(1, (pts.length - 1) * drawP);
+    for (let i = 0; i < pts.length; i++) {
+      if (i > maxSeg) break;
+      const px = spX + (i / (pts.length - 1)) * spW;
+      const py = spY + (1 - pts[i]) * spH;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    const tFs = Math.max(8, Math.round(h * 0.145));
+    ctx.font = `700 ${tFs}px ${BODY_FONT}`;
+    ctx.fillStyle = theme.muted;
+    ctx.fillText(truncateToWidth(ctx, item.title, innerW), innerX, bodyTop + statFs + 2);
+  } else {
+    const titleFs = fitFontSize(
+      ctx,
+      item.title,
+      innerW,
+      Math.max(11, Math.round(h * 0.22)),
+      9,
+      (fs) => `800 ${fs}px ${TITLE_FONT}`
+    );
+    ctx.font = `800 ${titleFs}px ${TITLE_FONT}`;
+    ctx.fillStyle = theme.text;
+    ctx.fillText(truncateToWidth(ctx, item.title, innerW), innerX, bodyTop);
+
+    const sub = (item.subtitle ?? "").trim();
+    const showSub = sub && !["MENTIONED", "TOOL", "METRIC", "INSIGHT"].includes(sub.toUpperCase());
+    if (showSub) {
+      const sFs = Math.max(7, Math.round(h * 0.135));
+      ctx.font = `500 ${sFs}px ${BODY_FONT}`;
+      ctx.fillStyle = theme.muted;
+      ctx.fillText(truncateToWidth(ctx, sub, innerW), innerX, bodyTop + titleFs + 3);
+    }
+  }
+
+  // Animated mini accent progress bar along bottom edge
+  const barY = y + h - Math.max(4, Math.round(h * 0.08));
+  const barH = Math.max(2, Math.round(h * 0.028));
+  ctx.fillStyle = theme.border;
+  roundRect(ctx, innerX, barY, innerW, barH, barH / 2);
+  ctx.fill();
+  ctx.fillStyle = theme.accent;
+  roundRect(ctx, innerX, barY, innerW * easeOutExpo(elapsed / 0.65), barH, barH / 2);
+  ctx.fill();
+
+  if (selected) {
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = theme.accent;
+    roundRect(ctx, x - 3, y - 3, w + 6, h + 6, radius + 3);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+/**
+ * 2-3 layered smooth Bezier/sine editorial ribbons sweeping behind the speaker.
+ * Uses active palette accent & secondary colors (never forces dark orange).
+ * 0.4s draw-in/fade-in and 0.4s sweep-out/fade-out.
+ */
+function drawBehindSpeakerWave(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette
+): void {
+  const enter = easeOutCubic(clamp01(elapsed / 0.4));
+  const exit = easeOutCubic(clamp01(remaining / 0.4));
+  const alpha = enter * exit;
+  if (alpha <= 0.01) return;
+
+  const isVertical = h > w;
+  const minD = Math.min(w, h);
+  const phase = elapsed * 2.1;
+  const clipW = w * (0.25 + 0.75 * enter);
+  const clipX = (1 - exit) * w;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.rect(clipX, 0, Math.max(0, clipW - clipX), h);
+  ctx.clip();
+
+  const accentHex = theme.accent.startsWith("#") ? theme.accent : "#38BDF8";
+  const secHex = theme.accentSecondary.startsWith("#") ? theme.accentSecondary : accentHex;
+  const layers = [
+    {
+      yBase: isVertical ? h * 0.46 : h * 0.44,
+      amp: minD * 0.065,
+      freq: 2.1,
+      speed: 1.0,
+      stroke: hexToRgba(secHex, theme.isLight ? 0.42 : 0.34),
+      width: Math.max(12, minD * 0.052),
+      glow: false,
+    },
+    {
+      yBase: isVertical ? h * 0.56 : h * 0.55,
+      amp: minD * 0.055,
+      freq: 2.6,
+      speed: -0.82,
+      stroke: hexToRgba(accentHex, theme.isLight ? 0.56 : 0.48),
+      width: Math.max(7, minD * 0.028),
+      glow: true,
+    },
+    {
+      yBase: isVertical ? h * 0.51 : h * 0.50,
+      amp: minD * 0.04,
+      freq: 3.1,
+      speed: 1.25,
+      stroke: hexToRgba(accentHex, 0.92),
+      width: Math.max(2.5, minD * 0.0085),
+      glow: true,
+    },
+  ];
+
+  const steps = 28;
+  for (const ly of layers) {
+    ctx.save();
+    ctx.strokeStyle = ly.stroke;
+    ctx.lineWidth = ly.width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (ly.glow) {
+      ctx.shadowColor = hexToRgba(accentHex, 0.65);
+      ctx.shadowBlur = Math.max(10, Math.round(minD * 0.036));
+    }
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const px = -w * 0.04 + u * w * 1.08;
+      const py =
+        ly.yBase +
+        Math.sin(u * Math.PI * ly.freq + phase * ly.speed) * ly.amp +
+        Math.cos(u * Math.PI * 1.35 - phase * 0.5) * ly.amp * 0.28;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/** Draw ONLY behind-speaker wave layers so callers composite Video -> Wave -> Speaker Cutout. */
+export function renderBehindWaveOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  currentTime: number,
+  motionGraphics: MotionGraphicItem[] | undefined,
+  customAccent?: string
+): void {
+  if (!motionGraphics || motionGraphics.length === 0) return;
+  for (let i = 0; i < motionGraphics.length; i++) {
+    const item = motionGraphics[i];
+    if (currentTime < item.start || currentTime > item.end) continue;
+    if (resolveMotionDisplayMode(item) !== "behind") continue;
+    const theme = resolveMotionPalette(item.theme, customAccent);
+    drawBehindSpeakerWave(ctx, width, height, currentTime - item.start, item.end - currentTime, theme);
+  }
+}
+
 /**
  * Single shared Canvas entry point for BOTH live preview (StudioPlayer + gallery)
  * and WebCodecs MP4 export. Pass `selectedId` ONLY in interactive preview.
+ * Skips `mode === "behind"` (drawn earlier via `renderBehindWaveOnCanvas()`).
  */
 export function renderMotionGraphicsOnCanvas(
   ctx: CanvasRenderingContext2D,
@@ -1425,6 +1792,7 @@ export function renderMotionGraphicsOnCanvas(
     const item = motionGraphics[i];
     if (currentTime < item.start || currentTime > item.end) continue;
     const mode = resolveMotionDisplayMode(item);
+    if (mode === "behind") continue;
     const theme = resolveMotionPalette(item.theme, customAccent);
     const elapsed = currentTime - item.start;
     const remaining = item.end - currentTime;
@@ -1439,6 +1807,18 @@ export function renderMotionGraphicsOnCanvas(
     }
 
     const rect = getMotionGraphicBounds(item, width, height);
+    if (item.kind === "side_element") {
+      drawSideElement(
+        ctx,
+        item,
+        rect,
+        elapsed,
+        remaining,
+        theme,
+        Boolean(selectedId && item.id === selectedId)
+      );
+      continue;
+    }
     drawOverlayPill(ctx, item, rect, elapsed, remaining, theme, Boolean(selectedId && item.id === selectedId));
   }
 }

@@ -9,6 +9,7 @@ import type { CaptionAnimationStyle, CaptionTemplateId, MotionGraphicKind, Motio
 import { getCaptionTemplate } from "@/lib/captionTemplates";
 import {
   getMotionCatalogEntry,
+  renderBehindWaveOnCanvas,
   renderMotionGraphicsOnCanvas,
   resolveMotionDisplayMode,
 } from "@/lib/motionGraphics";
@@ -141,22 +142,47 @@ export default function TemplateFramePreview(props: TemplateFramePreviewProps) {
           position: "center" as const,
         };
         const displayMode = resolveMotionDisplayMode(sampleItem);
-        if (displayMode === "overlay") {
-          ctx.save();
-          ctx.translate(CANVAS_W / 2, CANVAS_H / 2);
-          ctx.scale(1.18, 1.18);
-          ctx.translate(-CANVAS_W / 2, -CANVAS_H / 2);
-          renderMotionGraphicsOnCanvas(
+        if (displayMode === "behind") {
+          renderBehindWaveOnCanvas(
             ctx,
             CANVAS_W,
             CANVAS_H,
             t,
             [sampleItem],
-            null,
-            null,
             props.customAccent
           );
-          ctx.restore();
+          const sil = getPreviewSilhouette();
+          if (sil) ctx.drawImage(sil, 0, 0, CANVAS_W, CANVAS_H);
+        } else if (displayMode === "overlay") {
+          const isSide = sampleItem.kind === "side_element";
+          if (isSide) {
+            renderMotionGraphicsOnCanvas(
+              ctx,
+              CANVAS_W,
+              CANVAS_H,
+              t,
+              [sampleItem],
+              null,
+              null,
+              props.customAccent
+            );
+          } else {
+            ctx.save();
+            ctx.translate(CANVAS_W / 2, CANVAS_H / 2);
+            ctx.scale(1.18, 1.18);
+            ctx.translate(-CANVAS_W / 2, -CANVAS_H / 2);
+            renderMotionGraphicsOnCanvas(
+              ctx,
+              CANVAS_W,
+              CANVAS_H,
+              t,
+              [sampleItem],
+              null,
+              null,
+              props.customAccent
+            );
+            ctx.restore();
+          }
         } else {
           renderMotionGraphicsOnCanvas(
             ctx,

@@ -80,7 +80,7 @@ export type CaptionAnimationStyle =
   | "kinetic_slam"
   | "type_reveal";
 
-export type MotionDisplayMode = "cutaway" | "spotlight" | "overlay";
+export type MotionDisplayMode = "cutaway" | "spotlight" | "overlay" | "behind";
 
 export type MotionThemeId =
   | "editorial_cream"
@@ -110,6 +110,8 @@ export type MotionGraphicKind =
   | "before_after"
   | "line_chart"
   | "bar_chart"
+  | "side_element"
+  | "behind_wave"
   | "callout_pill";
 
 export interface MotionChartPoint {
@@ -137,6 +139,7 @@ export interface MotionGraphicItem {
   position?: "top" | "center" | "bottom" | "overlay";
   displayMode?: MotionDisplayMode;
   focusSide?: "left" | "right" | "center";
+  side?: "left" | "right";
   x?: number; // optional normalized 0..1 drag override
   y?: number; // optional normalized 0..1 drag override
 }

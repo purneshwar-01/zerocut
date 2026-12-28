@@ -23,6 +23,8 @@ import {
 } from "@/lib/overlayRenderer";
 import {
   getMotionGraphicBounds,
+  hasActiveBehindWaveMotion,
+  renderBehindWaveOnCanvas,
   renderMotionGraphicsOnCanvas,
   resolveMotionDisplayMode,
 } from "@/lib/motionGraphics";
@@ -368,6 +370,8 @@ export default function StudioPlayer() {
           )
         : undefined;
       const needsDepthCutout = s.captionsOn && s.captionTemplateId === "depth_behind";
+      const needsBehindWave =
+        s.previewCuts && hasActiveBehindWaveMotion(s.motionGraphics, t);
       const v = videoRef.current;
 
       // 1) Frozen SINGLE-speaker cutout for Spotlight (cached per card ID -> ZERO lag, ZERO 2nd person!)
@@ -378,7 +382,8 @@ export default function StudioPlayer() {
         const crop = getSpeakerCropRectForSpotlight(
           focusSide,
           v.videoWidth || naturalDims.w,
-          v.videoHeight || naturalDims.h
+          v.videoHeight || naturalDims.h,
+          s.faceProfile
         );
         if (!segInFlightRef.current) {
           segInFlightRef.current = true;
@@ -390,8 +395,8 @@ export default function StudioPlayer() {
               segInFlightRef.current = false;
             });
         }
-      } else if (needsDepthCutout && v && v.readyState >= 2) {
-        // 2) Live Behind-Speaker depth segmentation: throttled non-blocking ~6 fps (>= 160ms) with backpressure
+      } else if ((needsDepthCutout || needsBehindWave) && v && v.readyState >= 2) {
+        // 2) Live Behind-Speaker depth segmentation (depth captions OR behind_wave): throttled non-blocking >=160ms
         const now = performance.now();
         const minGap = lastSegMsRef.current > 45 ? 240 : 160;
         if (!segInFlightRef.current && now - lastSegTimeRef.current >= minGap) {
@@ -415,9 +420,17 @@ export default function StudioPlayer() {
             });
         }
       }
-      const activeCutout = activeSpotlight || needsDepthCutout ? personCutoutRef.current : null;
+      const activeCutout = activeSpotlight || needsDepthCutout || needsBehindWave ? personCutoutRef.current : null;
 
-      // 1) Motion Graphics Layer (preview passes selectedMotionId + person cutout for Spotlight)
+      // 0) Behind-Speaker Wave Layer (Video -> Wave -> Foreground Person Cutout)
+      if (needsBehindWave) {
+        renderBehindWaveOnCanvas(ctx, W, H, t, s.motionGraphics, s.motionAccentColor);
+        if (activeCutout && activeCutout.width > 0) {
+          ctx.drawImage(activeCutout, 0, 0, W, H);
+        }
+      }
+
+      // 1) Foreground Motion Graphics Layer (cutaway, spotlight, side_element, callout_pill)
       if (s.previewCuts && s.motionGraphics.length > 0) {
         renderMotionGraphicsOnCanvas(
           ctx,

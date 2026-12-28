@@ -30,7 +30,8 @@ import type {
   VideoFormat,
 } from "@/lib/types";
 import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normalizeCaptionPos, uid } from "@/lib/types";
-import { getMotionCatalogEntry } from "@/lib/motionGraphics";
+import { getMotionCatalogEntry, resolveMotionDisplayMode } from "@/lib/motionGraphics";
+import { getSpeakerCropRectForSpotlight, segmentSingleSpeakerFrozenCutout } from "@/lib/personSegmentation";
 import { analyzeVirtualCameras } from "@/lib/virtualCam";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
@@ -1255,6 +1256,7 @@ export default function StudioApp() {
               captionAnimationStyle: s.settings.captionAnimationStyle ?? "spring_pop",
               emphasisWords: s.emphasisWords,
               cameraSegments: s.cameraSegments,
+              faceProfile: s.faceProfile,
               virtualCamEnabled: s.virtualCamEnabled,
               customMusicBuffer: customMusicBufRef.current,
               showWatermark,
@@ -2373,7 +2375,62 @@ export default function StudioApp() {
         camFaceProfile = camRes.faceProfile;
       }
     }
-    setStep(3, { status: "active", detail: "Applying selected layers…" });
+    setStep(3, { status: "active", detail: "Preparing clean cutout, waves & B-Roll…" });
+
+    // Place side_element slide-ins opposite the primary speaker when face anchor is known
+    const primaryFaceX = camFaceProfile?.left?.x ?? camFaceProfile?.right?.x;
+    const defaultOppositeSide: "left" | "right" =
+      typeof primaryFaceX === "number" ? (primaryFaceX < 0.5 ? "right" : "left") : "right";
+    const resolvedMotion = (blueprint.motionGraphics ?? []).map((m) =>
+      m.kind === "side_element" && !m.side
+        ? { ...m, side: defaultOppositeSide }
+        : m
+    );
+
+    // Pre-warm frozen Spotlight cutout + first 2 B-Roll clips before entering Studio (bounded 2.2s timeout)
+    const prewarmTasks: Promise<unknown>[] = [];
+    const firstSpotlight = resolvedMotion.find((m) => resolveMotionDisplayMode(m) === "spotlight");
+    const vidEl = videoRef.current;
+    if (firstSpotlight && vidEl && vidEl.readyState >= 2) {
+      const fSide =
+        firstSpotlight.focusSide ??
+        (camFaceProfile && camFaceProfile.speakerCount >= 2 ? "left" : "center");
+      const crop = getSpeakerCropRectForSpotlight(
+        fSide,
+        vidEl.videoWidth || 1280,
+        vidEl.videoHeight || 720,
+        camFaceProfile
+      );
+      prewarmTasks.push(
+        segmentSingleSpeakerFrozenCutout(vidEl, crop, `preview-${firstSpotlight.id}`).catch(() => null)
+      );
+    }
+    for (const clip of resolvedBroll.slice(0, 2)) {
+      if (clip.mediaType === "video" && clip.url) {
+        prewarmTasks.push(
+          new Promise<void>((resolve) => {
+            const pv = document.createElement("video");
+            pv.crossOrigin = "anonymous";
+            pv.muted = true;
+            pv.preload = "auto";
+            const done = () => {
+              pv.removeEventListener("loadeddata", done);
+              pv.removeEventListener("error", done);
+              resolve();
+            };
+            pv.addEventListener("loadeddata", done, { once: true });
+            pv.addEventListener("error", done, { once: true });
+            pv.src = clip.url;
+          })
+        );
+      }
+    }
+    if (prewarmTasks.length > 0) {
+      await Promise.race([
+        Promise.allSettled(prewarmTasks),
+        new Promise<void>((resolve) => setTimeout(resolve, 2200)),
+      ]);
+    }
     // Sanitize word-level timestamps (monotonic, min 0.06s, dedupe chunk echoes, clamp to video duration)
     const cleanWords = sanitizeTranscriptWords(
       words,
@@ -2491,7 +2548,7 @@ export default function StudioApp() {
         motionThemeId: blueprint.recommendedMotionTheme ?? prev.motionThemeId,
         aiRecommendedMotionTheme: blueprint.recommendedMotionTheme ?? null,
         emphasisWords: blueprint.emphasisWords ?? [],
-        motionGraphics: clampSpans(blueprint.motionGraphics ?? [], safeDur),
+        motionGraphics: clampSpans(resolvedMotion, safeDur),
         selectedMotionId: null,
         detectedArchetype: blueprint.detectedArchetype ?? null,
         detectedFormat: blueprint.detectedFormat ?? null,
