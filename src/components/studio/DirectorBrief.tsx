@@ -1,7 +1,7 @@
 /* Stage 1 (Director Brief) & Stage 2 (Live AI Director Progress).
    Fits comfortably inside locked 100vh Studio viewport using strict Paper & Ink tokens. */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import type { CaptionLanguage, DirectorVibe } from "@/lib/types";
 import { fmtTime } from "@/lib/types";
@@ -40,13 +40,6 @@ const STAGE2_LABELS = [
   "Building your edited timeline",
 ] as const;
 
-const ACTIVE_SUB_STATUSES = [
-  "Extracting speech timing...",
-  "Syncing word-level captions...",
-  "Auditing retakes & dead air...",
-  "Placing punch-in zooms...",
-] as const;
-
 export default function DirectorBrief() {
   const {
     s,
@@ -63,12 +56,11 @@ export default function DirectorBrief() {
   const isDirecting = s.studioStage === "directing";
   const hasError = Boolean(directorProgress.error);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [subIdx, setSubIdx] = useState(0);
+  const feedEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!isDirecting || hasError) {
       setElapsedSec(0);
-      setSubIdx(0);
       return;
     }
     const start = Date.now();
@@ -76,14 +68,16 @@ export default function DirectorBrief() {
       const sec = Math.floor((Date.now() - start) / 1000);
       setElapsedSec(sec);
     }, 1000);
-    const rot = window.setInterval(() => {
-      setSubIdx((i) => (i + 1) % ACTIVE_SUB_STATUSES.length);
-    }, 3500);
     return () => {
       clearInterval(timer);
-      clearInterval(rot);
     };
   }, [isDirecting, hasError]);
+
+  useEffect(() => {
+    if (isDirecting) {
+      feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [isDirecting, directorProgress.feed.length]);
 
   const langLabel =
     CAPTION_LANGUAGES.find((l) => l.id === directorConfig.captionLanguage)?.label ?? "Auto";
@@ -209,8 +203,8 @@ export default function DirectorBrief() {
                           />
                         </div>
                         <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dune-400">
-                          <span>{ACTIVE_SUB_STATUSES[subIdx]}</span>
-                          <span className="tabular-nums text-accent font-bold">{elapsedSec}s</span>
+                          <span className="truncate">{directorProgress.activeSubStatus || st.detail || "Working…"}</span>
+                          <span className="tabular-nums text-accent font-bold shrink-0">{elapsedSec}s</span>
                         </div>
                       </div>
                     )}
@@ -219,6 +213,57 @@ export default function DirectorBrief() {
               );
             })}
           </ol>
+
+          {/* Live Director Counters Chip Row */}
+          <div className="mt-5 pt-4 border-t border-line flex flex-wrap gap-1.5">
+            {(
+              [
+                ["Cuts", directorProgress.counts.cuts, "text-cut border-cut/40"],
+                ["Motion", directorProgress.counts.motion, "text-accent border-accent/40"],
+                ["B-Roll", directorProgress.counts.broll, "text-gold border-gold/40"],
+                ["Effects", directorProgress.counts.effects, "text-cream border-line"],
+                ["Cam", directorProgress.counts.cam, "text-keep border-keep/40"],
+              ] as const
+            ).map(([label, val, cls]) => (
+              <span
+                key={label}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 bg-ink border font-mono text-[10px] font-bold tabular-nums ${cls}`}
+              >
+                <span className="text-dune-400 font-normal">{label}</span>
+                <span>{val}</span>
+              </span>
+            ))}
+          </div>
+
+          {/* Scrollable Live Real-Time Activity Feed */}
+          {directorProgress.feed.length > 0 && (
+            <div
+              className="mt-3 max-h-40 overflow-y-auto rounded-xl bg-ink border border-line p-2.5 space-y-1 font-mono text-[10px]"
+              role="log"
+              aria-live="polite"
+              aria-label="Live AI Director activity feed"
+            >
+              {directorProgress.feed.map((ev) => (
+                <div key={ev.id} className="flex items-start gap-2 leading-snug">
+                  <span className="text-dune-500 tabular-nums shrink-0">{ev.time}</span>
+                  <span
+                    className={
+                      ev.tone === "done"
+                        ? "text-keep"
+                        : ev.tone === "accent"
+                          ? "text-accent"
+                          : ev.tone === "warn"
+                            ? "text-gold"
+                            : "text-dune-200"
+                    }
+                  >
+                    {ev.message}
+                  </span>
+                </div>
+              ))}
+              <div ref={feedEndRef} />
+            </div>
+          )}
 
           {hasError && (
             <div className="mt-6 rounded-xl border-2 border-cut/60 bg-cut/10 p-4">

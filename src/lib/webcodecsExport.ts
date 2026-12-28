@@ -26,6 +26,7 @@ import type {
   KeepSegment,
   MotionGraphicItem,
   Settings,
+  VideoEffectItem,
 } from "./types";
 import { decodeAudio } from "./audio";
 import { renderMixedAudio } from "./audioStudio";
@@ -55,6 +56,8 @@ export interface WebCodecsExportOptions {
   brollClips?: BrollClip[];
   motionGraphics?: MotionGraphicItem[];
   motionAccentColor?: string;
+  videoEffects?: VideoEffectItem[];
+  effectsEnabled?: boolean;
   captionTemplateId?: CaptionTemplateId;
   captionAnimationStyle?: CaptionAnimationStyle;
   emphasisWords?: string[];
@@ -567,6 +570,8 @@ export async function exportWithWebCodecs(
         activeBroll,
         motionGraphics: opts.motionGraphics,
         motionAccentColor: opts.motionAccentColor,
+        videoEffects: opts.videoEffects,
+        effectsEnabled: opts.effectsEnabled,
         captionTemplateId: opts.captionTemplateId,
         captionAnimationStyle: opts.captionAnimationStyle ?? opts.settings.captionAnimationStyle ?? "spring_pop",
         emphasisWords: opts.emphasisWords,

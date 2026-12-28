@@ -28,6 +28,7 @@ import {
   renderMotionGraphicsOnCanvas,
   resolveMotionDisplayMode,
 } from "@/lib/motionGraphics";
+import { applyVideoEffectsOnCanvas, getEffectZoomScale } from "@/lib/effects";
 import { getCameraTransformAtTime } from "@/lib/virtualCam";
 import {
   getSpeakerCropRectForSpotlight,
@@ -87,6 +88,11 @@ export default function StudioPlayer() {
   const naturalDimsRef = useRef(naturalDims);
   const fittedBoxRefSize = useRef({ w: 640, h: 360 });
   const zoomEventsRef = useRef(zoomEvents);
+  const videoEffectsRef = useRef(s.videoEffects);
+  const effectsEnabledRef = useRef(s.effectsEnabled);
+  const playingRef = useRef(s.playing);
+  const reframeOffsetXRef = useRef(s.settings.reframeOffsetX);
+  const drawOverlayRef = useRef<(timeOverride?: number) => void>(() => undefined);
 
   mergedRef.current = merged;
   keepsRef.current = keeps;
@@ -96,6 +102,10 @@ export default function StudioPlayer() {
   cameraSegmentsRef.current = s.cameraSegments;
   naturalDimsRef.current = naturalDims;
   zoomEventsRef.current = zoomEvents;
+  videoEffectsRef.current = s.videoEffects;
+  effectsEnabledRef.current = s.effectsEnabled;
+  playingRef.current = s.playing;
+  reframeOffsetXRef.current = s.settings.reframeOffsetX;
 
   useEffect(() => {
     return () => {
@@ -159,74 +169,99 @@ export default function StudioPlayer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.videoUrl]);
 
-  // Apply exact Virtual 3-Cam / zoom transform directly to <video> DOM node (zero React lag/overwrite)
-  const applyVideoTransform = (t: number) => {
+  // Apply exact Virtual 3-Cam / zoom / punch_zoom transform directly to <video> DOM node (zero React lag/overwrite)
+  const applyVideoTransform = useCallback((t: number) => {
     const v = videoRef.current;
     if (!v) return;
-    const nat = naturalDimsRef.current;
-    const box = fittedBoxRefSize.current;
-    if (previewCutsRef.current && virtualCamEnabledRef.current && cameraSegmentsRef.current.length > 0) {
-      const cam = getCameraTransformAtTime(t, cameraSegmentsRef.current, nat.w, nat.h, box.w, box.h);
-      v.style.objectPosition = "50% 50%";
-      v.style.transformOrigin = "center center";
-      v.style.transform = `translate3d(${cam.translateXPercent.toFixed(3)}%, ${cam.translateYPercent.toFixed(3)}%, 0) scale(${cam.scale.toFixed(4)})`;
-    } else {
-      const objPos = Math.round(50 + Math.max(-1, Math.min(1, s.settings.reframeOffsetX)) * 50);
-      let outT = 0;
-      const curKeeps = keepsRef.current;
-      for (const k of curKeeps) {
-        if (k.end <= t) outT += k.end - k.start;
-        else if (k.start < t) outT += t - k.start;
-        else break;
-      }
-      const zs = previewCutsRef.current ? evaluateZoomScale(outT, zoomEventsRef.current) : 1;
-      v.style.objectPosition = `${objPos}% 50%`;
-      v.style.transformOrigin = "center center";
-      v.style.transform = zs > 1.001 ? `scale(${zs.toFixed(4)})` : "none";
-    }
-  };
-
-  // Zero-allocation cut-aware playback loop + direct 60fps Virtual 3-Cam DOM transform
-  useEffect(() => {
-    const loop = () => {
-      const v = videoRef.current;
-      if (v) {
-        if (!v.paused) {
-          const t = v.currentTime;
-          const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current;
-          if (previewCutsRef.current && dur > 0) {
-            const curMerged = mergedRef.current;
-            const curKeeps = keepsRef.current;
-
-            for (let i = 0; i < curMerged.length; i++) {
-              const c = curMerged[i];
-              if (t >= c.start && t < c.end) {
-                const target = Math.min(dur, c.end + 0.005);
-                if (curKeeps.length > 0 && target >= curKeeps[curKeeps.length - 1].end) {
-                  v.pause();
-                  v.currentTime = Math.min(dur, curKeeps[curKeeps.length - 1].end);
-                } else {
-                  v.currentTime = target;
-                }
-                flashSkip(c.kind);
-                break;
-              }
-              if (c.start > t) break;
-            }
-          }
-          const now = performance.now();
-          if (now - lastUpdate.current > 40) {
-            lastUpdate.current = now;
-            setCurrentTime(Math.min(dur || v.currentTime, v.currentTime));
-          }
+    try {
+      const nat = naturalDimsRef.current;
+      const box = fittedBoxRefSize.current;
+      const efZoom = previewCutsRef.current
+        ? getEffectZoomScale(videoEffectsRef.current, t, effectsEnabledRef.current)
+        : 1;
+      if (previewCutsRef.current && virtualCamEnabledRef.current && cameraSegmentsRef.current.length > 0) {
+        const cam = getCameraTransformAtTime(t, cameraSegmentsRef.current, nat.w, nat.h, box.w, box.h);
+        v.style.objectPosition = "50% 50%";
+        v.style.transformOrigin = "center center";
+        const totalScale = cam.scale * efZoom;
+        v.style.transform = `translate3d(${cam.translateXPercent.toFixed(3)}%, ${cam.translateYPercent.toFixed(3)}%, 0) scale(${totalScale.toFixed(4)})`;
+      } else {
+        const objPos = Math.round(50 + Math.max(-1, Math.min(1, reframeOffsetXRef.current)) * 50);
+        let outT = 0;
+        const curKeeps = keepsRef.current;
+        for (const k of curKeeps) {
+          if (k.end <= t) outT += k.end - k.start;
+          else if (k.start < t) outT += t - k.start;
+          else break;
         }
-        applyVideoTransform(v.currentTime);
+        const zs = (previewCutsRef.current ? evaluateZoomScale(outT, zoomEventsRef.current) : 1) * efZoom;
+        v.style.objectPosition = `${objPos}% 50%`;
+        v.style.transformOrigin = "center center";
+        v.style.transform = zs > 1.001 ? `scale(${zs.toFixed(4)})` : "none";
       }
-      rafRef.current = requestAnimationFrame(loop);
+    } catch {
+      /* never stall playback loop */
+    }
+  }, [videoRef]);
+
+  // Bulletproof single rAF playback loop: reschedules in `finally` so NOTHING can ever freeze playback
+  useEffect(() => {
+    let alive = true;
+    const loop = () => {
+      if (!alive) return;
+      try {
+        const v = videoRef.current;
+        if (v) {
+          if (!v.paused && !v.ended) {
+            if (!playingRef.current) setPlaying(true);
+            const t = v.currentTime;
+            const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current;
+            if (previewCutsRef.current && dur > 0 && !v.seeking) {
+              const curMerged = mergedRef.current;
+              const curKeeps = keepsRef.current;
+              if (curKeeps.length > 0) {
+                for (let i = 0; i < curMerged.length; i++) {
+                  const c = curMerged[i];
+                  if (c.end > c.start && t >= c.start && t < c.end - 0.01) {
+                    const target = Math.min(dur, c.end + 0.005);
+                    if (target >= curKeeps[curKeeps.length - 1].end) {
+                      v.pause();
+                      v.currentTime = Math.min(dur, curKeeps[curKeeps.length - 1].end);
+                      setPlaying(false);
+                    } else {
+                      v.currentTime = target;
+                    }
+                    flashSkip(c.kind);
+                    break;
+                  }
+                  if (c.start > t) break;
+                }
+              }
+            }
+            const now = performance.now();
+            if (now - lastUpdate.current > 40) {
+              lastUpdate.current = now;
+              setCurrentTime(Math.min(dur || v.currentTime, v.currentTime));
+            }
+            // Keep overlay canvas gliding at 60fps during active playback
+            drawOverlayRef.current(v.currentTime);
+          } else if (playingRef.current) {
+            setPlaying(false);
+          }
+          applyVideoTransform(v.currentTime);
+        }
+      } catch {
+        /* swallow transient render/seek error so loop never dies */
+      } finally {
+        if (alive) rafRef.current = requestAnimationFrame(loop);
+      }
     };
     rafRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, [setCurrentTime, videoRef, s.settings.reframeOffsetX]);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(rafRef.current);
+    };
+  }, [setCurrentTime, setPlaying, videoRef, applyVideoTransform]);
 
   const outputTime = useMemo(() => {
     let acc = 0;
@@ -424,9 +459,22 @@ export default function StudioPlayer() {
 
       // 0) Behind-Speaker Wave Layer (Video -> Wave -> Foreground Person Cutout)
       if (needsBehindWave) {
-        renderBehindWaveOnCanvas(ctx, W, H, t, s.motionGraphics, s.motionAccentColor);
-        if (activeCutout && activeCutout.width > 0) {
-          ctx.drawImage(activeCutout, 0, 0, W, H);
+        try {
+          renderBehindWaveOnCanvas(ctx, W, H, t, s.motionGraphics, s.motionAccentColor);
+          if (activeCutout && activeCutout.width > 0) {
+            ctx.drawImage(activeCutout, 0, 0, W, H);
+          }
+        } catch {
+          /* never stall overlay */
+        }
+      }
+
+      // 0b) Deterministic AI Video Effects & Transitions (flash, film burn, whip, vignette, rgb snap)
+      if (s.previewCuts && s.effectsEnabled && s.videoEffects.length > 0) {
+        try {
+          applyVideoEffectsOnCanvas(ctx, W, H, t, s.videoEffects, true);
+        } catch {
+          /* never stall overlay */
         }
       }
 
@@ -473,6 +521,8 @@ export default function StudioPlayer() {
       s.previewCuts,
       s.motionGraphics,
       s.motionAccentColor,
+      s.videoEffects,
+      s.effectsEnabled,
       s.selectedMotionId,
       s.faceProfile,
       s.virtualCamEnabled,
@@ -493,23 +543,17 @@ export default function StudioPlayer() {
     ]
   );
 
-  // Redraw immediately when state/playhead/size changes
-  useEffect(() => {
-    drawOverlay();
-  }, [drawOverlay]);
+  // Keep latest drawOverlay accessible inside the single non-restarting playback rAF loop
+  drawOverlayRef.current = drawOverlay;
 
-  // Smooth 60fps overlay rAF loop during playback so spring entrances & counters glide cleanly
+  // Redraw immediately when state/playhead/size changes while paused
   useEffect(() => {
-    if (!s.playing) return;
-    let raf = 0;
-    const tick = () => {
-      const v = videoRef.current;
-      drawOverlay(v ? v.currentTime : undefined);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [s.playing, drawOverlay, videoRef]);
+    try {
+      drawOverlay();
+    } catch {
+      /* ignore transient overlay error */
+    }
+  }, [drawOverlay]);
 
   // Convert client pointer position accurately into logical fitted-canvas coordinates
   const toCanvasPoint = useCallback(
@@ -625,7 +669,10 @@ export default function StudioPlayer() {
               willChange: "transform",
             }}
             onPlay={() => setPlaying(true)}
+            onPlaying={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
+            onEnded={() => setPlaying(false)}
+            onError={() => setPlaying(false)}
             onClick={togglePlay}
             playsInline
           />

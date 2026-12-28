@@ -24,8 +24,10 @@ import type {
   KeepSegment,
   MotionGraphicItem,
   Settings,
+  VideoEffectItem,
 } from "./types";
 import { normalizeCaptionPos } from "./types";
+import { applyVideoEffectsOnCanvas, getEffectZoomScale } from "./effects";
 import { normalizeEmphasisToken } from "./captionTemplates";
 import {
   hasActiveBehindWaveMotion,
@@ -344,6 +346,8 @@ export interface RenderFrameParams {
   cameraSegments?: CameraSegment[];
   virtualCamEnabled?: boolean;
   personCutoutCanvas?: HTMLCanvasElement | null;
+  videoEffects?: VideoEffectItem[];
+  effectsEnabled?: boolean;
 }
 
 function drawMediaCover(
@@ -482,6 +486,7 @@ export function renderVideoFrame(
   ctx.fillRect(0, 0, outW, outH);
 
   // 1) Virtual Multi-Cam crop (priority when enabled) OR Smart Auto-Reframe + Punch-In Zoom
+  const efZoom = getEffectZoomScale(params.videoEffects, sourceTime, params.effectsEnabled !== false);
   const useVirtualCam =
     Boolean(params.virtualCamEnabled) &&
     Boolean(params.cameraSegments && params.cameraSegments.length > 0);
@@ -494,6 +499,11 @@ export function renderVideoFrame(
       outW,
       outH
     );
+    if (efZoom > 1.001) {
+      ctx.translate(outW / 2, outH / 2);
+      ctx.scale(efZoom, efZoom);
+      ctx.translate(-outW / 2, -outH / 2);
+    }
     ctx.drawImage(video, cam.sx, cam.sy, cam.sw, cam.sh, 0, 0, outW, outH);
   } else {
     const crop = getCropRect(
@@ -502,7 +512,7 @@ export function renderVideoFrame(
       settings.ratio,
       settings.reframeOffsetX
     );
-    const zoom = evaluateZoomScale(outputTime, zoomEvents);
+    const zoom = evaluateZoomScale(outputTime, zoomEvents) * efZoom;
 
     if (zoom > 1.001) {
       ctx.translate(outW / 2, outH / 2);
@@ -516,6 +526,15 @@ export function renderVideoFrame(
   // 1b) Active B-Roll Cutaway / Floating Card (drawn below captions & watermark)
   if (activeBroll) {
     drawBrollOverlay(ctx, outW, outH, activeBroll);
+  }
+
+  // 1b-fx) Deterministic AI Video Effects & Transitions (flash, film burn, whip, vignette, rgb snap)
+  if (params.effectsEnabled !== false && params.videoEffects && params.videoEffects.length > 0) {
+    try {
+      applyVideoEffectsOnCanvas(ctx, outW, outH, sourceTime, params.videoEffects, true);
+    } catch {
+      /* never stall frame export */
+    }
   }
 
   // 1c) Behind-Speaker Wave Layer (true 3-layer compositing: Video -> Wave -> Speaker Cutout)

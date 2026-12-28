@@ -82,6 +82,24 @@ export class AIAnalyzeError extends Error {
   }
 }
 
+const CHUNK_TIMEOUT_MS = 25_000;
+const ANALYZE_TIMEOUT_MS = 45_000;
+const BROLL_TIMEOUT_MS = 8_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function transcribeAudioChunk(
   chunk: AudioChunk,
   accessToken: string,
@@ -92,16 +110,6 @@ export async function transcribeAudioChunk(
     throw new AIAnalyzeError("not_configured", "AI API URL is not configured yet.", 0);
   }
 
-  const form = new FormData();
-  form.append("audio", chunk.blob, chunk.fileName);
-  form.append("offsetSeconds", String(chunk.offsetSeconds));
-  if (options?.captionLanguage) {
-    form.append("captionLanguage", options.captionLanguage);
-  }
-  if (options?.language && options.language !== "auto") {
-    form.append("language", options.language);
-  }
-
   const headers: Record<string, string> = {
     Authorization: `Bearer ${accessToken}`,
   };
@@ -110,48 +118,88 @@ export async function transcribeAudioChunk(
     headers["X-User-Groq-Key"] = byok.groqKey;
   }
 
-  let res: Response;
-  try {
-    res = await fetch(`${base}/api/transcribe-chunk`, {
-      method: "POST",
-      headers,
-      body: form,
-    });
-  } catch {
-    throw new AIAnalyzeError("network_error", "Could not reach chunk transcription service.", 0);
-  }
+  const buildForm = () => {
+    const form = new FormData();
+    form.append("audio", chunk.blob, chunk.fileName);
+    form.append("offsetSeconds", String(chunk.offsetSeconds));
+    if (options?.captionLanguage) {
+      form.append("captionLanguage", options.captionLanguage);
+    }
+    if (options?.language && options.language !== "auto") {
+      form.append("language", options.language);
+    }
+    return form;
+  };
 
-  let payload: {
-    ok?: boolean;
-    text?: string;
-    language?: string;
-    words?: AIWordTimestamp[];
-    sttProvider?: string;
-    message?: string;
-  } = {};
-  try {
-    payload = (await res.json()) as typeof payload;
-  } catch {
-    /* non-JSON body */
-  }
+  let lastErr: AIAnalyzeError | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        `${base}/api/transcribe-chunk`,
+        {
+          method: "POST",
+          headers,
+          body: buildForm(),
+        },
+        CHUNK_TIMEOUT_MS
+      );
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === "AbortError";
+      lastErr = new AIAnalyzeError(
+        "network_error",
+        isTimeout
+          ? `Chunk ${chunk.index + 1} timed out after 25s.`
+          : "Could not reach chunk transcription service.",
+        isTimeout ? 504 : 0
+      );
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      throw lastErr;
+    }
 
-  if (res.status === 401) {
-    throw new AIAnalyzeError("unauthorized", "Your session expired. Please sign in again.", 401);
-  }
-  if (!res.ok || payload.ok !== true) {
-    throw new AIAnalyzeError(
+    let payload: {
+      ok?: boolean;
+      text?: string;
+      language?: string;
+      words?: AIWordTimestamp[];
+      sttProvider?: string;
+      message?: string;
+    } = {};
+    try {
+      payload = (await res.json()) as typeof payload;
+    } catch {
+      /* non-JSON body */
+    }
+
+    if (res.status === 401) {
+      throw new AIAnalyzeError("unauthorized", "Your session expired. Please sign in again.", 401);
+    }
+    if (res.ok && payload.ok === true) {
+      return {
+        text: payload.text ?? "",
+        language: payload.language,
+        words: Array.isArray(payload.words) ? payload.words : [],
+        sttProvider: payload.sttProvider ?? "stt",
+      };
+    }
+
+    lastErr = new AIAnalyzeError(
       "ai_unavailable",
       payload.message || `Chunk transcription failed (HTTP ${res.status}).`,
       res.status
     );
+    const transient = res.status >= 500 || res.status === 429;
+    if (transient && attempt === 0) {
+      await new Promise((r) => setTimeout(r, 450));
+      continue;
+    }
+    throw lastErr;
   }
 
-  return {
-    text: payload.text ?? "",
-    language: payload.language,
-    words: Array.isArray(payload.words) ? payload.words : [],
-    sttProvider: payload.sttProvider ?? "stt",
-  };
+  throw lastErr ?? new AIAnalyzeError("ai_unavailable", "Chunk transcription failed.", 502);
 }
 
 export async function requestAIAnalyze(
@@ -224,16 +272,23 @@ export async function requestAIAnalyze(
 
   let res: Response;
   try {
-    res = await fetch(`${base}/api/ai/analyze`, {
-      method: "POST",
-      headers,
-      body: form,
-    });
-  } catch {
+    res = await fetchWithTimeout(
+      `${base}/api/ai/analyze`,
+      {
+        method: "POST",
+        headers,
+        body: form,
+      },
+      ANALYZE_TIMEOUT_MS
+    );
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === "AbortError";
     throw new AIAnalyzeError(
       "network_error",
-      "Could not reach the ZeroCut AI service. Falling back to local silence cutting.",
-      0
+      isTimeout
+        ? "AI Director timed out after 45s. Please retry."
+        : "Could not reach the ZeroCut AI service. Falling back to local silence cutting.",
+      isTimeout ? 504 : 0
     );
   }
 
@@ -341,9 +396,11 @@ export async function searchBrollStock(
 
   let res: Response;
   try {
-    res = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    res = await fetchWithTimeout(
+      url,
+      { headers: { Authorization: `Bearer ${token}` } },
+      BROLL_TIMEOUT_MS
+    );
   } catch {
     throw new AIAnalyzeError("network_error", "Could not reach the B-roll search service.", 0);
   }

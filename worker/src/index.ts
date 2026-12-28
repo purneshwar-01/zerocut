@@ -59,6 +59,30 @@ const USER_RATE_LIMIT_MAX = 6;
 const IP_RATE_LIMIT_MAX = 30;
 const IP_ANALYZE_HOURLY_MAX = 12;
 const RATE_LIMIT_MAX_KEYS = 10_000;
+const STT_TIMEOUT_MS = 18_000;
+const LLM_TIMEOUT_MS = 22_000;
+const BROLL_TIMEOUT_MS = 8_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs: number,
+  providerLabel: string
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...(init ?? {}), signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      console.error(JSON.stringify({ event: "provider_timeout", provider: providerLabel, timeoutMs }));
+      throw new Error(`${providerLabel}:timeout`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /* ---------- sliding-window rate limiters (per-IP, per-user, per-IP hourly AI) ---------- */
 const userRateBuckets = new Map<string, number[]>();
@@ -786,6 +810,25 @@ type TelemetryInput = z.infer<typeof TelemetryInputSchema>;
 const MAX_CONTACT_SHEET_BASE64_CHARS = 220_000;
 const BASE64_PATTERN = /^[A-Za-z0-9+/=]+$/;
 
+const VideoEffectKindSchema = z.enum([
+  "punch_zoom",
+  "flash_cut",
+  "film_burn",
+  "whip_blur",
+  "vignette_focus",
+  "rgb_snap",
+]);
+
+const VideoEffectItemSchema = z.object({
+  id: z.string().optional(),
+  kind: VideoEffectKindSchema.catch("punch_zoom"),
+  start: NonNegNum,
+  end: NonNegNum,
+  intensity: z.coerce.number().finite().min(0.2).max(1).nullable().optional().transform((v) => v ?? 0.7),
+  label: z.string().nullable().optional().transform((v) => v ?? ""),
+});
+type VideoEffectItem = z.infer<typeof VideoEffectItemSchema>;
+
 const AIBlueprintSchema = z.object({
   keep_segments: z.array(SegmentRangeSchema).nullable().optional().transform((v) => v ?? []),
   removed_retakes: z
@@ -882,6 +925,11 @@ const AIBlueprintSchema = z.object({
     .transform((v) => (v && v.length > 0 ? v : undefined)),
   motionGraphics: z
     .array(MotionGraphicItemSchema)
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
+  videoEffects: z
+    .array(VideoEffectItemSchema)
     .nullable()
     .optional()
     .transform((v) => (v && v.length > 0 ? v : undefined)),
@@ -1061,6 +1109,13 @@ EDITING RULES:
    - Animated glowing waves sweeping BEHIND the speaker during peak emphasis -> "behind_wave" (title: short label, displayMode: "behind")
    - Major topic transitions in long videos -> "chapter_slate"
    - Short contextual entity callouts -> "callout_pill"
+11. videoEffects: Automatically place ${opts.videoFormat === "long" ? "6-12 tasteful, non-overlapping" : "3-6 tasteful, non-overlapping"} effects & transitions matched to context across the video (NEVER spam overlapping effects):
+   - Key hook or punchline -> "punch_zoom" (duration 0.9-1.6s, intensity 0.65-0.85)
+   - Big reveal / topic cut -> "flash_cut" (duration 0.16-0.24s, intensity 0.6-0.8)
+   - Major chapter transition -> "film_burn" (duration 0.5-0.8s, intensity 0.55-0.75)
+   - Camera angle / energetic shift -> "whip_blur" (duration 0.28-0.4s, intensity 0.55-0.75)
+   - Emotional / important quote -> "vignette_focus" (duration 1.8-3.0s, intensity 0.5-0.7)
+   - Tech / surprising moment -> "rgb_snap" (duration 0.16-0.24s, intensity 0.55-0.75)
 
 Return STRICT JSON ONLY matching this exact schema (no markdown fences, no commentary):
 {
@@ -1078,7 +1133,8 @@ Return STRICT JSON ONLY matching this exact schema (no markdown fences, no comme
   "copy_pack": { "titles": [string], "caption": string, "hashtags": [string] },
   "normalizedWords": [{ "index": number, "text": string }],
   "brollSuggestions": [{ "start": number, "end": number, "query": string, "reason": string, "layout": "full" }],
-  "motionGraphics": [{ "id": string, "kind": string, "theme": string, "start": number, "end": number, "title": string, "subtitle": string, "value": number, "fromValue": number, "unit": string, "steps": [string], "chartData": [{ "label": string, "value": number, "highlight": boolean }], "beforeText": string, "afterText": string, "items": [{ "label": string, "value": string }], "position": "top" | "center" | "bottom" | "overlay", "displayMode": "cutaway" | "spotlight" | "overlay" | "behind", "side": "left" | "right" }]
+  "motionGraphics": [{ "id": string, "kind": string, "theme": string, "start": number, "end": number, "title": string, "subtitle": string, "value": number, "fromValue": number, "unit": string, "steps": [string], "chartData": [{ "label": string, "value": number, "highlight": boolean }], "beforeText": string, "afterText": string, "items": [{ "label": string, "value": string }], "position": "top" | "center" | "bottom" | "overlay", "displayMode": "cutaway" | "spotlight" | "overlay" | "behind", "side": "left" | "right" }],
+  "videoEffects": [{ "id": string, "kind": "punch_zoom" | "flash_cut" | "film_burn" | "whip_blur" | "vignette_focus" | "rgb_snap", "start": number, "end": number, "intensity": number, "label": string }]
 }
 
 TRANSCRIPT:
@@ -1148,11 +1204,16 @@ async function runGroqWhisper(
     form.append("language", legacyLanguage);
   }
 
-  const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${groqKey}` },
-    body: form,
-  });
+  const res = await fetchWithTimeout(
+    "https://api.groq.com/openai/v1/audio/transcriptions",
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${groqKey}` },
+      body: form,
+    },
+    STT_TIMEOUT_MS,
+    "groq-whisper"
+  );
 
   if (!res.ok) {
     const detail = await readSafeErrorBody(res);
@@ -1240,14 +1301,19 @@ async function runDeepgramNova3(
   const url = `https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&language=${dgLang}`;
   const bytes = await audio.arrayBuffer();
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Token ${deepgramKey}`,
-      "Content-Type": audio.type || "audio/wav",
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Token ${deepgramKey}`,
+        "Content-Type": audio.type || "audio/wav",
+      },
+      body: bytes,
     },
-    body: bytes,
-  });
+    STT_TIMEOUT_MS,
+    "deepgram-nova-3"
+  );
 
   if (!res.ok) {
     const detail = await readSafeErrorBody(res);
@@ -1304,7 +1370,15 @@ async function runWorkersAiWhisper(
   if (captionLanguage === "en") input.language = "en";
   else if (captionLanguage === "hi") input.language = "hi";
 
-  const raw = (await ai.run("@cf/openai/whisper-large-v3-turbo", input)) as {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const raw = (await Promise.race([
+    ai.run("@cf/openai/whisper-large-v3-turbo", input),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("cf-ai-whisper:timeout")), STT_TIMEOUT_MS);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  })) as {
     text?: string;
     words?: Array<{ word?: string; start?: number; end?: number }>;
     segments?: Array<{ start?: number; end?: number; text?: string }>;
@@ -1453,26 +1527,36 @@ async function callGemini(
     },
   });
 
-  let res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: reqBody,
-  });
-
-  // Smart single retry on transient Gemini 503 overload or 429 throttle
-  if (res.status === 503 || res.status === 429) {
-    await new Promise((r) => setTimeout(r, 900));
-    res = await fetch(url, {
+  let res = await fetchWithTimeout(
+    url,
+    {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "x-goog-api-key": apiKey,
       },
       body: reqBody,
-    });
+    },
+    LLM_TIMEOUT_MS,
+    model
+  );
+
+  // Smart single retry on transient Gemini 503 overload or 429 throttle
+  if (res.status === 503 || res.status === 429) {
+    await new Promise((r) => setTimeout(r, 900));
+    res = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: reqBody,
+      },
+      LLM_TIMEOUT_MS,
+      model
+    );
   }
 
   if (!res.ok) {
@@ -1520,15 +1604,20 @@ async function callOpenAICompatible(
     if (useResponseFormat) {
       body.response_format = { type: "json_object" };
     }
-    return fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        ...(extraHeaders ?? {}),
+    return fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          ...(extraHeaders ?? {}),
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      LLM_TIMEOUT_MS,
+      providerTag
+    );
   };
 
   let res = await send(true);
@@ -1583,9 +1672,12 @@ async function discoverActiveGroqModel(
 
   if (models.length === 0) {
     try {
-      const res = await fetch("https://api.groq.com/openai/v1/models", {
-        headers: { Authorization: `Bearer ${groqKey}` },
-      });
+      const res = await fetchWithTimeout(
+        "https://api.groq.com/openai/v1/models",
+        { headers: { Authorization: `Bearer ${groqKey}` } },
+        5_000,
+        "groq-models"
+      );
       if (!res.ok) return null;
       const data = (await res.json()) as { data?: Array<{ id?: string; active?: boolean }> };
       models = (data.data ?? [])
@@ -1730,6 +1822,52 @@ function sanitizeMotionGraphics(
       continue;
     }
     kept.push(item);
+  }
+  return kept;
+}
+
+const EFFECT_LABELS: Record<VideoEffectItem["kind"], string> = {
+  punch_zoom: "Punch Zoom",
+  flash_cut: "Flash Cut",
+  film_burn: "Film Burn",
+  whip_blur: "Whip Blur",
+  vignette_focus: "Vignette Focus",
+  rgb_snap: "RGB Snap",
+};
+
+function sanitizeVideoEffects(
+  raw: VideoEffectItem[] | undefined,
+  maxDur: number,
+  format: VideoFormat
+): VideoEffectItem[] {
+  if (!Array.isArray(raw) || raw.length === 0 || maxDur < 2) return [];
+  const cap = format === "long" ? 12 : 6;
+  const cleaned = raw
+    .map((ef, idx) => {
+      const start = Math.max(0.2, Math.min(maxDur - 0.25, ef.start));
+      const minD = ef.kind === "flash_cut" || ef.kind === "rgb_snap" ? 0.14 : 0.25;
+      const maxD = ef.kind === "vignette_focus" ? 3.5 : ef.kind === "punch_zoom" ? 1.8 : 0.9;
+      const dur = Math.max(minD, Math.min(maxD, ef.end - start));
+      const end = Math.min(maxDur, start + dur);
+      if (end <= start + 0.1) return null;
+      return {
+        id: ef.id?.trim() || `ef-${idx + 1}`,
+        kind: ef.kind,
+        start: Math.round(start * 100) / 100,
+        end: Math.round(end * 100) / 100,
+        intensity: Math.max(0.2, Math.min(1, ef.intensity ?? 0.7)),
+        label: ef.label?.trim().slice(0, 42) || EFFECT_LABELS[ef.kind],
+      } satisfies VideoEffectItem;
+    })
+    .filter((ef): ef is NonNullable<typeof ef> => ef !== null)
+    .sort((a, b) => a.start - b.start);
+
+  const kept: VideoEffectItem[] = [];
+  for (const ef of cleaned) {
+    if (kept.length >= cap) break;
+    // Prevent overlapping spam — keep >= 1.2s breathing space
+    if (kept.some((k) => ef.start < k.end + 1.2 && ef.end > k.start - 1.2)) continue;
+    kept.push(ef);
   }
   return kept;
 }
@@ -2455,6 +2593,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       retakes: safeRetakes,
       silenceGaps: telemetry?.silenceGaps ?? [],
     });
+    const videoEffects = sanitizeVideoEffects(blueprint.videoEffects, maxDur, detectedFormat);
 
     const normalizedBlueprint: AIBlueprint = {
       ...blueprint,
@@ -2485,6 +2624,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       recommendedMotionTheme,
       emphasisWords,
       motionGraphics,
+      videoEffects,
     };
 
     await logUsage(c.env, {
@@ -3058,9 +3198,12 @@ app.get("/api/broll/search", auth, async (c) => {
   if (pexelsKey) {
     try {
       const pexelsUrl = `https://api.pexels.com/videos/search?query=${encodeURIComponent(qRaw)}&orientation=${orientation}&per_page=${perPage}&size=medium`;
-      const res = await fetch(pexelsUrl, {
-        headers: { Authorization: pexelsKey },
-      });
+      const res = await fetchWithTimeout(
+        pexelsUrl,
+        { headers: { Authorization: pexelsKey } },
+        BROLL_TIMEOUT_MS,
+        "pexels"
+      );
       if (res.ok) {
         const data = (await res.json()) as { videos?: PexelsVideoEntry[] };
         items = (data.videos ?? [])
@@ -3095,7 +3238,7 @@ app.get("/api/broll/search", auth, async (c) => {
     source = "pixabay";
     try {
       const pbUrl = `https://pixabay.com/api/videos/?key=${encodeURIComponent(pixabayKey)}&q=${encodeURIComponent(qRaw)}&per_page=${perPage}&safesearch=true`;
-      const res = await fetch(pbUrl);
+      const res = await fetchWithTimeout(pbUrl, undefined, BROLL_TIMEOUT_MS, "pixabay");
       if (res.ok) {
         const data = (await res.json()) as { hits?: PixabayVideoHit[] };
         items = (data.hits ?? [])

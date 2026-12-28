@@ -27,9 +27,12 @@ import type {
   TranscriptSegment,
   VideoArchetype,
   VideoAspect,
+  VideoEffectItem,
+  VideoEffectKind,
   VideoFormat,
 } from "@/lib/types";
 import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normalizeCaptionPos, uid } from "@/lib/types";
+import { getEffectCatalogEntry } from "@/lib/effects";
 import { getMotionCatalogEntry, resolveMotionDisplayMode } from "@/lib/motionGraphics";
 import { getSpeakerCropRectForSpotlight, segmentSingleSpeakerFrozenCutout } from "@/lib/personSegmentation";
 import { analyzeVirtualCameras } from "@/lib/virtualCam";
@@ -114,8 +117,26 @@ export interface DirectorStepState {
   detail?: string;
 }
 
+export interface DirectorFeedEntry {
+  id: string;
+  time: string;
+  message: string;
+  tone?: "info" | "done" | "accent" | "warn";
+}
+
+export interface DirectorCounts {
+  cuts: number;
+  motion: number;
+  broll: number;
+  effects: number;
+  cam: number;
+}
+
 export interface DirectorProgressState {
   steps: [DirectorStepState, DirectorStepState, DirectorStepState, DirectorStepState];
+  feed: DirectorFeedEntry[];
+  counts: DirectorCounts;
+  activeSubStatus?: string;
   error?: string;
 }
 
@@ -139,6 +160,8 @@ function emptyDirectorProgress(): DirectorProgressState {
       { status: "pending" },
       { status: "pending" },
     ],
+    feed: [],
+    counts: { cuts: 0, motion: 0, broll: 0, effects: 0, cam: 0 },
   };
 }
 
@@ -176,6 +199,8 @@ export interface StudioState {
   emphasisWords: string[];
   motionGraphics: MotionGraphicItem[];
   selectedMotionId: string | null;
+  videoEffects: VideoEffectItem[];
+  effectsEnabled: boolean;
   detectedArchetype: VideoArchetype | null;
   detectedFormat: VideoFormat | null;
   cameraSegments: CameraSegment[];
@@ -252,6 +277,9 @@ interface StudioApi {
   addMotionGraphicAt: (kind: MotionGraphicKind, atTime: number) => void;
   updateMotionGraphic: (id: string, patch: Partial<MotionGraphicItem>) => void;
   removeMotionGraphic: (id: string) => void;
+  setEffectsEnabled: (v: boolean) => void;
+  addVideoEffectAt: (kind: VideoEffectKind, atTime: number) => void;
+  removeVideoEffect: (id: string) => void;
   setVirtualCamEnabled: (v: boolean) => void;
   setCameraTransitionAll: (mode: "cut" | "smooth") => void;
   setSelectedCameraId: (id: string | null) => void;
@@ -395,6 +423,8 @@ export default function StudioApp() {
     emphasisWords: [],
     motionGraphics: [],
     selectedMotionId: null,
+    videoEffects: [],
+    effectsEnabled: true,
     detectedArchetype: null,
     detectedFormat: null,
     cameraSegments: [],
@@ -564,6 +594,8 @@ export default function StudioApp() {
         emphasisWords: [],
         motionGraphics: [],
         selectedMotionId: null,
+        videoEffects: [],
+        effectsEnabled: true,
         detectedArchetype: null,
         detectedFormat: null,
         cameraSegments: [],
@@ -1252,6 +1284,8 @@ export default function StudioApp() {
               brollClips: s.brollEnabled ? s.brollClips : [],
               motionGraphics: s.motionGraphics,
               motionAccentColor: s.motionAccentColor,
+              videoEffects: s.videoEffects,
+              effectsEnabled: s.effectsEnabled,
               captionTemplateId: s.captionTemplateId,
               captionAnimationStyle: s.settings.captionAnimationStyle ?? "spring_pop",
               emphasisWords: s.emphasisWords,
@@ -1393,6 +1427,8 @@ export default function StudioApp() {
       brollClips: s.brollClips.filter((b) => b.source !== "local"),
       motionGraphics: s.motionGraphics,
       motionAccentColor: s.motionAccentColor || undefined,
+      videoEffects: s.videoEffects,
+      effectsEnabled: s.effectsEnabled,
       emphasisWords: s.emphasisWords,
       cameraSegments: s.cameraSegments,
       faceProfile: s.faceProfile,
@@ -1503,6 +1539,8 @@ export default function StudioApp() {
         emphasisWords: p.emphasisWords ?? aiBlueprint?.emphasisWords ?? [],
         motionGraphics: p.motionGraphics ?? aiBlueprint?.motionGraphics ?? [],
         selectedMotionId: null,
+        videoEffects: p.videoEffects ?? aiBlueprint?.videoEffects ?? [],
+        effectsEnabled: p.effectsEnabled ?? true,
         detectedArchetype: aiBlueprint?.detectedArchetype ?? null,
         detectedFormat: aiBlueprint?.detectedFormat ?? null,
         cameraSegments: p.cameraSegments ?? [],
@@ -1665,9 +1703,22 @@ export default function StudioApp() {
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.paused) void v.play();
-    else v.pause();
-  }, []);
+    if (v.paused || v.ended) {
+      if (v.ended || (isFinite(v.duration) && v.duration > 0 && v.currentTime >= v.duration - 0.05)) {
+        v.currentTime = 0;
+      }
+      const p = v.play();
+      if (p && typeof p.catch === "function") {
+        p.catch((err) => {
+          setS((prev) => ({ ...prev, playing: false }));
+          const msg = err instanceof Error ? err.message : "Playback blocked";
+          if (!/abort/i.test(msg)) showToast(`Could not play video: ${msg}`);
+        });
+      }
+    } else {
+      v.pause();
+    }
+  }, [showToast]);
 
   const setCurrentTime = useCallback((t: number) => setS((prev) => ({ ...prev, currentTime: t })), []);
   const setPlaying = useCallback((p: boolean) => setS((prev) => ({ ...prev, playing: p })), []);
@@ -1881,6 +1932,42 @@ export default function StudioApp() {
     }));
     showToast(`Added ${entry.name}`);
   }, [s.duration, s.motionThemeId, showToast]);
+
+  const setEffectsEnabled = useCallback((v: boolean) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({ ...prev, effectsEnabled: v }));
+  }, []);
+
+  const addVideoEffectAt = useCallback((kind: VideoEffectKind, atTime: number) => {
+    hasUserEditRef.current = true;
+    const entry = getEffectCatalogEntry(kind);
+    const start = Math.max(0, Math.round(atTime * 100) / 100);
+    const end = s.duration > start + 0.15
+      ? Math.min(s.duration, start + entry.defaultDuration)
+      : start + entry.defaultDuration;
+    const item: VideoEffectItem = {
+      id: uid(),
+      kind,
+      start,
+      end: Math.round(end * 100) / 100,
+      intensity: entry.defaultIntensity,
+      label: entry.name,
+    };
+    setS((prev) => ({
+      ...prev,
+      effectsEnabled: true,
+      videoEffects: [...prev.videoEffects, item].sort((a, b) => a.start - b.start),
+    }));
+    showToast(`Added ${entry.name}`);
+  }, [s.duration, showToast]);
+
+  const removeVideoEffect = useCallback((id: string) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      videoEffects: prev.videoEffects.filter((ef) => ef.id !== id),
+    }));
+  }, []);
 
   const updateMotionGraphic = useCallback((id: string, mPatch: Partial<MotionGraphicItem>) => {
     hasUserEditRef.current = true;
@@ -2114,19 +2201,46 @@ export default function StudioApp() {
     }));
   }, []);
 
-  /* Stage 2: Gemini-style live 4-step AI Director Auto-Edit pipeline */
+  /* Stage 2: Parallel fast 4-step AI Director Auto-Edit pipeline with live feed */
   const runDirectorAutoEdit = useCallback(async () => {
     const file = s.file;
     if (!file) return;
 
     const cfg = s.directorConfig;
+    const runStartMs = Date.now();
+    const fmtElapsed = () => `${Math.floor((Date.now() - runStartMs) / 1000)}s`;
+    const pushFeed = (message: string, tone: DirectorFeedEntry["tone"] = "info") => {
+      const entry: DirectorFeedEntry = { id: uid(), time: fmtElapsed(), message, tone };
+      setS((prev) => ({
+        ...prev,
+        directorProgress: {
+          ...prev.directorProgress,
+          feed: [...prev.directorProgress.feed.slice(-60), entry],
+        },
+      }));
+    };
+    const patchCounts = (partial: Partial<DirectorCounts>) => {
+      setS((prev) => ({
+        ...prev,
+        directorProgress: {
+          ...prev.directorProgress,
+          counts: { ...prev.directorProgress.counts, ...partial },
+        },
+      }));
+    };
+    const setSubStatus = (activeSubStatus: string) => {
+      setS((prev) => ({
+        ...prev,
+        directorProgress: { ...prev.directorProgress, activeSubStatus },
+      }));
+    };
     const setStep = (idx: 0 | 1 | 2 | 3, next: DirectorStepState, error?: string) => {
       setS((prev) => {
         const steps: DirectorProgressState["steps"] = [...prev.directorProgress.steps];
         steps[idx] = next;
         return {
           ...prev,
-          directorProgress: { steps, error },
+          directorProgress: { ...prev.directorProgress, steps, error },
         };
       });
     };
@@ -2141,6 +2255,9 @@ export default function StudioApp() {
           { status: "pending" },
           { status: "pending" },
         ],
+        feed: [{ id: uid(), time: "0s", message: "Starting parallel AI Director pipeline…", tone: "accent" }],
+        counts: { cuts: 0, motion: 0, broll: 0, effects: 0, cam: 0 },
+        activeSubStatus: "Scanning local audio energy & keyframes…",
       },
     }));
 
@@ -2159,9 +2276,25 @@ export default function StudioApp() {
       status: "done",
       detail: `Found ${gaps} silence ${gaps === 1 ? "gap" : "gaps"} · ${peaks} energy ${peaks === 1 ? "peak" : "peaks"} · ${frames} frames`,
     });
+    pushFeed(`Telemetry ready · ${gaps} pauses · ${peaks} energy peaks · ${frames} storyboard frames`, "done");
 
-    // Step 2: Transcribe speech (cache check -> Whisper STT + multimodal Director)
-    setStep(1, { status: "active", detail: "Preparing compact audio…" });
+    // Start MediaPipe Virtual 3-Cam scan CONCURRENTLY with STT / LLM analysis!
+    const estDurForCam = videoDurationRef.current || tel?.duration || s.duration || 10;
+    const camPromise = s.videoUrl
+      ? (() => {
+          pushFeed("Scanning faces & active speakers in parallel…", "info");
+          return analyzeVirtualCameras(
+            s.videoUrl,
+            estDurForCam,
+            undefined,
+            s.cameraTransition
+          ).catch(() => null);
+        })()
+      : Promise.resolve(null);
+
+    // Step 2: Transcribe speech (cache check -> parallel 120s chunks (limit 3) + strict timeouts)
+    setStep(1, { status: "active", detail: "Preparing compact 16kHz audio…" });
+    setSubStatus("Decoding 16kHz mono audio…");
     const fingerprint = getFileFingerprint(file);
 
     let blueprint: AIBlueprint;
@@ -2179,6 +2312,7 @@ export default function StudioApp() {
         words = cached.words;
         provider = `${cached.provider} (cached)`;
         fromCache = true;
+        pushFeed(`Loaded cached AI blueprint (${words.length} words)`, "done");
       } else {
         const byokActive = hasActiveByok();
         if (!user && !byokActive) {
@@ -2210,7 +2344,9 @@ export default function StudioApp() {
           if (extracted.durationSec > SINGLE_SHOT_MAX_SEC || extracted.sizeBytes > SINGLE_SHOT_MAX_BYTES) {
             useChunked = true;
           } else {
+            pushFeed(`Audio decoded · 16kHz mono (${(extracted.sizeBytes / 1024 / 1024).toFixed(1)} MB)`, "info");
             setStep(1, { status: "active", detail: "Sending audio & storyboard to AI Director…" });
+            setSubStatus("Transcribing speech & directing blueprint…");
             result = await requestAIAnalyze(extracted, token, undefined, {
               captionLanguage: cfg.captionLanguage,
               vibe: cfg.vibe,
@@ -2224,27 +2360,60 @@ export default function StudioApp() {
         if (useChunked || !result) {
           const { chunks, durationSec } = await extractAudioChunksForAI(file, 120, (_pct, stage) => {
             setStep(1, { status: "active", detail: stage });
+            setSubStatus(stage);
           });
+          pushFeed(`Audio decoded · 16kHz mono · ${chunks.length} chunk${chunks.length === 1 ? "" : "s"} ready`, "info");
+
+          // Run STT chunks concurrently with max concurrency 3 (fast, zero hanging)
+          const chunkResults: Array<{ text: string; language?: string; words: AIWordTimestamp[] }> = new Array(chunks.length);
+          let completed = 0;
+          let nextIdx = 0;
+          const workerCount = Math.min(3, chunks.length);
+          setSubStatus(`Transcribing ${chunks.length} chunks in parallel (×${workerCount})…`);
+
+          const runWorker = async () => {
+            while (nextIdx < chunks.length) {
+              const i = nextIdx++;
+              const ch = chunks[i];
+              setStep(1, {
+                status: "active",
+                detail: `Transcribing chunks (${completed}/${chunks.length} done)…`,
+              });
+              const res = await transcribeAudioChunk(ch, token, {
+                captionLanguage: cfg.captionLanguage,
+              });
+              chunkResults[i] = res;
+              completed++;
+              const endSec = ch.offsetSeconds + ch.durationSec;
+              pushFeed(
+                `STT chunk ${i + 1}/${chunks.length} done (${fmtTime(ch.offsetSeconds)}–${fmtTime(endSec)}) · ${res.words.length} words`,
+                "done"
+              );
+              setSubStatus(`Transcribed ${completed}/${chunks.length} chunks…`);
+              setStep(1, {
+                status: "active",
+                detail: `Transcribing chunks (${completed}/${chunks.length} done)…`,
+              });
+            }
+          };
+          await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
           const mergedWords: AIWordTimestamp[] = [];
           const textParts: string[] = [];
           let detectedLang: string | undefined;
-
-          for (let i = 0; i < chunks.length; i++) {
-            setStep(1, {
-              status: "active",
-              detail: `Transcribing audio (chunk ${i + 1}/${chunks.length})…`,
-            });
-            const chunkRes = await transcribeAudioChunk(chunks[i], token, {
-              captionLanguage: cfg.captionLanguage,
-            });
-            if (chunkRes.text.trim()) textParts.push(chunkRes.text.trim());
-            if (!detectedLang && chunkRes.language && chunkRes.language !== "auto") {
-              detectedLang = chunkRes.language;
+          for (const cr of chunkResults) {
+            if (!cr) continue;
+            if (cr.text.trim()) textParts.push(cr.text.trim());
+            if (!detectedLang && cr.language && cr.language !== "auto") {
+              detectedLang = cr.language;
             }
-            mergedWords.push(...chunkRes.words);
+            mergedWords.push(...cr.words);
           }
+          mergedWords.sort((a, b) => a.start - b.start);
 
           setStep(1, { status: "active", detail: "Directing full edit blueprint…" });
+          setSubStatus("Composing cuts, motion graphics, B-Roll & effects…");
+          pushFeed(`Sending ${mergedWords.length} words + storyboard to AI Director…`, "accent");
           result = await requestAIAnalyze(null, token, undefined, {
             captionLanguage: cfg.captionLanguage,
             vibe: cfg.vibe,
@@ -2286,6 +2455,9 @@ export default function StudioApp() {
         status: "done",
         detail: `${wordCount} words synced${fromCache ? " (cached)" : ""}`,
       });
+      const archLabel = blueprint.detectedArchetype === "podcast_interview" ? "Podcast/Interview" : "Talking-Head";
+      const fmtLabel = blueprint.detectedFormat === "long" ? "Long" : "Short";
+      pushFeed(`Detected: ${archLabel} · ${fmtLabel} · ${blueprint.detectedAspect ?? "auto"}`, "accent");
     } catch (e) {
       const msg =
         e instanceof AudioExtractError || e instanceof AIAnalyzeError
@@ -2294,12 +2466,14 @@ export default function StudioApp() {
       if (e instanceof AIAnalyzeError && e.code === "insufficient_credits") {
         openUpgrade("You've used your free AI Magic Cut credits. Upgrade to Pro for more edits.");
       }
+      pushFeed(msg, "warn");
       setStep(1, { status: "error", detail: msg }, msg);
       return;
     }
 
-    // Step 3: Directing cuts, captions, zooms & optional auto B-roll (real blueprint counts)
-    setStep(2, { status: "active", detail: "Reviewing retakes, fillers, zooms & B-roll…" });
+    // Step 3: Directing cuts, captions, zooms, effects & concurrent B-Roll search
+    setStep(2, { status: "active", detail: "Fetching B-Roll & mapping effects…" });
+    setSubStatus("Resolving B-Roll clips & motion layers…");
     const rawCutSec = [...blueprint.removed_retakes, ...blueprint.removed_fillers]
       .sort((a, b) => a.start - b.start)
       .reduce<Array<{ start: number; end: number }>>((acc, cur) => {
@@ -2318,35 +2492,36 @@ export default function StudioApp() {
     let resolvedBroll: BrollClip[] = [];
     if (cfg.autoApply.broll && blueprint.brollSuggestions && blueprint.brollSuggestions.length > 0) {
       const orientation = await probeVideoOrientation(file);
-      const settled = await Promise.all(
+      const settled = await Promise.allSettled(
         blueprint.brollSuggestions.map(async (sug) => {
-          try {
-            const res = await searchBrollStock(sug.query, orientation, 4);
-            const first = res.configured ? res.items[0] : undefined;
-            if (!first?.videoUrl) return null;
-            const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
-            const clip: BrollClip = {
-              id: uid(),
-              start: sug.start,
-              end: sug.end,
-              source: provider,
-              provider,
-              mediaType: "video",
-              url: getProxiedBrollUrl(first.videoUrl),
-              thumbnail: first.thumbnailUrl || first.thumbnail,
-              query: sug.query,
-              keyword: sug.query,
-              layout: sug.layout === "card" ? "card" : "full",
-              displayMode: sug.layout === "card" ? "pip" : s.defaultBrollMode,
-              author: first.author,
-            };
-            return clip;
-          } catch {
-            return null;
-          }
+          const res = await searchBrollStock(sug.query, orientation, 4);
+          const first = res.configured ? res.items[0] : undefined;
+          if (!first?.videoUrl) return null;
+          const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
+          const clip: BrollClip = {
+            id: uid(),
+            start: sug.start,
+            end: sug.end,
+            source: provider,
+            provider,
+            mediaType: "video",
+            url: getProxiedBrollUrl(first.videoUrl),
+            thumbnail: first.thumbnailUrl || first.thumbnail,
+            query: sug.query,
+            keyword: sug.query,
+            layout: sug.layout === "card" ? "card" : "full",
+            displayMode: sug.layout === "card" ? "pip" : s.defaultBrollMode,
+            author: first.author,
+          };
+          pushFeed(`B-Roll added: '${sug.query}' at ${fmtTime(sug.start)}`, "done");
+          return clip;
         })
       );
-      resolvedBroll = settled.filter((c): c is BrollClip => c !== null);
+      resolvedBroll = settled
+        .filter((r): r is PromiseFulfilledResult<BrollClip | null> => r.status === "fulfilled")
+        .map((r) => r.value)
+        .filter((c): c is BrollClip => c !== null);
+      patchCounts({ broll: resolvedBroll.length });
     }
 
     const brollSummary =
@@ -2358,22 +2533,17 @@ export default function StudioApp() {
       detail: `Cut ${rawCutSec.toFixed(1)}s · ${retakeCount} ${retakeCount === 1 ? "retake" : "retakes"} · ${zoomCount} ${zoomCount === 1 ? "zoom" : "zooms"}${brollSummary}`,
     });
 
-    // Step 4: Build edited timeline honoring ONLY the user's Auto-Apply toggles & Hook Banner OFF
-    setStep(3, { status: "active", detail: "Detecting speakers & virtual camera angles…" });
+    // Step 4: Join concurrent Virtual 3-Cam scan + apply cuts, motion, effects & pre-warm
+    setStep(3, { status: "active", detail: "Finishing Virtual 3-Cam & preparing assets…" });
+    setSubStatus("Joining speaker detection & building timeline…");
     let camSegments: CameraSegment[] = [];
     let camFaceProfile: FaceProfile | null = null;
-    if (s.videoUrl) {
-      const camRes = await analyzeVirtualCameras(
-        s.videoUrl,
-        videoDurationRef.current || tel?.duration || s.duration || 10,
-        undefined,
-        s.cameraTransition,
-        blueprint.detectedArchetype
-      ).catch(() => null);
-      if (camRes) {
-        camSegments = camRes.cameraSegments;
-        camFaceProfile = camRes.faceProfile;
-      }
+    const camRes = await camPromise;
+    if (camRes) {
+      camSegments = camRes.cameraSegments;
+      camFaceProfile = camRes.faceProfile;
+      patchCounts({ cam: camSegments.length });
+      pushFeed(`Virtual 3-Cam: ${camSegments.length} angle switch${camSegments.length === 1 ? "" : "es"} mapped`, "done");
     }
     setStep(3, { status: "active", detail: "Preparing clean cutout, waves & B-Roll…" });
 
@@ -2425,7 +2595,16 @@ export default function StudioApp() {
         );
       }
     }
+    const resolvedEffects: VideoEffectItem[] = blueprint.videoEffects ?? [];
+    for (const m of resolvedMotion) {
+      pushFeed(`Motion added: ${m.title} at ${fmtTime(m.start)}`, "info");
+    }
+    for (const ef of resolvedEffects) {
+      pushFeed(`Effect added: ${ef.label} at ${fmtTime(ef.start)}`, "info");
+    }
     if (prewarmTasks.length > 0) {
+      setSubStatus("Pre-warming clean speaker cutout & B-Roll…");
+      pushFeed("Pre-warming clean speaker cutout & first B-Roll clips…", "accent");
       await Promise.race([
         Promise.allSettled(prewarmTasks),
         new Promise<void>((resolve) => setTimeout(resolve, 2200)),
@@ -2550,6 +2729,8 @@ export default function StudioApp() {
         emphasisWords: blueprint.emphasisWords ?? [],
         motionGraphics: clampSpans(resolvedMotion, safeDur),
         selectedMotionId: null,
+        videoEffects: clampSpans(resolvedEffects, safeDur),
+        effectsEnabled: true,
         detectedArchetype: blueprint.detectedArchetype ?? null,
         detectedFormat: blueprint.detectedFormat ?? null,
         cameraSegments: clampSpans(
@@ -2584,8 +2765,18 @@ export default function StudioApp() {
       fillers: blueprint.removed_fillers.length,
     });
 
+    const totalRetakes = aiCuts.filter((c) => c.kind === "retake").length;
+    const totalFillers = aiCuts.filter((c) => c.kind === "filler").length;
+    if (totalRetakes > 0) pushFeed(`Engine 2: ${totalRetakes} Retake Cut${totalRetakes === 1 ? "" : "s"} queued`, "done");
+    if (totalFillers > 0) pushFeed(`Fillers: ${totalFillers} filler word${totalFillers === 1 ? "" : "s"} trimmed`, "done");
+    patchCounts({
+      cuts: aiCuts.length,
+      motion: resolvedMotion.length,
+      effects: resolvedEffects.length,
+    });
+    setSubStatus("Ready — opening Studio…");
     setStep(3, { status: "done", detail: "Timeline ready" });
-    await new Promise((r) => setTimeout(r, 450));
+    await new Promise((r) => setTimeout(r, 350));
     setS((prev) => ({ ...prev, studioStage: "studio" }));
   }, [
     s.file,
@@ -2646,6 +2837,9 @@ export default function StudioApp() {
       addMotionGraphicAt,
       updateMotionGraphic,
       removeMotionGraphic,
+      setEffectsEnabled,
+      addVideoEffectAt,
+      removeVideoEffect,
       setVirtualCamEnabled,
       setCameraTransitionAll,
       setSelectedCameraId,
@@ -2740,6 +2934,7 @@ export default function StudioApp() {
       setSelectedBrollId, setBrollEnabled, setDefaultBrollMode, setBrollMediaStatus, addBrollClip, updateBrollClip, removeBrollClip, addLocalBrollFile,
       setCaptionTemplateId, setMotionThemeId, setMotionAccentColor, applyMotionThemeToAll, setSelectedMotionId,
       addMotionGraphicAt, updateMotionGraphic, removeMotionGraphic,
+      setEffectsEnabled, addVideoEffectAt, removeVideoEffect,
       setVirtualCamEnabled, setCameraTransitionAll, setSelectedCameraId,
       addCameraSegment, updateCameraSegment, deleteCameraSegment, rescanVirtualCameras,
       setRemoveDeadAir, setSilenceCutsEnabled, setRetakeCutsEnabled,

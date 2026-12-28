@@ -22,7 +22,9 @@ import type {
   MotionThemeId,
   MusicTrackId,
   PacingPresetId,
+  VideoEffectKind,
 } from "@/lib/types";
+import { VIDEO_EFFECT_CATALOG } from "@/lib/effects";
 import { CAPTION_TEMPLATES } from "@/lib/captionTemplates";
 import {
   EDITORIAL_THEME_IDS,
@@ -1299,6 +1301,9 @@ function StepZoom() {
     updateCameraSegment,
     deleteCameraSegment,
     rescanVirtualCameras,
+    setEffectsEnabled,
+    addVideoEffectAt,
+    removeVideoEffect,
     addZoomAt,
     removeZoom,
     seek,
@@ -1587,6 +1592,74 @@ function StepZoom() {
               </div>
             ))}
           </div>
+        )}
+      </Section>
+
+      {/* AI Auto-Effects & Transitions */}
+      <Section
+        title="Effects & Transitions"
+        right={
+          <span className="text-[10px] font-mono text-dune-400">
+            {s.videoEffects.length}
+          </span>
+        }
+      >
+        <label className="flex items-center gap-2 text-xs text-dune-300 mb-2.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={s.effectsEnabled}
+            onChange={(e) => setEffectsEnabled(e.target.checked)}
+          />
+          Enable video effects &amp; transitions
+        </label>
+
+        <div className="grid grid-cols-2 gap-1.5 mb-2.5">
+          {VIDEO_EFFECT_CATALOG.map((ef) => (
+            <button
+              key={ef.kind}
+              type="button"
+              disabled={!s.duration}
+              onClick={() => addVideoEffectAt(ef.kind as VideoEffectKind, s.currentTime)}
+              title={ef.description}
+              className="chip rounded-lg px-2 py-1.5 text-[10px] font-mono font-bold hover:border-accent disabled:opacity-40 text-left truncate"
+            >
+              + {ef.shortLabel}
+            </button>
+          ))}
+        </div>
+
+        {s.videoEffects.length > 0 ? (
+          <div className="space-y-1.5 max-h-[160px] overflow-y-auto">
+            {s.videoEffects.map((ef) => (
+              <div
+                key={ef.id}
+                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs bg-panel2/60 border border-line/60"
+              >
+                <span className="text-accent text-[10px]">✦</span>
+                <button
+                  type="button"
+                  onClick={() => seek(ef.start)}
+                  className="font-mono tabular-nums text-cream hover:text-accent shrink-0"
+                >
+                  {fmtTime(ef.start, true)}
+                </button>
+                <span className="text-[10px] text-dune-300 truncate">{ef.label}</span>
+                <div className="flex-1" />
+                <button
+                  type="button"
+                  onClick={() => removeVideoEffect(ef.id)}
+                  className="text-cut text-xs shrink-0"
+                  aria-label="Delete effect"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-[10px] text-dune-500">
+            AI places effects automatically — or drop one at the playhead above.
+          </p>
         )}
       </Section>
 

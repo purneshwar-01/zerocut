@@ -215,6 +215,23 @@ export interface BrollClip {
   author?: string;
 }
 
+export type VideoEffectKind =
+  | "punch_zoom"
+  | "flash_cut"
+  | "film_burn"
+  | "whip_blur"
+  | "vignette_focus"
+  | "rgb_snap";
+
+export interface VideoEffectItem {
+  id: string;
+  kind: VideoEffectKind;
+  start: number;
+  end: number;
+  intensity: number; // 0.2..1.0
+  label: string;
+}
+
 export interface AIBlueprint {
   keep_segments: { start: number; end: number }[];
   removed_retakes: { start: number; end: number; reason?: string }[];
@@ -232,6 +249,7 @@ export interface AIBlueprint {
   recommendedMotionTheme?: MotionThemeId;
   emphasisWords?: string[];
   motionGraphics?: MotionGraphicItem[];
+  videoEffects?: VideoEffectItem[];
 }
 
 export type PacingPresetId = "chill" | "balanced" | "aggressive";
@@ -435,6 +453,8 @@ export interface ProjectMeta {
   brollClips?: BrollClip[];
   motionGraphics?: MotionGraphicItem[];
   motionAccentColor?: string;
+  videoEffects?: VideoEffectItem[];
+  effectsEnabled?: boolean;
   emphasisWords?: string[];
   cameraSegments?: CameraSegment[];
   faceProfile?: FaceProfile | null;
