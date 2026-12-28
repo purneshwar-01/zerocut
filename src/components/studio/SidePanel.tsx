@@ -11,6 +11,7 @@ import { keepSegments } from "@/lib/cuts";
 import { DEFAULT_CAPTION_POS, PACING_PRESETS, fmtBytes, fmtTime, normalizeCaptionPos } from "@/lib/types";
 import type {
   BrandFontWeight,
+  CameraAngle,
   Cut,
   MotionGraphicItem,
   MotionGraphicKind,
@@ -33,7 +34,7 @@ export default function SidePanel() {
     cut: { title: "1. Smart Cut", subtitle: "AI Magic Cut, presets & dead-air pacing" },
     captions: { title: "2. Captions & Words", subtitle: "10 live templates & click-to-cut editor" },
     motion: { title: "3. Motion", subtitle: "8 animated cards × 4 visual themes" },
-    zoom: { title: "4. Zoom & Hook", subtitle: "Punch-in zooms & auto-reframe" },
+    zoom: { title: "4. Zoom & Cam", subtitle: "Virtual 3-cam angles, zooms & reframe" },
     audio: { title: "5. Audio & SFX", subtitle: "Voice polish, mood music & ducking" },
     export: { title: "6. Export", subtitle: "Hardware MP4, Brand Kit & Copy Pack" },
   };
@@ -984,13 +985,20 @@ function StepMotion() {
   );
 }
 
-/* ---------------- Step 4: Zoom & Hook ---------------- */
+/* ---------------- Step 4: Zoom & Virtual Multi-Cam ---------------- */
 
 function StepZoom() {
   const {
     s,
     setSettings,
     setActiveStep,
+    setVirtualCamEnabled,
+    setCameraTransitionAll,
+    setSelectedCameraId,
+    addCameraSegment,
+    updateCameraSegment,
+    deleteCameraSegment,
+    rescanVirtualCameras,
     addZoomAt,
     removeZoom,
     seek,
@@ -998,12 +1006,16 @@ function StepZoom() {
   } = useStudio();
 
   const hasStep1 = Boolean(s.aiBlueprint || s.analysis);
+  const speakerBadge =
+    s.faceProfile && s.faceProfile.speakerCount > 0
+      ? `${s.faceProfile.speakerCount} Speaker${s.faceProfile.speakerCount === 1 ? "" : "s"} Detected`
+      : null;
 
   return (
     <div>
       {!hasStep1 && (
         <div className="mb-4 rounded-xl border border-gold/40 bg-gold/10 p-3 text-xs text-gold flex items-center justify-between gap-2">
-          <span>Tip: Run Step 1 (Smart Cut) first so zooms snap cleanly to kept clips.</span>
+          <span>Tip: Run Step 1 (Smart Cut) first so cuts &amp; angles snap cleanly.</span>
           <button
             type="button"
             onClick={() => setActiveStep("cut")}
@@ -1013,6 +1025,187 @@ function StepZoom() {
           </button>
         </div>
       )}
+
+      {/* Virtual Multi-Cam (MediaPipe FaceLandmarker Active-Speaker Switching) */}
+      <Section
+        title="Virtual Multi-Cam"
+        right={
+          speakerBadge ? (
+            <span className="px-1.5 py-0.5 rounded bg-keep/15 border border-keep/40 text-keep font-mono font-bold text-[9px] uppercase tracking-wider">
+              {speakerBadge}
+            </span>
+          ) : undefined
+        }
+      >
+        <div className="rounded-xl border border-line bg-panel2 p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-xs text-cream font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={s.virtualCamEnabled}
+                onChange={(e) => setVirtualCamEnabled(e.target.checked)}
+              />
+              Auto 3-Cam angle switching
+            </label>
+            <button
+              type="button"
+              disabled={!s.videoUrl || s.cameraScanning}
+              onClick={() => void rescanVirtualCameras()}
+              className="chip rounded-md px-2 py-1 text-[10px] font-mono font-bold text-keep hover:border-keep disabled:opacity-40"
+            >
+              {s.cameraScanning ? "Scanning…" : "Re-scan Faces"}
+            </button>
+          </div>
+
+          {/* Transition toggle: Broadcast Cut vs Smooth Pan */}
+          <div className="grid grid-cols-2 gap-1.5">
+            {(["cut", "smooth"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setCameraTransitionAll(mode)}
+                className={`rounded-md py-1 text-[10px] font-mono font-bold border transition-colors ${
+                  s.cameraTransition === mode
+                    ? "bg-keep text-ink border-keep"
+                    : "bg-ink border-line text-dune-400 hover:text-cream"
+                }`}
+              >
+                {mode === "cut" ? "Broadcast Cut" : "Smooth Pan"}
+              </button>
+            ))}
+          </div>
+
+          {/* Quick-add buttons at playhead */}
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                ["wide", "+ Wide"],
+                ["speaker_left", "+ Left"],
+                ["speaker_right", "+ Right"],
+              ] as const
+            ).map(([angle, label]) => (
+              <button
+                key={angle}
+                type="button"
+                disabled={!s.duration}
+                onClick={() => addCameraSegment(angle)}
+                className="chip rounded-md py-1 text-[10px] font-mono font-bold hover:border-keep disabled:opacity-40"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {/* Editable Camera Segments List */}
+          {s.cameraSegments.length > 0 ? (
+            <div className="space-y-1.5 max-h-[190px] overflow-y-auto pt-1">
+              {s.cameraSegments.map((seg) => {
+                const selected = s.selectedCameraId === seg.id;
+                return (
+                  <div
+                    key={seg.id}
+                    onClick={() => {
+                      setSelectedCameraId(seg.id);
+                      seek(seg.start);
+                    }}
+                    className={`rounded-lg p-2 text-[10px] border cursor-pointer transition-colors ${
+                      selected ? "bg-ink border-keep" : "bg-ink/60 border-line/60 hover:border-dune-500"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 mb-1.5">
+                      <select
+                        value={seg.angle}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const angle = e.target.value as CameraAngle;
+                          const anchor =
+                            angle === "speaker_left"
+                              ? s.faceProfile?.left ?? { x: 0.28, y: 0.42, scale: 1.7 }
+                              : angle === "speaker_right"
+                                ? s.faceProfile?.right ?? { x: 0.72, y: 0.42, scale: 1.7 }
+                                : { x: 0.5, y: 0.5, scale: 1.0 };
+                          updateCameraSegment(seg.id, {
+                            angle,
+                            focusX: anchor.x,
+                            focusY: anchor.y,
+                            scale: anchor.scale,
+                            label: angle === "speaker_left" ? "Left" : angle === "speaker_right" ? "Right" : "Wide",
+                          });
+                        }}
+                        className="bg-panel2 border border-line rounded px-1.5 py-0.5 font-mono font-bold text-keep"
+                      >
+                        <option value="wide">Wide</option>
+                        <option value="speaker_left">Left</option>
+                        <option value="speaker_right">Right</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0}
+                        value={Number(seg.start.toFixed(1))}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          updateCameraSegment(seg.id, {
+                            start: Math.max(0, Math.min(seg.end - 0.5, +e.target.value)),
+                          })
+                        }
+                        className="w-11 bg-panel2 border border-line rounded px-1 py-0.5 font-mono text-cream"
+                        aria-label="Camera segment start"
+                      />
+                      <span className="text-dune-600">→</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={Number(seg.end.toFixed(1))}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          updateCameraSegment(seg.id, {
+                            end: Math.max(seg.start + 0.5, +e.target.value),
+                          })
+                        }
+                        className="w-11 bg-panel2 border border-line rounded px-1 py-0.5 font-mono text-cream"
+                        aria-label="Camera segment end"
+                      />
+                      <div className="flex-1" />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteCameraSegment(seg.id);
+                        }}
+                        className="text-cut font-bold px-1"
+                        aria-label="Delete camera segment"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-dune-500">Zoom</span>
+                      <input
+                        type="range"
+                        min={1.0}
+                        max={2.2}
+                        step={0.05}
+                        value={seg.scale}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => updateCameraSegment(seg.id, { scale: +e.target.value })}
+                        className="flex-1"
+                      />
+                      <span className="font-mono tabular-nums text-cream w-8 text-right">
+                        {seg.scale.toFixed(2)}×
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-[10px] text-dune-500">
+              Click Re-scan Faces to detect speakers automatically, or add angles above.
+            </p>
+          )}
+        </div>
+      </Section>
 
       <Section title="Auto punch-in zooms">
         <label className="flex items-center gap-2 text-xs text-dune-300 mb-2.5 cursor-pointer">

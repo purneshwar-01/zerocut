@@ -22,6 +22,7 @@ import {
   resolveActiveCaption,
 } from "@/lib/overlayRenderer";
 import { getMotionGraphicBounds, renderMotionGraphicsOnCanvas } from "@/lib/motionGraphics";
+import { getCameraTransformAtTime } from "@/lib/virtualCam";
 import { playPreviewSfx } from "@/lib/audioStudio";
 
 export default function StudioPlayer() {
@@ -262,9 +263,27 @@ export default function StudioPlayer() {
     return { w: Math.max(100, Math.floor(w)), h: Math.max(100, Math.floor(h)) };
   }, [naturalDims, s.settings.ratio, stageSize]);
 
+  const useVirtualCam =
+    s.previewCuts && s.virtualCamEnabled && s.cameraSegments.length > 0;
+
+  const camTransform = useMemo(
+    () =>
+      useVirtualCam
+        ? getCameraTransformAtTime(
+            s.currentTime,
+            s.cameraSegments,
+            naturalDims.w,
+            naturalDims.h,
+            fittedBox.w,
+            fittedBox.h
+          )
+        : null,
+    [useVirtualCam, s.currentTime, s.cameraSegments, naturalDims.w, naturalDims.h, fittedBox.w, fittedBox.h]
+  );
+
   const objPosPct = Math.round(50 + Math.max(-1, Math.min(1, s.settings.reframeOffsetX)) * 50);
   const showWatermark = !(s.isPro && s.settings.hideWatermark);
-  const isCropping = s.settings.ratio !== "original";
+  const isCropping = s.settings.ratio !== "original" || useVirtualCam;
   const effectiveRatio =
     s.settings.ratio === "original" && naturalDims.h > naturalDims.w ? "9:16" : s.settings.ratio;
 
@@ -460,8 +479,12 @@ export default function StudioPlayer() {
             src={s.videoUrl ?? undefined}
             className={isCropping ? "w-full h-full object-cover" : "w-full h-full object-contain"}
             style={{
-              objectPosition: `${objPosPct}% 50%`,
-              transform: activeZoomScale > 1.001 ? `scale(${activeZoomScale})` : undefined,
+              objectPosition: camTransform ? "50% 50%" : `${objPosPct}% 50%`,
+              transform: camTransform
+                ? `translate(${camTransform.translateXPercent}%, ${camTransform.translateYPercent}%) scale(${camTransform.scale})`
+                : activeZoomScale > 1.001
+                  ? `scale(${activeZoomScale})`
+                  : undefined,
               transformOrigin: "center center",
               willChange: "transform",
             }}
@@ -491,8 +514,13 @@ export default function StudioPlayer() {
             </div>
           )}
 
-          {/* Active zoom badge */}
-          {activeZoomScale > 1.01 && (
+          {/* Active zoom / virtual cam angle badge */}
+          {camTransform?.activeSegment && (
+            <div className="absolute top-2.5 right-2.5 pointer-events-none px-1.5 py-0.5 rounded bg-ink/85 border border-keep/60 text-keep font-mono tabular-nums text-[10px] font-bold uppercase">
+              CAM · {camTransform.activeSegment.angle === "speaker_left" ? "LEFT" : camTransform.activeSegment.angle === "speaker_right" ? "RIGHT" : camTransform.scale > 1.05 ? "CLOSE" : "WIDE"}
+            </div>
+          )}
+          {!camTransform && activeZoomScale > 1.01 && (
             <div className="absolute top-2.5 right-2.5 pointer-events-none px-1.5 py-0.5 rounded bg-ink/80 border border-gold/50 text-gold font-mono tabular-nums text-[10px] font-bold">
               {activeZoomScale.toFixed(2)}×
             </div>

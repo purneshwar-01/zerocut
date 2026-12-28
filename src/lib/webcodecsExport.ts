@@ -18,6 +18,7 @@ import {
 import type {
   AIZoomPoint,
   BrollClip,
+  CameraSegment,
   CaptionCue,
   CaptionTemplateId,
   KeepSegment,
@@ -45,6 +46,8 @@ export interface WebCodecsExportOptions {
   motionGraphics?: MotionGraphicItem[];
   captionTemplateId?: CaptionTemplateId;
   emphasisWords?: string[];
+  cameraSegments?: CameraSegment[];
+  virtualCamEnabled?: boolean;
   customMusicBuffer: AudioBuffer | null;
   showWatermark: boolean;
   fps?: number;
@@ -501,6 +504,8 @@ export async function exportWithWebCodecs(
         motionGraphics: opts.motionGraphics,
         captionTemplateId: opts.captionTemplateId,
         emphasisWords: opts.emphasisWords,
+        cameraSegments: opts.cameraSegments,
+        virtualCamEnabled: opts.virtualCamEnabled,
       });
 
       await waitForQueueDrain(videoEncoder, 8);

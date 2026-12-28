@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@capacitor/core": "^9.2.1",
+    "@mediapipe/tasks-vision": "^1.5.0",
     "@supabase/supabase-js": "^2",
     "mp4-muxer": "^5.2.2",
     "react": "^19.1.0",

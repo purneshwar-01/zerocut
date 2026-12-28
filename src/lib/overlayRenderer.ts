@@ -16,6 +16,7 @@ import type {
   AIZoomPoint,
   BrandFontWeight,
   BrollClip,
+  CameraSegment,
   CaptionCue,
   CaptionPos,
   CaptionTemplateId,
@@ -26,6 +27,7 @@ import type {
 import { normalizeCaptionPos } from "./types";
 import { normalizeEmphasisToken } from "./captionTemplates";
 import { renderMotionGraphicsOnCanvas } from "./motionGraphics";
+import { getCameraTransformAtTime } from "./virtualCam";
 import { clamp01, springIn } from "./motionMath";
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
@@ -329,6 +331,8 @@ export interface RenderFrameParams {
   captionTemplateId?: CaptionTemplateId;
   emphasisWords?: string[];
   selectedMotionId?: string | null;
+  cameraSegments?: CameraSegment[];
+  virtualCamEnabled?: boolean;
 }
 
 function drawMediaCover(
@@ -430,21 +434,36 @@ export function renderVideoFrame(
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, outW, outH);
 
-  // 1) Smart Auto-Reframe Crop + Smooth Auto Punch-In Zoom
-  const crop = getCropRect(
-    video.videoWidth || outW,
-    video.videoHeight || outH,
-    settings.ratio,
-    settings.reframeOffsetX
-  );
-  const zoom = evaluateZoomScale(outputTime, zoomEvents);
+  // 1) Virtual Multi-Cam crop (priority when enabled) OR Smart Auto-Reframe + Punch-In Zoom
+  const useVirtualCam =
+    Boolean(params.virtualCamEnabled) &&
+    Boolean(params.cameraSegments && params.cameraSegments.length > 0);
+  if (useVirtualCam) {
+    const cam = getCameraTransformAtTime(
+      sourceTime,
+      params.cameraSegments!,
+      video.videoWidth || outW,
+      video.videoHeight || outH,
+      outW,
+      outH
+    );
+    ctx.drawImage(video, cam.sx, cam.sy, cam.sw, cam.sh, 0, 0, outW, outH);
+  } else {
+    const crop = getCropRect(
+      video.videoWidth || outW,
+      video.videoHeight || outH,
+      settings.ratio,
+      settings.reframeOffsetX
+    );
+    const zoom = evaluateZoomScale(outputTime, zoomEvents);
 
-  if (zoom > 1.001) {
-    ctx.translate(outW / 2, outH / 2);
-    ctx.scale(zoom, zoom);
-    ctx.translate(-outW / 2, -outH / 2);
+    if (zoom > 1.001) {
+      ctx.translate(outW / 2, outH / 2);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-outW / 2, -outH / 2);
+    }
+    ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
   }
-  ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
   ctx.restore();
 
   // 1b) Active B-Roll Cutaway / Floating Card (drawn below captions & watermark)

@@ -7,11 +7,14 @@ import type {
   AIZoomPoint,
   BRollDetection,
   BrollClip,
+  CameraAngle,
+  CameraSegment,
   CaptionCue,
   CaptionLanguage,
   CaptionTemplateId,
   Cut,
   DirectorVibe,
+  FaceProfile,
   MotionGraphicItem,
   MotionGraphicKind,
   MotionThemeId,
@@ -26,6 +29,7 @@ import type {
 } from "@/lib/types";
 import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normalizeCaptionPos, uid } from "@/lib/types";
 import { getMotionCatalogEntry } from "@/lib/motionGraphics";
+import { analyzeVirtualCameras } from "@/lib/virtualCam";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
 import { analyzeAudio, clampCrossfadeMs, decodeAudio, detectSilence, detectSilentBRoll } from "@/lib/audio";
@@ -152,6 +156,12 @@ export interface StudioState {
   selectedMotionId: string | null;
   detectedArchetype: VideoArchetype | null;
   detectedFormat: VideoFormat | null;
+  cameraSegments: CameraSegment[];
+  faceProfile: FaceProfile | null;
+  virtualCamEnabled: boolean;
+  cameraTransition: "cut" | "smooth";
+  selectedCameraId: string | null;
+  cameraScanning: boolean;
   settings: Settings;
   analysis: AnalysisStore | null;
   analyzing: { active: boolean; pct: number; stage: string };
@@ -216,6 +226,13 @@ interface StudioApi {
   addMotionGraphicAt: (kind: MotionGraphicKind, atTime: number) => void;
   updateMotionGraphic: (id: string, patch: Partial<MotionGraphicItem>) => void;
   removeMotionGraphic: (id: string) => void;
+  setVirtualCamEnabled: (v: boolean) => void;
+  setCameraTransitionAll: (mode: "cut" | "smooth") => void;
+  setSelectedCameraId: (id: string | null) => void;
+  addCameraSegment: (angle: CameraAngle, atTime?: number) => void;
+  updateCameraSegment: (id: string, patch: Partial<CameraSegment>) => void;
+  deleteCameraSegment: (id: string) => void;
+  rescanVirtualCameras: () => Promise<void>;
   setRemoveDeadAir: (enabled: boolean) => void;
   setDirectorConfig: (patch: Partial<DirectorConfig>) => void;
   runDirectorAutoEdit: () => Promise<void>;
@@ -345,6 +362,12 @@ export default function StudioApp() {
     selectedMotionId: null,
     detectedArchetype: null,
     detectedFormat: null,
+    cameraSegments: [],
+    faceProfile: null,
+    virtualCamEnabled: true,
+    cameraTransition: "cut",
+    selectedCameraId: null,
+    cameraScanning: false,
     settings: { ...DEFAULT_SETTINGS, ...initialBrand },
     analysis: null,
     analyzing: { active: false, pct: 0, stage: "" },
@@ -507,6 +530,12 @@ export default function StudioApp() {
         selectedMotionId: null,
         detectedArchetype: null,
         detectedFormat: null,
+        cameraSegments: [],
+        faceProfile: null,
+        virtualCamEnabled: true,
+        cameraTransition: "cut",
+        selectedCameraId: null,
+        cameraScanning: false,
         settings: {
           ...prev.settings,
           hookEnabled: false,
@@ -1173,6 +1202,8 @@ export default function StudioApp() {
               motionGraphics: s.motionGraphics,
               captionTemplateId: s.captionTemplateId,
               emphasisWords: s.emphasisWords,
+              cameraSegments: s.cameraSegments,
+              virtualCamEnabled: s.virtualCamEnabled,
               customMusicBuffer: customMusicBufRef.current,
               showWatermark,
               fps: s.deviceProfile.maxExportFps,
@@ -1248,7 +1279,7 @@ export default function StudioApp() {
     } finally {
       exportAbortRef.current = null;
     }
-  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.brollClips, s.zoomPoints, s.motionGraphics, s.captionTemplateId, s.emphasisWords, s.deviceProfile, patch, showToast]);
+  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.brollClips, s.zoomPoints, s.motionGraphics, s.captionTemplateId, s.emphasisWords, s.cameraSegments, s.virtualCamEnabled, s.deviceProfile, patch, showToast]);
 
   const cancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -1306,6 +1337,10 @@ export default function StudioApp() {
       brollClips: s.brollClips.filter((b) => b.source !== "local"),
       motionGraphics: s.motionGraphics,
       emphasisWords: s.emphasisWords,
+      cameraSegments: s.cameraSegments,
+      faceProfile: s.faceProfile,
+      virtualCamEnabled: s.virtualCamEnabled,
+      cameraTransition: s.cameraTransition,
     };
     try {
       await saveProject(meta);
@@ -1324,7 +1359,7 @@ export default function StudioApp() {
       setS((prev) => ({ ...prev, autosaveStatus: "unsaved" }));
       showToast("Could not save project locally");
     }
-  }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, s.brollClips, s.motionGraphics, s.emphasisWords, refreshProjects, showToast]);
+  }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, s.brollClips, s.motionGraphics, s.emphasisWords, s.cameraSegments, s.faceProfile, s.virtualCamEnabled, s.cameraTransition, refreshProjects, showToast]);
 
   // debounced autosave (ONLY after user actually edits a real non-sample project)
   useEffect(() => {
@@ -1340,7 +1375,7 @@ export default function StudioApp() {
     return () => {
       if (saveTimer) clearTimeout(saveTimer);
     };
-  }, [s.cuts, s.transcript, s.captions, s.brollClips, s.motionGraphics, s.emphasisWords, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
+  }, [s.cuts, s.transcript, s.captions, s.brollClips, s.motionGraphics, s.emphasisWords, s.cameraSegments, s.virtualCamEnabled, s.cameraTransition, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
 
   const openProject = useCallback(
     async (id: string) => {
@@ -1410,6 +1445,12 @@ export default function StudioApp() {
         selectedMotionId: null,
         detectedArchetype: aiBlueprint?.detectedArchetype ?? null,
         detectedFormat: aiBlueprint?.detectedFormat ?? null,
+        cameraSegments: p.cameraSegments ?? [],
+        faceProfile: p.faceProfile ?? null,
+        virtualCamEnabled: p.virtualCamEnabled ?? true,
+        cameraTransition: p.cameraTransition ?? "cut",
+        selectedCameraId: null,
+        cameraScanning: false,
         settings: {
           ...DEFAULT_SETTINGS,
           ...p.settings,
@@ -1778,6 +1819,110 @@ export default function StudioApp() {
     showToast("Motion graphic removed");
   }, [showToast]);
 
+  const setVirtualCamEnabled = useCallback((v: boolean) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({ ...prev, virtualCamEnabled: v }));
+  }, []);
+
+  const setCameraTransitionAll = useCallback((mode: "cut" | "smooth") => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      cameraTransition: mode,
+      cameraSegments: prev.cameraSegments.map((c) => ({ ...c, transition: mode })),
+    }));
+    showToast(mode === "smooth" ? "Camera transitions: Smooth Pan" : "Camera transitions: Broadcast Cut");
+  }, [showToast]);
+
+  const setSelectedCameraId = useCallback((id: string | null) => {
+    setS((prev) => ({ ...prev, selectedCameraId: id }));
+  }, []);
+
+  const addCameraSegment = useCallback((angle: CameraAngle, atTime?: number) => {
+    hasUserEditRef.current = true;
+    const start = Math.max(0, Math.round((atTime ?? s.currentTime) * 100) / 100);
+    const maxEnd = s.duration > start + 1.0 ? Math.min(s.duration, start + 4.0) : start + 4.0;
+    const anchor =
+      angle === "speaker_left"
+        ? s.faceProfile?.left ?? { x: 0.28, y: 0.42, scale: 1.7 }
+        : angle === "speaker_right"
+          ? s.faceProfile?.right ?? { x: 0.72, y: 0.42, scale: 1.7 }
+          : { x: 0.5, y: 0.5, scale: 1.0 };
+    const seg: CameraSegment = {
+      id: uid(),
+      start,
+      end: Math.round(Math.max(start + 1.0, maxEnd) * 100) / 100,
+      angle,
+      focusX: Math.round(anchor.x * 100) / 100,
+      focusY: Math.round(anchor.y * 100) / 100,
+      scale: anchor.scale,
+      transition: s.cameraTransition,
+      label: angle === "speaker_left" ? "Left" : angle === "speaker_right" ? "Right" : "Wide",
+    };
+    setS((prev) => ({
+      ...prev,
+      virtualCamEnabled: true,
+      cameraSegments: [...prev.cameraSegments, seg].sort((a, b) => a.start - b.start),
+      selectedCameraId: seg.id,
+    }));
+    showToast(`Added ${seg.label} camera shot`);
+  }, [s.currentTime, s.duration, s.faceProfile, s.cameraTransition, showToast]);
+
+  const updateCameraSegment = useCallback((id: string, cPatch: Partial<CameraSegment>) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      cameraSegments: prev.cameraSegments
+        .map((c) => (c.id === id ? { ...c, ...cPatch } : c))
+        .sort((a, b) => a.start - b.start),
+    }));
+  }, []);
+
+  const deleteCameraSegment = useCallback((id: string) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      cameraSegments: prev.cameraSegments.filter((c) => c.id !== id),
+      selectedCameraId: prev.selectedCameraId === id ? null : prev.selectedCameraId,
+    }));
+    showToast("Camera segment deleted");
+  }, [showToast]);
+
+  const rescanVirtualCameras = useCallback(async () => {
+    if (!s.videoUrl) {
+      showToast("Load a video first to scan speakers");
+      return;
+    }
+    setS((prev) => ({ ...prev, cameraScanning: true }));
+    try {
+      const res = await analyzeVirtualCameras(
+        s.videoUrl,
+        s.duration || s.telemetry?.duration || 10,
+        undefined,
+        s.cameraTransition
+      );
+      hasUserEditRef.current = true;
+      setS((prev) => ({
+        ...prev,
+        cameraScanning: false,
+        cameraSegments: res.cameraSegments,
+        faceProfile: res.faceProfile,
+        virtualCamEnabled: true,
+        selectedCameraId: null,
+      }));
+      if (res.fallbackUsed) {
+        showToast("Face detector unavailable — kept Wide shot");
+      } else {
+        showToast(
+          `Detected ${res.faceProfile.speakerCount} speaker${res.faceProfile.speakerCount === 1 ? "" : "s"} · ${res.cameraSegments.length} camera angles`
+        );
+      }
+    } catch {
+      setS((prev) => ({ ...prev, cameraScanning: false }));
+      showToast("Could not scan faces right now");
+    }
+  }, [s.videoUrl, s.duration, s.telemetry?.duration, s.cameraTransition, showToast]);
+
   const setRemoveDeadAir = useCallback(
     (enabled: boolean) => {
       hasUserEditRef.current = true;
@@ -1853,6 +1998,9 @@ export default function StudioApp() {
       selectedMotionId: null,
       detectedArchetype: null,
       detectedFormat: null,
+      cameraSegments: [],
+      faceProfile: null,
+      selectedCameraId: null,
       aiBlueprint: null,
       aiProvider: null,
       analysis: null,
@@ -2101,6 +2249,21 @@ export default function StudioApp() {
     });
 
     // Step 4: Build edited timeline honoring ONLY the user's Auto-Apply toggles & Hook Banner OFF
+    setStep(3, { status: "active", detail: "Detecting speakers & virtual camera angles…" });
+    let camSegments: CameraSegment[] = [];
+    let camFaceProfile: FaceProfile | null = null;
+    if (s.videoUrl) {
+      const camRes = await analyzeVirtualCameras(
+        s.videoUrl,
+        tel?.duration || s.duration || 10,
+        undefined,
+        s.cameraTransition
+      ).catch(() => null);
+      if (camRes) {
+        camSegments = camRes.cameraSegments;
+        camFaceProfile = camRes.faceProfile;
+      }
+    }
     setStep(3, { status: "active", detail: "Applying selected layers…" });
     const cf = clampCrossfadeMs(s.settings.crossfadeMs ?? 8);
     const aiCuts: Cut[] = [];
@@ -2190,6 +2353,9 @@ export default function StudioApp() {
       selectedMotionId: null,
       detectedArchetype: blueprint.detectedArchetype ?? null,
       detectedFormat: blueprint.detectedFormat ?? null,
+      cameraSegments: camSegments.length > 0 ? camSegments : prev.cameraSegments,
+      faceProfile: camFaceProfile ?? prev.faceProfile,
+      selectedCameraId: null,
       aiBlueprint: blueprint,
       aiProvider: provider,
       settings: nextDirectorSettings,
@@ -2220,12 +2386,16 @@ export default function StudioApp() {
     setS((prev) => ({ ...prev, studioStage: "studio" }));
   }, [
     s.file,
+    s.videoUrl,
+    s.duration,
+    s.cameraTransition,
+    s.captionTemplateId,
+    s.motionThemeId,
     s.directorConfig,
     s.telemetry,
     s.projectId,
-    s.settings.crossfadeMs,
+    s.settings,
     s.cuts,
-    s.analysis,
     user,
     isLifetime,
     getAccessToken,
@@ -2269,6 +2439,13 @@ export default function StudioApp() {
       addMotionGraphicAt,
       updateMotionGraphic,
       removeMotionGraphic,
+      setVirtualCamEnabled,
+      setCameraTransitionAll,
+      setSelectedCameraId,
+      addCameraSegment,
+      updateCameraSegment,
+      deleteCameraSegment,
+      rescanVirtualCameras,
       setRemoveDeadAir,
       setDirectorConfig,
       runDirectorAutoEdit,
@@ -2347,6 +2524,8 @@ export default function StudioApp() {
       setSelectedBrollId, addBrollClip, updateBrollClip, removeBrollClip, addLocalBrollFile,
       setCaptionTemplateId, setMotionThemeId, applyMotionThemeToAll, setSelectedMotionId,
       addMotionGraphicAt, updateMotionGraphic, removeMotionGraphic,
+      setVirtualCamEnabled, setCameraTransitionAll, setSelectedCameraId,
+      addCameraSegment, updateCameraSegment, deleteCameraSegment, rescanVirtualCameras,
       setRemoveDeadAir,
       setDirectorConfig, runDirectorAutoEdit, skipDirectorToStudio, changeVideoToUpload,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,

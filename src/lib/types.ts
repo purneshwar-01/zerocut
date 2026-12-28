@@ -106,6 +106,32 @@ export interface NormalizedWordEntry {
 
 export type BrollLayout = "full" | "card";
 
+export type CameraAngle = "wide" | "speaker_left" | "speaker_right";
+
+export interface CameraSegment {
+  id: string;
+  start: number;
+  end: number;
+  angle: CameraAngle;
+  focusX: number; // normalized 0..1 horizontal crop focus
+  focusY: number; // normalized 0..1 vertical crop focus
+  scale: number; // 1.0 wide, 1.55..1.9 close-up
+  transition: "cut" | "smooth";
+  label?: string;
+}
+
+export interface FaceAnchor {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+export interface FaceProfile {
+  left?: FaceAnchor;
+  right?: FaceAnchor;
+  speakerCount: number;
+}
+
 export interface BrollSuggestion {
   start: number;
   end: number;
@@ -354,6 +380,10 @@ export interface ProjectMeta {
   brollClips?: BrollClip[];
   motionGraphics?: MotionGraphicItem[];
   emphasisWords?: string[];
+  cameraSegments?: CameraSegment[];
+  faceProfile?: FaceProfile | null;
+  virtualCamEnabled?: boolean;
+  cameraTransition?: "cut" | "smooth";
 }
 
 export interface KeepSegment {

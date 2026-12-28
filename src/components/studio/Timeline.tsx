@@ -38,6 +38,9 @@ export default function Timeline() {
     setSelectedMotionId,
     updateMotionGraphic,
     removeMotionGraphic,
+    setSelectedCameraId,
+    updateCameraSegment,
+    deleteCameraSegment,
     uploadCustomMusic,
     setActiveStep,
     addZoomAt,
@@ -62,6 +65,13 @@ export default function Timeline() {
     initStart: number;
     initEnd: number;
   } | null>(null);
+  const camDragRef = useRef<{
+    id: string;
+    mode: "move" | "trim-start" | "trim-end";
+    originTime: number;
+    initStart: number;
+    initEnd: number;
+  } | null>(null);
 
   const dur = Math.max(0.1, s.duration || 0);
   const pct = (t: number) => Math.max(0, Math.min(100, (t / dur) * 100));
@@ -79,6 +89,10 @@ export default function Timeline() {
   const selectedMotion = useMemo(
     () => s.motionGraphics.find((m) => m.id === s.selectedMotionId) ?? null,
     [s.motionGraphics, s.selectedMotionId]
+  );
+  const selectedCam = useMemo(
+    () => s.cameraSegments.find((c) => c.id === s.selectedCameraId) ?? null,
+    [s.cameraSegments, s.selectedCameraId]
   );
 
   useEffect(() => {
@@ -187,12 +201,32 @@ export default function Timeline() {
           const nextEnd = Math.max(md.initStart + 1.0, Math.min(maxDur, md.initEnd + dt));
           updateMotionGraphic(md.id, { end: Math.round(nextEnd * 100) / 100 });
         }
+      } else if (camDragRef.current) {
+        const cd = camDragRef.current;
+        const curT = timeFromClientX(e.clientX);
+        const dt = curT - cd.originTime;
+        const maxDur = s.duration > 0 ? s.duration : Math.max(cd.initEnd + 10, 60);
+        if (cd.mode === "move") {
+          const span = Math.max(1.0, cd.initEnd - cd.initStart);
+          const nextStart = Math.max(0, Math.min(maxDur - span, cd.initStart + dt));
+          updateCameraSegment(cd.id, {
+            start: Math.round(nextStart * 100) / 100,
+            end: Math.round((nextStart + span) * 100) / 100,
+          });
+        } else if (cd.mode === "trim-start") {
+          const nextStart = Math.max(0, Math.min(cd.initEnd - 1.0, cd.initStart + dt));
+          updateCameraSegment(cd.id, { start: Math.round(nextStart * 100) / 100 });
+        } else {
+          const nextEnd = Math.max(cd.initStart + 1.0, Math.min(maxDur, cd.initEnd + dt));
+          updateCameraSegment(cd.id, { end: Math.round(nextEnd * 100) / 100 });
+        }
       }
     };
     const onUp = () => {
       scrubbingRef.current = false;
       draggingZoomIdxRef.current = null;
       motionDragRef.current = null;
+      camDragRef.current = null;
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -200,7 +234,7 @@ export default function Timeline() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
     };
-  }, [seek, timeFromClientX, updateZoomTime, updateMotionGraphic, s.duration]);
+  }, [seek, timeFromClientX, updateZoomTime, updateMotionGraphic, updateCameraSegment, s.duration]);
 
   const ticks = useMemo(() => {
     if (s.duration <= 0) return [];
@@ -447,6 +481,41 @@ export default function Timeline() {
         </div>
       )}
 
+      {/* Selected Camera Segment Compact Strip */}
+      {!selectedBroll && !selectedMotion && selectedCam && (
+        <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-1.5 border-b border-keep/40 bg-panel2 text-[11px]">
+          <span className="font-mono font-bold text-keep uppercase tracking-wider text-[10px]">
+            CAM: {selectedCam.angle === "speaker_left" ? "LEFT" : selectedCam.angle === "speaker_right" ? "RIGHT" : "WIDE"} ({selectedCam.scale.toFixed(2)}×)
+          </span>
+          <span className="font-mono text-[10px] text-dune-400 tabular-nums">
+            {fmtTime(selectedCam.start, true)}–{fmtTime(selectedCam.end, true)}
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveStep("zoom")}
+            className="chip rounded px-2 py-0.5 text-[10px] font-semibold hover:border-keep text-cream"
+          >
+            Edit cam
+          </button>
+          <div className="flex-1" />
+          <button
+            type="button"
+            onClick={() => deleteCameraSegment(selectedCam.id)}
+            className="text-cut font-bold text-[10px] hover:underline"
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedCameraId(null)}
+            className="text-dune-400 hover:text-cream text-xs px-1"
+            aria-label="Close camera inspector"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Multi-Track Scrollable Timeline */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Track Labels Column */}
@@ -456,16 +525,19 @@ export default function Timeline() {
             <span>Video</span>
             <span className="text-[8px] text-gold">◆ Zoom</span>
           </div>
-          <div className="h-[26px] border-b border-line/60 flex items-center justify-center text-gold font-bold">
+          <div className="h-[24px] border-b border-line/60 flex items-center justify-center text-keep font-bold">
+            CAM
+          </div>
+          <div className="h-[24px] border-b border-line/60 flex items-center justify-center text-gold font-bold">
             B-ROLL
           </div>
-          <div className="h-[26px] border-b border-line/60 flex items-center justify-center text-accent font-bold">
+          <div className="h-[24px] border-b border-line/60 flex items-center justify-center text-accent font-bold">
             MOTION
           </div>
-          <div className="h-[26px] border-b border-line/60 flex items-center justify-center text-dune-300">
+          <div className="h-[24px] border-b border-line/60 flex items-center justify-center text-dune-300">
             Caps
           </div>
-          <div className="h-[26px] flex items-center justify-center text-keep">
+          <div className="h-[24px] flex items-center justify-center text-keep">
             Audio
           </div>
         </div>
@@ -556,8 +628,91 @@ export default function Timeline() {
               })}
             </div>
 
-            {/* Track 2: B-ROLL blocks in warm gold #e8a33d */}
-            <div className="relative h-[26px] border-b border-line/60 bg-panel/30">
+            {/* Track 2: CAM Virtual Angle blocks (emerald #43a55c) */}
+            <div className="relative h-[24px] border-b border-line/60 bg-panel/30">
+              {s.cameraSegments.map((c) => {
+                const left = pct(c.start);
+                const width = Math.max(1.5, pct(c.end) - left);
+                const selected = s.selectedCameraId === c.id;
+                const tag = c.angle === "speaker_left" ? "LEFT" : c.angle === "speaker_right" ? "RIGHT" : "WIDE";
+                return (
+                  <div
+                    key={c.id}
+                    role="button"
+                    tabIndex={0}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      seek(c.start);
+                      setSelectedBrollId(null);
+                      setSelectedMotionId(null);
+                      setSelectedCameraId(c.id);
+                      setActiveStep("zoom");
+                      camDragRef.current = {
+                        id: c.id,
+                        mode: "move",
+                        originTime: timeFromClientX(e.clientX),
+                        initStart: c.start,
+                        initEnd: c.end,
+                      };
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Delete" || e.key === "Backspace") {
+                        e.preventDefault();
+                        deleteCameraSegment(c.id);
+                      }
+                    }}
+                    title={`CAM ${tag} (${c.scale.toFixed(2)}×) · ${fmtTime(c.start, true)}–${fmtTime(c.end, true)}`}
+                    className={`absolute top-0.5 bottom-0.5 rounded px-1 flex items-center justify-center overflow-hidden border text-[8px] font-mono font-bold cursor-grab active:cursor-grabbing ${
+                      selected
+                        ? "bg-keep text-ink border-cream z-20"
+                        : c.angle === "wide"
+                          ? "bg-keep/25 text-keep border-keep/60 hover:bg-keep/40 z-10"
+                          : "bg-keep/75 text-ink border-ink/80 hover:bg-keep z-10"
+                    }`}
+                    style={{ left: `${left}%`, width: `${width}%` }}
+                  >
+                    <span
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setSelectedBrollId(null);
+                        setSelectedMotionId(null);
+                        setSelectedCameraId(c.id);
+                        camDragRef.current = {
+                          id: c.id,
+                          mode: "trim-start",
+                          originTime: timeFromClientX(e.clientX),
+                          initStart: c.start,
+                          initEnd: c.end,
+                        };
+                      }}
+                      aria-hidden="true"
+                      className="absolute left-0 inset-y-0 w-1.5 cursor-ew-resize hover:bg-cream/60"
+                    />
+                    <span className="truncate">{tag}</span>
+                    <span
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setSelectedBrollId(null);
+                        setSelectedMotionId(null);
+                        setSelectedCameraId(c.id);
+                        camDragRef.current = {
+                          id: c.id,
+                          mode: "trim-end",
+                          originTime: timeFromClientX(e.clientX),
+                          initStart: c.start,
+                          initEnd: c.end,
+                        };
+                      }}
+                      aria-hidden="true"
+                      className="absolute right-0 inset-y-0 w-1.5 cursor-ew-resize hover:bg-cream/60"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Track 3: B-ROLL blocks in warm gold #e8a33d */}
+            <div className="relative h-[24px] border-b border-line/60 bg-panel/30">
               {s.brollClips.map((b) => {
                 const left = pct(b.start);
                 const width = Math.max(1.2, pct(b.end) - left);
@@ -593,7 +748,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 3: MOTION blocks (click to select, drag body to move, drag edges to trim) */}
-            <div className="relative h-[26px] border-b border-line/60 bg-panel/25">
+            <div className="relative h-[24px] border-b border-line/60 bg-panel/25">
               {s.motionGraphics.map((m) => {
                 const left = pct(m.start);
                 const width = Math.max(1.8, pct(m.end) - left);
@@ -672,7 +827,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 4: Captions */}
-            <div className="relative h-[26px] border-b border-line/60 bg-panel/40">
+            <div className="relative h-[24px] border-b border-line/60 bg-panel/40">
               {s.captions.map((c) => {
                 const left = pct(c.start);
                 const width = Math.max(0.6, pct(c.end) - left);
@@ -701,7 +856,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 5: Audio Music Bed + SFX Ticks */}
-            <div className="relative h-[26px] bg-panel/25">
+            <div className="relative h-[24px] bg-panel/25">
               {s.settings.musicTrackId !== "none" && s.duration > 0 && (
                 <div className="absolute inset-x-0 top-1.5 bottom-1.5 rounded bg-keep/25 border border-keep/60 px-2 flex items-center text-[9px] font-mono text-keep truncate pointer-events-none">
                   ♪ {activeMusic?.label ?? "Music"} ({Math.round(s.settings.musicVolume * 100)}%{s.settings.autoDucking ? " · -22dB duck" : ""})
