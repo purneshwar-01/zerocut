@@ -680,6 +680,9 @@ const CaptionTemplateIdSchema = z.enum([
   "news_contrast",
   "depth_behind",
   "kinetic_stage",
+  "editorial_hierarchy",
+  "luxury_serif_stack",
+  "viral_impact_mix",
 ]);
 type CaptionTemplateId = z.infer<typeof CaptionTemplateIdSchema>;
 
@@ -1066,6 +1069,25 @@ function buildMasterPrompt(opts: {
       ? `Classify "detectedArchetype" as strictly "talking_head" (solo direct-to-camera) OR "podcast_interview" (mic/desk/Q&A/2 speakers).`
       : `User explicitly selected archetype "${opts.archetypeHint}" — set "detectedArchetype" to "${opts.archetypeHint}".`;
 
+  const dur = Math.max(1, opts.durationSec);
+  const brollTarget = opts.videoFormat === "long" ? Math.max(6, Math.min(16, Math.round(dur / 38))) : 4;
+  const motionTarget = opts.videoFormat === "long" ? Math.max(8, Math.min(18, Math.round(dur / 32))) : 5;
+  const effectsTarget = opts.videoFormat === "long" ? Math.max(6, Math.min(14, Math.round(dur / 45))) : 5;
+
+  // Build explicit balanced chapter windows (~35–45s each) so the AI never front-loads!
+  let windowBlock = "";
+  if (opts.videoFormat === "long" && dur > 120) {
+    const winCount = Math.max(4, Math.min(12, Math.round(dur / 42)));
+    const step = dur / winCount;
+    const labels: string[] = [];
+    for (let i = 0; i < winCount; i++) {
+      const s = Math.round(i * step);
+      const e = Math.round((i + 1) * step);
+      labels.push(`[${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}–${Math.floor(e / 60)}:${String(e % 60).padStart(2, "0")}]`);
+    }
+    windowBlock = `\nTIMELINE COVERAGE WINDOWS (MANDATORY — spread B-Roll, Motion & Effects evenly across EVERY window from 0% to 95%, NEVER front-load into the first half!):\n${labels.join(" ")}\n`;
+  }
+
   return `You are ZeroCut's multimodal AI video director specializing EXCLUSIVELY in two creator formats:
 - "talking_head" (solo direct-to-camera creators, educators, founders)
 - "podcast_interview" (studio podcasts, interviews, Q&A, two-speaker conversations)
@@ -1074,11 +1096,11 @@ Current clip: duration ${opts.durationSec.toFixed(2)}s, format "${opts.videoForm
 ${getVibeGuidance(opts.vibe)}
 
 ${getCaptionLanguageRules(opts.captionLanguage, opts.detectedLanguage)}
-${telemetryBlock}${visualBlock}
+${telemetryBlock}${visualBlock}${windowBlock}
 DIRECTOR CLASSIFICATION & STYLING RULES:
 - ${archetypeInstruction}
 - "recommendedCaptionStyle": Pick the SINGLE best template ID from:
-  "raj_editorial" | "podcast_broadcast" | "hormozi_punch" | "hinglish_bold" | "studio_serif" | "neon_pop" | "docu_lower" | "kinetic_split" | "whisper_minimal" | "news_contrast" | "depth_behind" | "kinetic_stage"
+  "raj_editorial" | "podcast_broadcast" | "hormozi_punch" | "hinglish_bold" | "studio_serif" | "neon_pop" | "docu_lower" | "kinetic_split" | "whisper_minimal" | "news_contrast" | "depth_behind" | "kinetic_stage" | "editorial_hierarchy" | "luxury_serif_stack" | "viral_impact_mix"
 - "recommendedMotionTheme": Pick the SINGLE best clean editorial theme ID from (default "editorial_cream", never dark orange):
   "editorial_cream" | "studio_white" | "midnight_slate" | "cinema_noir"
 - "emphasisWords": Return 8-25 lowercase high-impact power words, stats, numbers, or emotional hook words VERBATIM from the transcript (~15-20% of key words). ZERO filler words.
@@ -1094,9 +1116,9 @@ EDITING RULES:
 6. hook_text: One bold 5-9 word on-screen opening hook matching the caption language lock.
 7. copy_pack: 3 viral titles, 1 tight social caption, and 5-8 relevant hashtags (no duplicates).
 8. normalizedWords (optional): Only include words that need script normalization or typo fixes, referencing their exact 0-based [#index] from the transcript. Omit or return [] if none needed.
-9. brollSuggestions: Suggest 2-4 well-spaced B-roll cutaway slots (2.5-4.5s each, NEVER in the first 2s, NEVER overlapping removed_retakes or silenceGaps). Use crisp 2-4 word ENGLISH visual search queries even when spoken audio is Hindi/Hinglish, and default "layout" to "full".
-10. motionGraphics: Compose ${opts.videoFormat === "long" ? "6-10 mixed living multi-layer" : "3-5 mixed living multi-layer"} editorial motion layers STRICTLY grounded in spoken transcript facts (ZERO invented stats, numbers, or names!). Duration 2.6-6.5s each, start >= 1.5s, space FULL-SCREEN cutaways at least 10s apart (living overlays "side_element" and "behind_wave" may interleave between cutaways!), NO overlap with removed_retakes or silenceGaps:
-   - Mix living layers with cutaways so the video feels alive: include "speaker_intro", at least 1 "side_element" slide-in callout, and at least 1 "behind_wave" depth-wave emphasis moment when natural.
+9. brollSuggestions: Suggest ${opts.videoFormat === "long" ? `${Math.max(6, brollTarget - 2)}-${brollTarget + 2}` : "3-5"} evenly spaced B-roll cutaway slots spanning 0% to 95% of the ENTIRE video (2.5-4.5s each, NEVER in the first 2s, NEVER front-load all clips into the first half, NEVER overlap removed_retakes or silenceGaps). Use crisp 2-4 word ENGLISH visual search queries even when spoken audio is Hindi/Hinglish, and default "layout" to "full".
+10. motionGraphics: Compose ${opts.videoFormat === "long" ? `${Math.max(8, motionTarget - 2)}-${motionTarget + 2} mixed living multi-layer` : "4-6 mixed living multi-layer"} editorial motion layers EVENLY spanning from start to end of the video (STRICTLY >= 35% of cards MUST sit in the second half >50% of duration!). STRICTLY grounded in spoken transcript facts (ZERO invented stats, numbers, or names!). CAREFULLY double-check speaker self-introduction names (Indian & global founder names, company names) using phonetic context so Spotlight titles are spelled accurately (e.g. "Om Prakash" / "Omprakash", NEVER mangled like "OMRAKAS"). Duration 2.6-6.5s each, start >= 1.5s, space FULL-SCREEN cutaways at least 10s apart (living overlays "side_element" and "behind_wave" may interleave between cutaways!), NO overlap with removed_retakes or silenceGaps:
+   - Mix living layers with cutaways so the video feels alive: include "speaker_intro", multiple "side_element" slide-in callouts, and "behind_wave" depth-wave emphasis moments across BOTH halves of the video.
    - Career path / story progression / steps -> "timeline_step" with steps: ["Developer", "Tech Architect", "Founder"]
    - Contrast / myth vs reality / old vs new -> "before_after" with beforeText + afterText
    - Multi-point growth / trajectory mentioned -> "line_chart" with chartData: [{ label, value, highlight? }]
@@ -1109,7 +1131,7 @@ EDITING RULES:
    - Animated glowing waves sweeping BEHIND the speaker during peak emphasis -> "behind_wave" (title: short label, displayMode: "behind")
    - Major topic transitions in long videos -> "chapter_slate"
    - Short contextual entity callouts -> "callout_pill"
-11. videoEffects: Automatically place ${opts.videoFormat === "long" ? "6-12 tasteful, non-overlapping" : "3-6 tasteful, non-overlapping"} effects & transitions matched to context across the video (NEVER spam overlapping effects):
+11. videoEffects: Automatically place ${opts.videoFormat === "long" ? `${Math.max(6, effectsTarget - 2)}-${effectsTarget + 2} tasteful, non-overlapping` : "4-6 tasteful, non-overlapping"} effects & transitions evenly across the ENTIRE video (NEVER spam overlapping effects):
    - Key hook or punchline -> "punch_zoom" (duration 0.9-1.6s, intensity 0.65-0.85)
    - Big reveal / topic cut -> "flash_cut" (duration 0.16-0.24s, intensity 0.6-0.8)
    - Major chapter transition -> "film_burn" (duration 0.5-0.8s, intensity 0.55-0.75)
@@ -1732,7 +1754,7 @@ function sanitizeMotionGraphics(
   }
 ): MotionGraphicItem[] {
   if (!Array.isArray(raw) || raw.length === 0 || opts.maxDur < 3.7) return [];
-  const cap = opts.format === "long" ? 10 : 5;
+  const cap = opts.format === "long" ? Math.max(10, Math.min(18, Math.round(opts.maxDur / 30))) : 6;
   const blocked = [...opts.retakes, ...opts.silenceGaps];
 
   const sorted = raw
@@ -2554,8 +2576,9 @@ app.post("/api/ai/analyze", auth, async (c) => {
       .map((r) => ({ ...r, start: Math.max(0, Math.min(maxDur, r.start)), end: Math.max(0, Math.min(maxDur, r.end)) }))
       .filter((r) => r.end > r.start + 0.05);
 
-    const safeBrollSuggestions = blueprint.brollSuggestions
-      ?.map((b) => {
+    const brollCap = maxDur > 120 ? Math.max(8, Math.min(16, Math.round(maxDur / 36))) : 5;
+    let safeBrollSuggestions = (blueprint.brollSuggestions ?? [])
+      .map((b) => {
         const start = Math.max(2, Math.min(maxDur, b.start));
         const rawEnd = Math.min(maxDur, b.end);
         const dur = Math.max(1.5, Math.min(6, rawEnd - start));
@@ -2575,7 +2598,31 @@ app.post("/api/ai/analyze", auth, async (c) => {
           !safeRetakes.some((r) => b.start < r.end && b.end > r.start)
       )
       .sort((a, b) => a.start - b.start)
-      .slice(0, 4);
+      .slice(0, brollCap);
+
+    // Anti-frontloading check for long videos (>150s): ensure >=35% of B-Roll spans the second half
+    const halfDur = maxDur * 0.5;
+    if (maxDur > 150 && safeBrollSuggestions.length >= 2) {
+      const secondHalfBroll = safeBrollSuggestions.filter((b) => b.start >= halfDur).length;
+      if (secondHalfBroll < Math.ceil(safeBrollSuggestions.length * 0.35)) {
+        const needed = Math.min(3, brollCap - safeBrollSuggestions.length);
+        const reuseQueries = safeBrollSuggestions.map((b) => b.query);
+        for (let k = 0; k < needed; k++) {
+          const tStart = Math.round((halfDur + ((maxDur * 0.92 - halfDur) * (k + 0.5)) / Math.max(1, needed)) * 100) / 100;
+          const tEnd = Math.min(maxDur - 1, tStart + 3.5);
+          if (tEnd - tStart < 1.8) continue;
+          if (safeBrollSuggestions.some((b) => tStart < b.end + 6 && tEnd > b.start - 6)) continue;
+          safeBrollSuggestions.push({
+            start: tStart,
+            end: Math.round(tEnd * 100) / 100,
+            query: reuseQueries[k % reuseQueries.length] || "podcast studio conversation",
+            reason: "Balanced second-half visual pacing",
+            layout: "full",
+          });
+        }
+        safeBrollSuggestions = safeBrollSuggestions.sort((a, b) => a.start - b.start);
+      }
+    }
 
     const detectedArchetype: VideoArchetype =
       archetypeHint === "auto" ? blueprint.detectedArchetype ?? "talking_head" : archetypeHint;
@@ -2593,6 +2640,49 @@ app.post("/api/ai/analyze", auth, async (c) => {
       retakes: safeRetakes,
       silenceGaps: telemetry?.silenceGaps ?? [],
     });
+
+    // Anti-frontloading check for Motion Graphics on long videos (>150s)
+    if (maxDur > 150) {
+      const mgSecondHalf = motionGraphics.filter((m) => m.start >= halfDur).length;
+      if (mgSecondHalf < Math.max(2, Math.ceil(motionGraphics.length * 0.35))) {
+        const wordsLater = whisper.words.filter((w) => w.start >= halfDur && w.start <= maxDur - 4);
+        const stepSlots = [0.62, 0.76, 0.89];
+        const kinds: Array<MotionGraphicItem["kind"]> = ["behind_wave", "side_element", "quote_card"];
+        for (let k = 0; k < stepSlots.length; k++) {
+          const targetT = maxDur * stepSlots[k];
+          if (motionGraphics.some((m) => targetT < m.end + 5 && targetT + 3.6 > m.start - 5)) continue;
+          const near = wordsLater.find((w) => w.start >= targetT - 2 && w.start <= targetT + 4);
+          const idx = near ? whisper.words.indexOf(near) : -1;
+          const snippet =
+            idx >= 0
+              ? whisper.words
+                  .slice(idx, idx + 5)
+                  .map((w) => w.word)
+                  .join(" ")
+                  .slice(0, 48)
+              : k === 0
+                ? "Key Insight"
+                : k === 1
+                  ? "Core Takeaway"
+                  : "Final Thought";
+          const start = Math.round(targetT * 100) / 100;
+          const end = Math.min(maxDur - 0.5, Math.round((targetT + 3.6) * 100) / 100);
+          const kind = kinds[k];
+          motionGraphics.push({
+            id: `mg-bal-${k + 1}`,
+            kind,
+            theme: recommendedMotionTheme,
+            start,
+            end,
+            title: snippet || "Key Takeaway",
+            subtitle: kind === "side_element" ? "INSIGHT" : undefined,
+            displayMode: kind === "behind_wave" ? "behind" : kind === "side_element" ? "overlay" : "cutaway",
+            side: k % 2 === 0 ? "right" : "left",
+          });
+        }
+        motionGraphics.sort((a, b) => a.start - b.start);
+      }
+    }
     const videoEffects = sanitizeVideoEffects(blueprint.videoEffects, maxDur, detectedFormat);
 
     const normalizedBlueprint: AIBlueprint = {

@@ -16,6 +16,11 @@ import type {
   CameraAngle,
   CaptionAnimationStyle,
   Cut,
+  ExportAudioBitrate,
+  ExportBitratePreset,
+  ExportEncoderMode,
+  ExportFps,
+  ExportResolution,
   MotionDisplayMode,
   MotionGraphicItem,
   MotionGraphicKind,
@@ -2341,18 +2346,175 @@ function StepExport() {
           ))}
         </div>
 
-        <label className="text-xs text-dune-400 block mb-1.5">
-          Quality (CRF {s.settings.crf} — lower = sharper)
-        </label>
-        <input
-          type="range"
-          min={18}
-          max={30}
-          step={1}
-          value={s.settings.crf}
-          onChange={(e) => setSettings({ crf: +e.target.value })}
-          className="w-full mb-3"
-        />
+        {/* Pro Export Settings */}
+        <div className="space-y-3 mb-3">
+          {/* Resolution */}
+          <div>
+            <div className="flex justify-between text-[11px] mb-1">
+              <span className="text-dune-400">Resolution</span>
+              <span className="font-mono text-cream uppercase">{s.settings.exportResolution ?? "1080p"}</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(["480p", "720p", "1080p", "4k"] as ExportResolution[]).map((res) => (
+                <button
+                  key={res}
+                  type="button"
+                  disabled={fastModeOn}
+                  onClick={() => setSettings({ exportResolution: res })}
+                  className={`rounded-lg py-1 text-[10px] font-mono font-bold uppercase ${
+                    (s.settings.exportResolution ?? "1080p") === res
+                      ? "bg-accent text-ink border border-accent"
+                      : "chip text-dune-300"
+                  }`}
+                >
+                  {res === "4k" ? "4K" : res}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* FPS */}
+          <div>
+            <div className="flex justify-between text-[11px] mb-1">
+              <span className="text-dune-400">Frame Rate (FPS)</span>
+              <span className="font-mono text-cream">{s.settings.exportFps ?? 30} fps</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {([24, 30, 60] as ExportFps[]).map((fpsVal) => (
+                <button
+                  key={fpsVal}
+                  type="button"
+                  disabled={fastModeOn}
+                  onClick={() => setSettings({ exportFps: fpsVal })}
+                  className={`rounded-lg py-1 text-[10px] font-mono font-bold ${
+                    (s.settings.exportFps ?? 30) === fpsVal
+                      ? "bg-accent text-ink border border-accent"
+                      : "chip text-dune-300"
+                  }`}
+                >
+                  {fpsVal} fps
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Video Bitrate Preset */}
+          <div>
+            <div className="flex justify-between text-[11px] mb-1">
+              <span className="text-dune-400">Video Bitrate</span>
+              <span className="font-mono text-accent">
+                {(() => {
+                  const p = s.settings.exportBitratePreset ?? "balanced";
+                  if (p === "draft") return "4 Mbps";
+                  if (p === "high") return "14 Mbps";
+                  if (p === "master") return "22 Mbps";
+                  if (p === "custom") return `${s.settings.exportCustomBitrateMbps ?? 8} Mbps`;
+                  return "8 Mbps";
+                })()}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 mb-1.5">
+              {(
+                [
+                  ["draft", "Draft 4M"],
+                  ["balanced", "Balanced 8M"],
+                  ["high", "High 14M"],
+                  ["master", "Master 22M"],
+                  ["custom", "Custom"],
+                ] as Array<[ExportBitratePreset, string]>
+              ).map(([presetId, label]) => (
+                <button
+                  key={presetId}
+                  type="button"
+                  disabled={fastModeOn}
+                  onClick={() => setSettings({ exportBitratePreset: presetId })}
+                  className={`rounded-md py-1 px-1 text-[9px] font-mono font-bold ${
+                    (s.settings.exportBitratePreset ?? "balanced") === presetId
+                      ? "bg-accent text-ink border border-accent"
+                      : "chip text-dune-300"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {(s.settings.exportBitratePreset ?? "balanced") === "custom" && (
+              <input
+                type="range"
+                min={2}
+                max={40}
+                step={1}
+                value={s.settings.exportCustomBitrateMbps ?? 8}
+                onChange={(e) => setSettings({ exportCustomBitrateMbps: +e.target.value })}
+                aria-label="Custom video bitrate Mbps"
+                className="w-full"
+              />
+            )}
+          </div>
+
+          {/* Audio Bitrate */}
+          <div>
+            <div className="flex justify-between text-[11px] mb-1">
+              <span className="text-dune-400">Audio Bitrate</span>
+              <span className="font-mono text-cream">{s.settings.exportAudioBitrateKbps ?? 192} kbps</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {([128, 192, 256] as ExportAudioBitrate[]).map((ab) => (
+                <button
+                  key={ab}
+                  type="button"
+                  disabled={fastModeOn}
+                  onClick={() => setSettings({ exportAudioBitrateKbps: ab })}
+                  className={`rounded-lg py-1 text-[10px] font-mono font-bold ${
+                    (s.settings.exportAudioBitrateKbps ?? 192) === ab
+                      ? "bg-accent text-ink border border-accent"
+                      : "chip text-dune-300"
+                  }`}
+                >
+                  {ab} kbps
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Encoder Mode */}
+          <div>
+            <label className="text-[11px] text-dune-400 block mb-1">Encoder Mode</label>
+            <select
+              value={s.settings.exportEncoderMode ?? "auto"}
+              onChange={(e) => setSettings({ exportEncoderMode: e.target.value as ExportEncoderMode })}
+              className="w-full bg-panel2 border border-line rounded-lg px-2 py-1.5 text-[11px] font-mono text-cream"
+            >
+              <option value="auto">Auto (Hardware → Software)</option>
+              <option value="software">Software Only (Most Compatible)</option>
+              <option value="hardware">Hardware Only</option>
+            </select>
+          </div>
+
+          {/* Live Estimated File Size Pill */}
+          <div className="flex items-center justify-between rounded-lg bg-ink border border-line px-2.5 py-1.5 text-[10px] font-mono">
+            <span className="text-dune-400">Estimated size</span>
+            <span className="text-gold font-bold tabular-nums">
+              ~
+              {(() => {
+                const p = s.settings.exportBitratePreset ?? "balanced";
+                const vBps =
+                  p === "draft"
+                    ? 4_000_000
+                    : p === "high"
+                      ? 14_000_000
+                      : p === "master"
+                        ? 22_000_000
+                        : p === "custom"
+                          ? (s.settings.exportCustomBitrateMbps ?? 8) * 1_000_000
+                          : 8_000_000;
+                const aBps = (s.settings.exportAudioBitrateKbps ?? 192) * 1000;
+                const mb = ((vBps + aBps) * Math.max(0, outputSec)) / 8 / (1024 * 1024);
+                return mb < 1 ? `${mb.toFixed(1)} MB` : `${Math.round(mb)} MB`;
+              })()}
+            </span>
+          </div>
+        </div>
 
         <label className="flex items-center gap-2.5 text-xs text-dune-300 mb-2 cursor-pointer">
           <input
@@ -2494,7 +2656,7 @@ function StepExport() {
             <div className="flex items-center justify-between mb-1">
               <div className="text-sm font-bold text-keep">Export complete</div>
               <span className="text-[10px] font-mono text-dune-400">
-                {s.exportResult.engine === "webcodecs" ? "WebCodecs" : "ffmpeg"}
+                {s.exportResult.engine === "webcodecs" ? s.exportResult.encoderLabel || "WebCodecs" : "ffmpeg"}
                 {s.exportResult.usedOpfs ? " · OPFS" : ""}
               </span>
             </div>

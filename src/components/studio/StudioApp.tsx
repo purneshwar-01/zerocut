@@ -226,7 +226,7 @@ export interface StudioState {
   autosaveStatus: "saved" | "unsaved" | "saving";
   toast: string;
   exporting: { active: boolean; pct: number; stage: string; logs: string[]; engine?: "webcodecs" | "ffmpeg" };
-  exportResult: { url: string; name: string; size: number; engine?: "webcodecs" | "ffmpeg"; usedOpfs?: boolean } | null;
+  exportResult: { url: string; name: string; size: number; engine?: "webcodecs" | "ffmpeg"; usedOpfs?: boolean; encoderLabel?: string } | null;
   exportFallbackError: string | null;
   deviceProfile: DeviceProfile;
   customMusicName: string | null;
@@ -1267,6 +1267,7 @@ export default function StudioApp() {
     try {
       let outBlob: Blob;
       let usedOpfs = false;
+      let encoderLabel: string | undefined;
       let finalEngine: "webcodecs" | "ffmpeg" = engine;
 
       if (useWebCodecs) {
@@ -1306,6 +1307,7 @@ export default function StudioApp() {
           );
           outBlob = res.blob;
           usedOpfs = res.usedOpfs;
+          encoderLabel = res.encoderLabel;
           finalEngine = "webcodecs";
         } catch (err) {
           if ((err as Error).name === "AbortError") throw err;
@@ -1353,7 +1355,7 @@ export default function StudioApp() {
       setS((prev) => ({
         ...prev,
         exporting: { active: false, pct: 100, stage: "", logs: prev.exporting.logs, engine: finalEngine },
-        exportResult: { url, name: `${s.name}_cut.mp4`, size: outBlob.size, engine: finalEngine, usedOpfs },
+        exportResult: { url, name: `${s.name}_cut.mp4`, size: outBlob.size, engine: finalEngine, usedOpfs, encoderLabel },
         exportFallbackError: null,
       }));
       showToast(`Export finished (${finalEngine === "webcodecs" ? "WebCodecs MP4" : "ffmpeg.wasm"})`);

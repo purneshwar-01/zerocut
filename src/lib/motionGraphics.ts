@@ -1278,8 +1278,9 @@ function drawSpotlightCutout(
 
   const hasCutout = Boolean(personCutout && personCutout.width > 0 && personCutout.height > 0);
   if (hasCutout && personCutout) {
-    const slotW = isVertical ? w * 0.86 : w * 0.44;
-    const slotH = isVertical ? h * 0.58 : h * 0.94;
+    // Slightly larger studio-poster cutout (~56–60% vertical height, crisp grounding shadow + rim)
+    const slotW = isVertical ? w * 0.9 : w * 0.48;
+    const slotH = isVertical ? h * 0.62 : h * 0.96;
     const srcRatio = personCutout.width / Math.max(1, personCutout.height);
     let dw = slotW;
     let dh = dw / srcRatio;
@@ -1287,26 +1288,35 @@ function drawSpotlightCutout(
       dh = slotH;
       dw = dh * srcRatio;
     }
-    const targetX = isVertical ? (w - dw) / 2 : w * 0.02 + (slotW - dw) / 2;
-    const drawX = targetX - (1 - slide) * w * 0.1;
+    const targetX = isVertical ? (w - dw) / 2 : w * 0.015 + (slotW - dw) / 2;
+    const drawX = targetX - (1 - slide) * w * 0.08;
     const drawY = h - dh;
 
+    // Soft elliptical grounding shadow behind cutout base
     ctx.save();
-    // Subtle soft accent rim glow + editorial drop shadow behind the clean cutout
-    ctx.shadowColor = hexToRgba(theme.accent.startsWith("#") ? theme.accent : "#38BDF8", theme.isLight ? 0.24 : 0.34);
-    ctx.shadowBlur = Math.max(18, Math.round(minD * 0.055));
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 0;
+    ctx.fillStyle = theme.isLight ? "rgba(17, 17, 17, 0.14)" : "rgba(0, 0, 0, 0.5)";
+    ctx.beginPath();
+    ctx.ellipse(drawX + dw * 0.5, h - 2, dw * 0.38, Math.max(8, dh * 0.04), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    // Crisp thin editorial rim outline so hair & shirt edges read razor-sharp
+    ctx.shadowColor = theme.isLight ? "rgba(255, 255, 255, 0.85)" : hexToRgba(theme.accent.startsWith("#") ? theme.accent : "#38BDF8", 0.55);
+    ctx.shadowBlur = Math.max(6, Math.round(minD * 0.018));
+    ctx.shadowOffsetX = -2;
+    ctx.shadowOffsetY = -1;
     ctx.drawImage(personCutout, drawX, drawY, dw, dh);
+    // Soft ambient studio depth shadow
     ctx.shadowColor = theme.shadow;
-    ctx.shadowBlur = Math.max(14, Math.round(minD * 0.045));
-    ctx.shadowOffsetX = 6;
+    ctx.shadowBlur = Math.max(16, Math.round(minD * 0.05));
+    ctx.shadowOffsetX = 8;
     ctx.shadowOffsetY = 4;
     ctx.drawImage(personCutout, drawX, drawY, dw, dh);
     ctx.restore();
   }
 
-  const textX = hasCutout && !isVertical ? w * 0.47 : w / 2;
+  const textX = hasCutout && !isVertical ? w * 0.49 : w / 2;
   const textAlign: CanvasTextAlign = hasCutout && !isVertical ? "left" : "center";
   const maxTW = hasCutout && !isVertical ? w * 0.46 : w * 0.84;
   const baseY = hasCutout && isVertical ? h * 0.22 : h * 0.47;

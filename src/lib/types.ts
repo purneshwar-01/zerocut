@@ -72,7 +72,10 @@ export type CaptionTemplateId =
   | "whisper_minimal"
   | "news_contrast"
   | "depth_behind"
-  | "kinetic_stage";
+  | "kinetic_stage"
+  | "editorial_hierarchy"
+  | "luxury_serif_stack"
+  | "viral_impact_mix";
 
 export type CaptionAnimationStyle =
   | "spring_pop"
@@ -336,6 +339,12 @@ export type PresetVibeId =
 export type BrandFontWeight = "normal" | "bold" | "black";
 export type MusicTrackId = "none" | "lofi" | "upbeat" | "podcast" | "ad_pulse" | "custom";
 
+export type ExportResolution = "480p" | "720p" | "1080p" | "4k";
+export type ExportFps = 24 | 30 | 60;
+export type ExportBitratePreset = "draft" | "balanced" | "high" | "master" | "custom";
+export type ExportAudioBitrate = 128 | 192 | 256;
+export type ExportEncoderMode = "auto" | "software" | "hardware";
+
 export interface Settings {
   // silence detection
   presetVibe?: PresetVibeId;
@@ -380,6 +389,12 @@ export interface Settings {
   fastMode: boolean;
   burnCaptions: boolean;
   highlightSeconds: number;
+  exportResolution?: ExportResolution;
+  exportFps?: ExportFps;
+  exportBitratePreset?: ExportBitratePreset;
+  exportCustomBitrateMbps?: number;
+  exportAudioBitrateKbps?: ExportAudioBitrate;
+  exportEncoderMode?: ExportEncoderMode;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -419,6 +434,12 @@ export const DEFAULT_SETTINGS: Settings = {
   fastMode: false,
   burnCaptions: true,
   highlightSeconds: 30,
+  exportResolution: "1080p",
+  exportFps: 30,
+  exportBitratePreset: "balanced",
+  exportCustomBitrateMbps: 8,
+  exportAudioBitrateKbps: 192,
+  exportEncoderMode: "auto",
 };
 
 export interface AudioAnalysis {

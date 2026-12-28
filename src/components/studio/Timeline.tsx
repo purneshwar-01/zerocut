@@ -20,6 +20,17 @@ import { MUSIC_TRACKS } from "@/lib/audioStudio";
 import { getMotionCatalogEntry } from "@/lib/motionGraphics";
 import { getProxiedBrollUrl, searchBrollStock } from "@/lib/aiClient";
 
+// Single source-of-truth pixel heights shared by left labels AND right scrollable track lanes
+const TRACK_H = {
+  ruler: 24,
+  video: 44,
+  cam: 30,
+  broll: 32,
+  motion: 32,
+  caps: 30,
+  audio: 30,
+} as const;
+
 export default function Timeline() {
   const {
     s,
@@ -526,28 +537,28 @@ export default function Timeline() {
         </div>
       )}
 
-      {/* Multi-Track Scrollable Timeline */}
+      {/* Multi-Track Scrollable Timeline (pixel-locked shared heights) */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Track Labels Column */}
         <div className="w-16 shrink-0 border-r border-line bg-ink/80 flex flex-col text-[9px] font-mono uppercase tracking-wider text-dune-500">
-          <div className="h-6 border-b border-line/60 flex items-center justify-center">Time</div>
-          <div className="h-[46px] border-b border-line/60 flex flex-col items-center justify-center gap-0.5 text-dune-300">
+          <div style={{ height: TRACK_H.ruler }} className="box-border shrink-0 border-b border-line flex items-center justify-center">Time</div>
+          <div style={{ height: TRACK_H.video }} className="box-border shrink-0 border-b border-line/60 flex flex-col items-center justify-center gap-0.5 text-dune-300">
             <span>Video</span>
             <span className="text-[8px] text-gold">◆ Zoom</span>
           </div>
-          <div className="h-[24px] border-b border-line/60 flex items-center justify-center text-keep font-bold">
+          <div style={{ height: TRACK_H.cam }} className="box-border shrink-0 border-b border-line/60 flex items-center justify-center text-keep font-bold">
             CAM
           </div>
-          <div className="h-[24px] border-b border-line/60 flex items-center justify-center text-gold font-bold">
+          <div style={{ height: TRACK_H.broll }} className="box-border shrink-0 border-b border-line/60 flex items-center justify-center text-gold font-bold">
             B-ROLL
           </div>
-          <div className="h-[24px] border-b border-line/60 flex items-center justify-center text-accent font-bold">
+          <div style={{ height: TRACK_H.motion }} className="box-border shrink-0 border-b border-line/60 flex items-center justify-center text-accent font-bold">
             MOTION
           </div>
-          <div className="h-[24px] border-b border-line/60 flex items-center justify-center text-dune-300">
+          <div style={{ height: TRACK_H.caps }} className="box-border shrink-0 border-b border-line/60 flex items-center justify-center text-dune-300">
             Caps
           </div>
-          <div className="h-[24px] flex items-center justify-center text-keep">
+          <div style={{ height: TRACK_H.audio }} className="box-border shrink-0 border-b border-line/60 flex items-center justify-center text-keep">
             Audio
           </div>
         </div>
@@ -570,7 +581,8 @@ export default function Timeline() {
               aria-valuemin={0}
               aria-valuemax={Math.round(s.duration)}
               aria-valuenow={Math.round(s.currentTime)}
-              className="relative h-6 border-b border-line bg-panel cursor-ew-resize"
+              style={{ height: TRACK_H.ruler }}
+              className="relative box-border shrink-0 border-b border-line bg-panel cursor-ew-resize"
             >
               {ticks.map((t, i) => (
                 <div
@@ -589,7 +601,8 @@ export default function Timeline() {
               onPointerMove={onTrack1PointerMove}
               onPointerUp={onTrack1PointerUp}
               onDoubleClick={onTrack1DoubleClick}
-              className={`relative h-[46px] border-b border-line/60 ${
+              style={{ height: TRACK_H.video }}
+              className={`relative box-border shrink-0 border-b border-line/60 ${
                 s.timelineTool === "cut" ? "cursor-crosshair" : "cursor-ew-resize"
               }`}
             >
@@ -639,7 +652,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 2: CAM Virtual Angle blocks (emerald #43a55c) */}
-            <div className="relative h-[24px] border-b border-line/60 bg-panel/30">
+            <div style={{ height: TRACK_H.cam }} className="relative box-border shrink-0 border-b border-line/60 bg-panel/30">
               {s.cameraSegments.map((c) => {
                 const left = pct(c.start);
                 const width = Math.max(1.5, pct(c.end) - left);
@@ -722,7 +735,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 3: B-ROLL blocks in warm gold #e8a33d */}
-            <div className="relative h-[24px] border-b border-line/60 bg-panel/30">
+            <div style={{ height: TRACK_H.broll }} className="relative box-border shrink-0 border-b border-line/60 bg-panel/30">
               {s.brollClips.map((b) => {
                 const left = pct(b.start);
                 const width = Math.max(1.2, pct(b.end) - left);
@@ -758,7 +771,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 3: MOTION blocks (click to select, drag body to move, drag edges to trim) */}
-            <div className="relative h-[24px] border-b border-line/60 bg-panel/25">
+            <div style={{ height: TRACK_H.motion }} className="relative box-border shrink-0 border-b border-line/60 bg-panel/25">
               {s.motionGraphics.map((m) => {
                 const left = pct(m.start);
                 const width = Math.max(1.8, pct(m.end) - left);
@@ -837,7 +850,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 4: Captions */}
-            <div className="relative h-[24px] border-b border-line/60 bg-panel/40">
+            <div style={{ height: TRACK_H.caps }} className="relative box-border shrink-0 border-b border-line/60 bg-panel/40">
               {s.captions.map((c) => {
                 const left = pct(c.start);
                 const width = Math.max(0.6, pct(c.end) - left);
@@ -866,7 +879,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 5: Audio Music Bed + SFX Ticks */}
-            <div className="relative h-[24px] bg-panel/25">
+            <div style={{ height: TRACK_H.audio }} className="relative box-border shrink-0 border-b border-line/60 bg-panel/25">
               {s.settings.musicTrackId !== "none" && s.duration > 0 && (
                 <div className="absolute inset-x-0 top-1.5 bottom-1.5 rounded bg-keep/25 border border-keep/60 px-2 flex items-center text-[9px] font-mono text-keep truncate pointer-events-none">
                   ♪ {activeMusic?.label ?? "Music"} ({Math.round(s.settings.musicVolume * 100)}%{s.settings.autoDucking ? " · -22dB duck" : ""})

@@ -22,6 +22,7 @@ import type {
   CaptionAnimationStyle,
   CaptionCue,
   CaptionTemplateId,
+  ExportEncoderMode,
   FaceProfile,
   KeepSegment,
   MotionGraphicItem,
@@ -79,6 +80,7 @@ export interface WebCodecsExportResult {
   width: number;
   height: number;
   durationSec: number;
+  encoderLabel?: string;
 }
 
 export class WebCodecsMidExportError extends Error {
@@ -89,12 +91,89 @@ export class WebCodecsMidExportError extends Error {
 }
 
 const H264_CANDIDATES = [
+  "avc1.640033", // High Profile Level 5.1
   "avc1.640028", // High Profile Level 4.0
+  "avc1.4d002a", // Main Profile Level 4.2
   "avc1.4d0028", // Main Profile Level 4.0
-  "avc1.42001f", // Baseline Profile Level 3.1
+  "avc1.42e01f", // Constrained Baseline Level 3.1
+  "avc1.42001f", // Baseline Level 3.1
 ];
 
 const SEEK_TIMEOUT_MS = 1500;
+
+export function resolveVideoBitrateBps(settings: Settings): number {
+  const preset = settings.exportBitratePreset ?? "balanced";
+  if (preset === "draft") return 4_000_000;
+  if (preset === "high") return 14_000_000;
+  if (preset === "master") return 22_000_000;
+  if (preset === "custom") {
+    const mbps = Math.max(2, Math.min(40, settings.exportCustomBitrateMbps ?? 8));
+    return Math.round(mbps * 1_000_000);
+  }
+  return 8_000_000;
+}
+
+export function resolveResolutionMaxEdge(res: Settings["exportResolution"], fallbackMaxEdge: number): number {
+  if (res === "480p") return 854;
+  if (res === "720p") return 1280;
+  if (res === "1080p") return 1920;
+  if (res === "4k") return 3840;
+  return fallbackMaxEdge;
+}
+
+export interface PickedEncoderConfig {
+  config: VideoEncoderConfig;
+  label: string;
+}
+
+function accelerationOrder(mode: ExportEncoderMode): HardwareAcceleration[] {
+  if (mode === "software") return ["prefer-software", "no-preference"];
+  if (mode === "hardware") return ["prefer-hardware", "no-preference"];
+  return ["prefer-hardware", "no-preference", "prefer-software"];
+}
+
+export async function pickSupportedVideoEncoderConfig(
+  width: number,
+  height: number,
+  framerate: number,
+  bitrate: number,
+  mode: ExportEncoderMode = "auto"
+): Promise<PickedEncoderConfig | null> {
+  const evenW = Math.max(2, Math.floor(width / 2) * 2);
+  const evenH = Math.max(2, Math.floor(height / 2) * 2);
+  const accels = accelerationOrder(mode);
+
+  for (const hardwareAcceleration of accels) {
+    for (const codec of H264_CANDIDATES) {
+      const candidate: VideoEncoderConfig = {
+        codec,
+        width: evenW,
+        height: evenH,
+        framerate,
+        bitrate,
+        hardwareAcceleration,
+      };
+      try {
+        const check = await VideoEncoder.isConfigSupported(candidate);
+        if (check.supported) {
+          const hwTag =
+            hardwareAcceleration === "prefer-hardware"
+              ? "HW"
+              : hardwareAcceleration === "prefer-software"
+                ? "SW"
+                : "Auto";
+          return {
+            config: check.config ?? candidate,
+            label: `${codec} (${hwTag})`,
+          };
+        }
+      } catch {
+        /* try next codec/accel combination */
+      }
+    }
+  }
+  return null;
+}
 
 export async function isWebCodecsExportSupported(): Promise<boolean> {
   if (
@@ -106,48 +185,18 @@ export async function isWebCodecsExportSupported(): Promise<boolean> {
     return false;
   }
   try {
-    const vSupport = await pickVideoCodec(1280, 720, 30, 4_000_000);
+    const vSupport = await pickSupportedVideoEncoderConfig(1280, 720, 30, 8_000_000, "auto");
     if (!vSupport) return false;
     const aSupport = await AudioEncoder.isConfigSupported({
       codec: "mp4a.40.2",
       numberOfChannels: 2,
       sampleRate: 48000,
-      bitrate: 128_000,
+      bitrate: 192_000,
     });
     return aSupport.supported === true;
   } catch {
     return false;
   }
-}
-
-async function pickVideoCodec(
-  width: number,
-  height: number,
-  framerate: number,
-  bitrate: number
-): Promise<string | null> {
-  for (const codec of H264_CANDIDATES) {
-    try {
-      const check = await VideoEncoder.isConfigSupported({
-        codec,
-        width,
-        height,
-        framerate,
-        bitrate,
-      });
-      if (check.supported) return codec;
-    } catch {
-      /* try next profile */
-    }
-  }
-  return null;
-}
-
-function crfToBitrate(crf: number, w: number, h: number): number {
-  const pixels = w * h;
-  const t = Math.max(0, Math.min(1, (crf - 18) / 12));
-  const bpp = 0.14 - t * 0.095;
-  return Math.round(Math.max(800_000, Math.min(16_000_000, pixels * 30 * bpp)));
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -325,8 +374,11 @@ export async function exportWithWebCodecs(
   opts: WebCodecsExportOptions,
   onProgress?: (pct: number, stage: string) => void
 ): Promise<WebCodecsExportResult> {
-  const fps = opts.fps ?? 30;
-  const maxEdge = opts.maxEdge ?? 1280;
+  const fps = opts.settings.exportFps ?? opts.fps ?? 30;
+  const desiredEdge = resolveResolutionMaxEdge(opts.settings.exportResolution, opts.maxEdge ?? 1920);
+  const maxEdge = opts.maxEdge ? Math.min(opts.maxEdge, desiredEdge) : desiredEdge;
+  const encoderMode: ExportEncoderMode = opts.settings.exportEncoderMode ?? "auto";
+  const audioBitrateBps = (opts.settings.exportAudioBitrateKbps ?? 192) * 1000;
   const keeps = opts.keeps.filter((k) => k.end - k.start > 0.02);
   if (!keeps.length) throw new Error("Nothing to export — all segments are cut");
 
@@ -360,17 +412,22 @@ export async function exportWithWebCodecs(
     if (!clampedKeeps.length) throw new Error("Nothing to export — kept segments fall outside video duration");
     keeps.length = 0;
     keeps.push(...clampedKeeps);
-    const { w: outW, h: outH } = getOutputDims(
+    const rawDims = getOutputDims(
       video.videoWidth,
       video.videoHeight,
       opts.settings.ratio,
       maxEdge
     );
-    const bitrate = crfToBitrate(opts.settings.crf, outW, outH);
-    const videoCodec = await pickVideoCodec(outW, outH, fps, bitrate);
-    if (!videoCodec) {
-      throw new WebCodecsMidExportError("Hardware H.264 WebCodecs profile unavailable on this device.");
+    const outW = Math.max(2, Math.floor(rawDims.w / 2) * 2);
+    const outH = Math.max(2, Math.floor(rawDims.h / 2) * 2);
+    const bitrate = resolveVideoBitrateBps(opts.settings);
+    const pickedEncoder = await pickSupportedVideoEncoderConfig(outW, outH, fps, bitrate, encoderMode);
+    if (!pickedEncoder) {
+      throw new WebCodecsMidExportError(
+        `No supported H.264 WebCodecs profile found for ${outW}×${outH} @ ${fps}fps (${encoderMode}). Try 720p/1080p or FFmpeg fallback.`
+      );
     }
+    onProgress?.(3, `Encoder ready: ${pickedEncoder.label} · ${outW}×${outH} @ ${fps}fps`);
 
     const keepsDur = getOutputDuration(keeps);
     const frameDurUs = Math.round(1_000_000 / fps);
@@ -455,13 +512,7 @@ export async function exportWithWebCodecs(
         );
       },
     });
-    videoEncoder.configure({
-      codec: videoCodec,
-      width: outW,
-      height: outH,
-      bitrate,
-      framerate: fps,
-    });
+    videoEncoder.configure(pickedEncoder.config);
 
     if (mixedAudio) {
       audioEncoder = new AudioEncoder({
@@ -476,7 +527,7 @@ export async function exportWithWebCodecs(
         codec: "mp4a.40.2",
         numberOfChannels: 2,
         sampleRate: mixedAudio.sampleRate,
-        bitrate: 128_000,
+        bitrate: audioBitrateBps,
       });
     }
 
@@ -672,6 +723,7 @@ export async function exportWithWebCodecs(
       width: outW,
       height: outH,
       durationSec: exactDurationSec,
+      encoderLabel: pickedEncoder.label,
     };
   } finally {
     // Strict RAM cleanup so 3+ consecutive exports never leak memory

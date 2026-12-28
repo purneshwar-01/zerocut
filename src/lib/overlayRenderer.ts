@@ -792,6 +792,119 @@ export function renderCaptionTemplateOnCanvas(
     return;
   }
 
+  // 3 new "Small-Small-BIG" mixed-hierarchy templates
+  if (
+    tpl === "editorial_hierarchy" ||
+    tpl === "luxury_serif_stack" ||
+    tpl === "viral_impact_mix"
+  ) {
+    const heroIdx = (() => {
+      const pIdx = displayWords.findIndex((w) => w.power);
+      if (pIdx >= 0) return pIdx;
+      const aIdx = Math.min(displayWords.length - 1, Math.max(0, p.activeWordIndex));
+      return aIdx;
+    })();
+    const heroWordRaw = displayWords[heroIdx]?.word ?? "";
+    const leadWords = displayWords.slice(0, heroIdx).map((w) => w.word).join(" ");
+    const tailWords = displayWords.slice(heroIdx + 1).map((w) => w.word).join(" ");
+
+    const heroBaseFs = Math.round(
+      fontSize * (tpl === "viral_impact_mix" ? 1.56 : tpl === "editorial_hierarchy" ? 1.48 : 1.42)
+    );
+    const smallFs = Math.max(10, Math.round(fontSize * 0.62));
+    const heroDisplay =
+      tpl === "luxury_serif_stack" ? heroWordRaw : heroWordRaw.toUpperCase();
+    const heroFontSpec = (fs: number) =>
+      tpl === "luxury_serif_stack"
+        ? `italic 700 ${fs}px "Georgia", "Times New Roman", "Noto Sans Devanagari", serif`
+        : tpl === "editorial_hierarchy"
+          ? `900 ${fs}px "Bricolage Grotesque", "Inter", "Noto Sans Devanagari", sans-serif`
+          : `900 ${fs}px "Inter", "Noto Sans Devanagari", system-ui, sans-serif`;
+
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.globalAlpha = cueFade;
+
+    const cx = outW * anchor.x;
+    const cy = outH * anchor.y;
+
+    // Fit hero word cleanly inside safe width
+    ctx.font = heroFontSpec(heroBaseFs);
+    const maxHeroW = outW * (p.ratio === "9:16" ? 0.86 : 0.84);
+    const heroFs =
+      ctx.measureText(heroDisplay).width > maxHeroW
+        ? Math.max(16, Math.floor((heroBaseFs * maxHeroW) / ctx.measureText(heroDisplay).width))
+        : heroBaseFs;
+
+    const heroY = cy + (leadWords ? smallFs * 0.34 : 0) - (tailWords ? smallFs * 0.24 : 0);
+
+    // Top small context line (muted tracked sans)
+    if (leadWords) {
+      const leadText = tpl === "luxury_serif_stack" ? leadWords.toUpperCase() : leadWords;
+      ctx.font = `${tpl === "luxury_serif_stack" ? "500" : "600"} ${smallFs}px ${family}`;
+      ctx.fillStyle = tpl === "editorial_hierarchy" ? "rgba(250, 247, 238, 0.82)" : "rgba(250, 247, 238, 0.88)";
+      ctx.shadowColor = "rgba(0,0,0,0.85)";
+      ctx.shadowBlur = Math.max(4, smallFs * 0.24);
+      ctx.shadowOffsetY = 1.5;
+      ctx.fillText(leadText, cx, heroY - heroFs * 0.56 - smallFs * 0.42);
+    }
+
+    // Center MASSIVE hero emphasis word
+    const pop = animStyle === "kinetic_slam" ? 1.3 - 0.3 * wordEase : 0.9 + 0.1 * springIn(p.wordElapsed, 0.28);
+    ctx.save();
+    ctx.translate(cx, heroY);
+    ctx.scale(pop, pop);
+    ctx.font = heroFontSpec(heroFs);
+    if (tpl === "viral_impact_mix") {
+      ctx.lineJoin = "round";
+      ctx.lineWidth = Math.max(3.5, heroFs * 0.12);
+      ctx.strokeStyle = "#171410";
+      ctx.shadowColor = "rgba(0,0,0,0.8)";
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 2;
+      ctx.shadowOffsetY = 4;
+      ctx.strokeText(heroDisplay, 0, 0);
+      ctx.fillStyle = accent;
+      ctx.fillText(heroDisplay, 0, 0);
+    } else if (tpl === "luxury_serif_stack") {
+      ctx.shadowColor = "rgba(0,0,0,0.78)";
+      ctx.shadowBlur = Math.max(6, heroFs * 0.22);
+      ctx.shadowOffsetY = 3;
+      ctx.fillStyle = "#faf7ee";
+      ctx.fillText(heroDisplay, 0, 0);
+      // Subtle hairline rule below luxury serif word
+      const hw = Math.min(outW * 0.4, ctx.measureText(heroDisplay).width * 0.55);
+      ctx.fillStyle = "#e8a33d";
+      ctx.fillRect(-hw / 2, heroFs * 0.48, hw, Math.max(1.5, heroFs * 0.045));
+    } else {
+      // editorial_hierarchy
+      ctx.lineJoin = "round";
+      ctx.lineWidth = Math.max(3, heroFs * 0.09);
+      ctx.strokeStyle = "rgba(17,14,10,0.9)";
+      ctx.shadowColor = "rgba(0,0,0,0.72)";
+      ctx.shadowBlur = Math.max(5, heroFs * 0.18);
+      ctx.shadowOffsetY = 3;
+      ctx.strokeText(heroDisplay, 0, 0);
+      ctx.fillStyle = p.activeWordIndex === heroIdx ? accent : "#f4e84a";
+      ctx.fillText(heroDisplay, 0, 0);
+    }
+    ctx.restore();
+
+    // Optional trailing small context word(s)
+    if (tailWords) {
+      ctx.font = `600 ${smallFs}px ${family}`;
+      ctx.fillStyle = "rgba(250, 247, 238, 0.85)";
+      ctx.shadowColor = "rgba(0,0,0,0.85)";
+      ctx.shadowBlur = Math.max(4, smallFs * 0.24);
+      ctx.shadowOffsetY = 1.5;
+      ctx.fillText(tailWords, cx, heroY + heroFs * 0.56 + smallFs * 0.42);
+    }
+
+    ctx.restore();
+    return;
+  }
+
   // Measure each word with its template-specific font so wrapping & centering match perfectly
   const fontFor = (power: boolean, active: boolean): string => {
     if (tpl === "kinetic_split" && power) {
@@ -811,12 +924,23 @@ export function renderCaptionTemplateOnCanvas(
   ctx.textAlign = "left";
   if (tpl === "docu_lower") ctx.globalAlpha = cueFade;
 
-  // Build wrapped lines respecting per-word font widths
+  // Explicitly measure base space width (prevents COMPANYEPICRON / SALESFORCEECOSYSTEM collisions)
+  ctx.font = `${baseWeight} ${fontSize}px ${family}`;
+  const spaceW = Math.max(ctx.measureText(" ").width * 1.15, fontSize * 0.34);
+
+  // Build wrapped lines respecting per-word font widths + generous scale/stroke clearance
   const measured = displayWords.map((dw, idx) => {
     const isActive = idx === p.activeWordIndex;
     const f = fontFor(dw.power, isActive);
     ctx.font = f;
-    const extraPad = tpl === "news_contrast" && dw.power ? fontSize * 0.34 : 0;
+    const extraPad =
+      tpl === "news_contrast" && dw.power
+        ? fontSize * 0.36
+        : tpl === "hormozi_punch" || tpl === "kinetic_split"
+          ? fontSize * 0.1
+          : dw.power || isActive
+            ? fontSize * 0.06
+            : 0;
     return {
       ...dw,
       idx,
@@ -826,8 +950,6 @@ export function renderCaptionTemplateOnCanvas(
       padX: extraPad / 2,
     };
   });
-
-  const spaceW = fontSize * 0.3;
   const lines: Array<{ items: typeof measured; width: number }> = [];
   let cur: typeof measured = [];
   let curW = 0;

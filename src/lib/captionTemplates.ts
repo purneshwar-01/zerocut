@@ -109,6 +109,30 @@ export const CAPTION_TEMPLATES: CaptionTemplateMeta[] = [
     sampleWords: ["Your", "NEXT", "big", "break"],
     sampleEmphasis: ["next"],
   },
+  {
+    id: "editorial_hierarchy",
+    name: "Editorial Stack",
+    tagline: "Small lead words + HUGE hero word",
+    bestFor: "Talking-Head",
+    sampleWords: ["This", "changed", "EVERYTHING", "today"],
+    sampleEmphasis: ["everything"],
+  },
+  {
+    id: "luxury_serif_stack",
+    name: "Luxury Serif",
+    tagline: "Tracked sans + bold italic hero",
+    bestFor: "Founders & Essays",
+    sampleWords: ["Taste", "beats", "volume", "always"],
+    sampleEmphasis: ["volume"],
+  },
+  {
+    id: "viral_impact_mix",
+    name: "Viral Impact",
+    tagline: "Small crisp lead + giant snap pop",
+    bestFor: "Reels / Shorts",
+    sampleWords: ["We", "scaled", "10X", "faster"],
+    sampleEmphasis: ["10x"],
+  },
 ];
 
 export function getCaptionTemplate(id: CaptionTemplateId | undefined): CaptionTemplateMeta {
