@@ -921,10 +921,11 @@ function getVibeGuidance(vibe: DirectorVibe): string {
 function getCaptionLanguageRules(captionLanguage: CaptionLanguage, detectedLanguage?: string): string {
   switch (captionLanguage) {
     case "hinglish":
-      return `CAPTION LANGUAGE LOCK (HINGLISH):
-- Output captions, hook_text, and normalizedWords in NATURAL ROMANIZED HINGLISH (Latin script) preserving the EXACT spoken Hindi + English words.
-- NEVER translate Hindi words into English! Keep words like "bhai", "dekho", "matlab", "ekdum", "yaar" in Romanized Hindi.
-- If the transcript contains Devanagari words, include them in "normalizedWords" with their exact 0-based [#index] and clean Romanized Hinglish text.`;
+      return `CAPTION LANGUAGE LOCK (HINGLISH — STRICT):
+- Output captions, hook_text, and normalizedWords STRICTLY in NATURAL ROMANIZED HINGLISH (Latin script) preserving the EXACT spoken Hindi + English words (e.g., "Aap kaun hain aur kya karte hain? Main ek startup founder hoon.").
+- NEVER translate Hindi speech into pure English! Keep Hindi words like "aap", "kaun", "hain", "aur", "kya", "main", "ek", "yeh", "bhai", "dekho", "matlab", "ekdum", "yaar" in Romanized Hindi.
+- NEVER output Devanagari script when Hinglish is selected.
+- If the transcript contains Devanagari words or translated English phrases, include clean Romanized Hinglish replacements in "normalizedWords" with their exact 0-based [#index] values.`;
     case "hi":
       return `CAPTION LANGUAGE LOCK (HINDI):
 - Output captions, hook_text, and normalizedWords in clean Devanagari script matching the spoken Hindi.
@@ -1088,8 +1089,11 @@ async function runGroqWhisper(
   } else if (captionLanguage === "hi") {
     form.append("language", "hi");
   } else if (captionLanguage === "hinglish") {
-    // Omit language so Whisper doesn't force English translation; guide Romanized Hinglish via prompt.
-    form.append("prompt", "Hinglish conversation, jaise bhai dekho ye video ekdum clean hai.");
+    // Omit language so Whisper doesn't force English translation; strongly guide Romanized Hinglish via prompt.
+    form.append(
+      "prompt",
+      "Aap kaun hain aur kya karte hain? Main ek startup founder hoon, yeh mera product hai."
+    );
   } else if (legacyLanguage && legacyLanguage !== "auto") {
     form.append("language", legacyLanguage);
   }

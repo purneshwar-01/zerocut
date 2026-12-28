@@ -106,6 +106,7 @@ export interface MotionGraphicItem {
   items?: Array<{ label: string; value?: string }>;
   position?: "top" | "center" | "bottom" | "overlay";
   displayMode?: MotionDisplayMode;
+  focusSide?: "left" | "right" | "center";
   x?: number; // optional normalized 0..1 drag override
   y?: number; // optional normalized 0..1 drag override
 }

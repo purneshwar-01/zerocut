@@ -4,15 +4,18 @@
    - Graceful offline/WASM fallback (never blocks AI Auto-Edit)
    - Mathematically zero black edges for both 16:9 and 9:16 targets */
 
-import { FilesetResolver, FaceLandmarker } from "@mediapipe/tasks-vision";
-import type { CameraAngle, CameraSegment, FaceProfile } from "./types";
+import { FilesetResolver, FaceDetector, FaceLandmarker } from "@mediapipe/tasks-vision";
+import type { CameraAngle, CameraSegment, FaceProfile, VideoArchetype } from "./types";
 import { uid } from "./types";
 
 const MEDIAPIPE_WASM_URL =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm";
 const FACE_LANDMARKER_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+const FACE_DETECTOR_MODEL_URL =
+  "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
 
+const CLOSEUP_SCALE = 1.95;
 const MAX_SAMPLES = 140;
 const INFER_MAX_W = 320;
 const MIN_SHOT_HOLD_SEC = 2.8;
@@ -20,6 +23,7 @@ const WIDE_BREATHER_SEC = 18;
 const SEEK_TIMEOUT_MS = 1600;
 
 let landmarkerPromise: Promise<FaceLandmarker | null> | null = null;
+let detectorPromise: Promise<FaceDetector | null> | null = null;
 
 async function getFaceLandmarker(): Promise<FaceLandmarker | null> {
   if (landmarkerPromise) return landmarkerPromise;
@@ -32,6 +36,9 @@ async function getFaceLandmarker(): Promise<FaceLandmarker | null> {
         },
         outputFaceBlendshapes: true,
         numFaces: 2,
+        minFaceDetectionConfidence: 0.25,
+        minFacePresenceConfidence: 0.25,
+        minTrackingConfidence: 0.25,
         runningMode: "IMAGE",
       });
       return lm;
@@ -41,6 +48,26 @@ async function getFaceLandmarker(): Promise<FaceLandmarker | null> {
     }
   })();
   return landmarkerPromise;
+}
+
+async function getFaceDetector(): Promise<FaceDetector | null> {
+  if (detectorPromise) return detectorPromise;
+  detectorPromise = (async () => {
+    try {
+      const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
+      return await FaceDetector.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: FACE_DETECTOR_MODEL_URL,
+        },
+        minDetectionConfidence: 0.25,
+        runningMode: "IMAGE",
+      });
+    } catch (err) {
+      console.warn("[ZeroCut VirtualCam] FaceDetector fallback unavailable:", err);
+      return null;
+    }
+  })();
+  return detectorPromise;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -160,7 +187,8 @@ export async function analyzeVirtualCameras(
   videoUrl: string,
   durationSec: number,
   onProgress?: (pct: number, stage: string) => void,
-  transition: "cut" | "smooth" = "cut"
+  transition: "cut" | "smooth" = "cut",
+  archetypeHint?: VideoArchetype | null
 ): Promise<VirtualCamAnalysisResult> {
   const safeDur = Math.max(0.5, durationSec || 1);
   const fallback: VirtualCamAnalysisResult = {
@@ -172,8 +200,8 @@ export async function analyzeVirtualCameras(
   if (!videoUrl || typeof document === "undefined") return fallback;
 
   onProgress?.(5, "Loading speaker detector…");
-  const landmarker = await getFaceLandmarker();
-  if (!landmarker) return fallback;
+  const [landmarker, detector] = await Promise.all([getFaceLandmarker(), getFaceDetector()]);
+  if (!landmarker && !detector) return fallback;
 
   const video = document.createElement("video");
   video.muted = true;
@@ -209,17 +237,33 @@ export async function analyzeVirtualCameras(
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
       try {
-        const res = landmarker.detect(canvas);
-        const lms = res.faceLandmarks ?? [];
-        const bs = res.faceBlendshapes ?? [];
-        const faces = lms
-          .map((lm, idx) => {
-            const box = computeFaceBox(lm);
-            return { ...box, jaw: extractJawOpen(bs, idx) };
-          })
-          .sort((a, b) => a.cx - b.cx)
-          .slice(0, 2);
-        samples.push({ time: t, faces });
+        const faces: Array<{ cx: number; cy: number; h: number; jaw: number }> = [];
+        if (landmarker) {
+          const res = landmarker.detect(canvas);
+          const lms = res.faceLandmarks ?? [];
+          const bs = res.faceBlendshapes ?? [];
+          for (let idx = 0; idx < lms.length; idx++) {
+            const box = computeFaceBox(lms[idx]);
+            faces.push({ ...box, jaw: extractJawOpen(bs, idx) });
+          }
+        }
+        // Side-profile fallback: if FaceLandmarker found < 2 faces, run BlazeFace FaceDetector
+        if (faces.length < 2 && detector) {
+          const dRes = detector.detect(canvas);
+          const dets = dRes.detections ?? [];
+          for (const det of dets) {
+            const bb = det.boundingBox;
+            if (!bb) continue;
+            const cx = clamp((bb.originX + bb.width / 2) / canvas.width, 0.05, 0.95);
+            const cy = clamp((bb.originY + bb.height / 2) / canvas.height, 0.05, 0.95);
+            const h = Math.max(0.05, bb.height / canvas.height);
+            // Skip duplicates overlapping an already-landmarked face
+            if (faces.some((f) => Math.abs(f.cx - cx) < 0.14 && Math.abs(f.cy - cy) < 0.18)) continue;
+            faces.push({ cx, cy, h, jaw: 0 });
+          }
+        }
+        faces.sort((a, b) => a.cx - b.cx);
+        samples.push({ time: t, faces: faces.slice(0, 2) });
       } catch {
         // Skip single bad frame without failing scan
       }
@@ -239,17 +283,38 @@ export async function analyzeVirtualCameras(
 
     const twoFaceSamples = samples.filter((s) => s.faces.length >= 2);
     const twoFaceRatio = twoFaceSamples.length / samples.length;
+    const onePlusSamples = samples.filter((s) => s.faces.length >= 1);
+    const forceTwoSpeaker = archetypeHint === "podcast_interview" && onePlusSamples.length >= 2;
 
-    // Case A: 2-Speaker Interview / Podcast (>= 30% of frames show 2 faces)
-    if (twoFaceRatio >= 0.3 && twoFaceSamples.length >= 3) {
-      const leftXs = twoFaceSamples.map((s) => s.faces[0].cx);
-      const leftYs = twoFaceSamples.map((s) => s.faces[0].cy);
-      const rightXs = twoFaceSamples.map((s) => s.faces[1].cx);
-      const rightYs = twoFaceSamples.map((s) => s.faces[1].cy);
-
+    // Case A: 2-Speaker Interview / Podcast (>= 20% 2-face frames OR podcast_interview archetype with >=1 face)
+    if ((twoFaceRatio >= 0.2 && twoFaceSamples.length >= 2) || forceTwoSpeaker) {
       const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
-      const leftAnchor = { x: clamp(avg(leftXs), 0.12, 0.48), y: clamp(avg(leftYs) - 0.04, 0.18, 0.72), scale: 1.7 };
-      const rightAnchor = { x: clamp(avg(rightXs), 0.52, 0.88), y: clamp(avg(rightYs) - 0.04, 0.18, 0.72), scale: 1.7 };
+      let leftAnchor = { x: 0.28, y: 0.38, scale: CLOSEUP_SCALE };
+      let rightAnchor = { x: 0.72, y: 0.38, scale: CLOSEUP_SCALE };
+
+      if (twoFaceSamples.length >= 2) {
+        leftAnchor = {
+          x: clamp(avg(twoFaceSamples.map((s) => s.faces[0].cx)), 0.12, 0.48),
+          y: clamp(avg(twoFaceSamples.map((s) => s.faces[0].cy)) - 0.04, 0.18, 0.72),
+          scale: CLOSEUP_SCALE,
+        };
+        rightAnchor = {
+          x: clamp(avg(twoFaceSamples.map((s) => s.faces[1].cx)), 0.52, 0.88),
+          y: clamp(avg(twoFaceSamples.map((s) => s.faces[1].cy)) - 0.04, 0.18, 0.72),
+          scale: CLOSEUP_SCALE,
+        };
+      } else {
+        // Only 1 face visible (other speaker fully in profile): place detected face + mirrored opposite half
+        const fx = avg(onePlusSamples.map((s) => s.faces[0].cx));
+        const fy = clamp(avg(onePlusSamples.map((s) => s.faces[0].cy)) - 0.04, 0.18, 0.72);
+        if (fx < 0.5) {
+          leftAnchor = { x: clamp(fx, 0.12, 0.46), y: fy, scale: CLOSEUP_SCALE };
+          rightAnchor = { x: 0.72, y: 0.38, scale: CLOSEUP_SCALE };
+        } else {
+          leftAnchor = { x: 0.28, y: 0.38, scale: CLOSEUP_SCALE };
+          rightAnchor = { x: clamp(fx, 0.54, 0.88), y: fy, scale: CLOSEUP_SCALE };
+        }
+      }
       const splitX = (leftAnchor.x + rightAnchor.x) / 2;
 
       const faceProfile: FaceProfile = {

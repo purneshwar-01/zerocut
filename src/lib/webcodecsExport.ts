@@ -28,8 +28,13 @@ import type {
 } from "./types";
 import { decodeAudio } from "./audio";
 import { renderMixedAudio } from "./audioStudio";
-import { hasActiveSpotlightMotion } from "./motionGraphics";
-import { releaseSegmentationScratch, segmentPersonCutout } from "./personSegmentation";
+import { resolveMotionDisplayMode } from "./motionGraphics";
+import {
+  getSpeakerCropRectForSpotlight,
+  releaseSegmentationScratch,
+  segmentPersonCutout,
+  segmentSingleSpeakerFrozenCutout,
+} from "./personSegmentation";
 import { getCameraTransformAtTime } from "./virtualCam";
 import {
   buildZoomEvents,
@@ -341,6 +346,14 @@ export async function exportWithWebCodecs(
     await ensureDevanagariFont(allText);
 
     video = await loadVideoForExport(videoUrl);
+    const realVideoDur = isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+    // Clamp keeps strictly inside real <video> duration to guarantee zero black tail frames
+    const clampedKeeps = keeps
+      .map((k) => ({ start: Math.max(0, Math.min(realVideoDur, k.start)), end: Math.max(0, Math.min(realVideoDur, k.end)) }))
+      .filter((k) => k.end - k.start > 0.02);
+    if (!clampedKeeps.length) throw new Error("Nothing to export — kept segments fall outside video duration");
+    keeps.length = 0;
+    keeps.push(...clampedKeeps);
     const { w: outW, h: outH } = getOutputDims(
       video.videoWidth,
       video.videoHeight,
@@ -497,24 +510,44 @@ export async function exportWithWebCodecs(
         }
       }
 
-      const needsCutout =
-        (opts.cues.length > 0 && (opts.captionTemplateId ?? opts.settings.captionTemplateId) === "depth_behind") ||
-        hasActiveSpotlightMotion(opts.motionGraphics, sourceTime);
-      let segCrop: { sx: number; sy: number; sw: number; sh: number } | undefined;
-      if (needsCutout && opts.virtualCamEnabled && opts.cameraSegments?.length) {
-        const cam = getCameraTransformAtTime(
-          sourceTime,
-          opts.cameraSegments,
+      const activeSpotlight = opts.motionGraphics?.find(
+        (m) =>
+          sourceTime >= m.start &&
+          sourceTime <= m.end &&
+          resolveMotionDisplayMode(m) === "spotlight"
+      );
+      const needsDepthCutout =
+        opts.cues.length > 0 &&
+        (opts.captionTemplateId ?? opts.settings.captionTemplateId) === "depth_behind";
+
+      let personCutoutCanvas: HTMLCanvasElement | null = null;
+      if (activeSpotlight) {
+        const focusSide = activeSpotlight.focusSide ?? "left";
+        const speakerCrop = getSpeakerCropRectForSpotlight(
+          focusSide,
           video.videoWidth || outW,
-          video.videoHeight || outH,
-          outW,
-          outH
+          video.videoHeight || outH
         );
-        segCrop = { sx: cam.sx, sy: cam.sy, sw: cam.sw, sh: cam.sh };
+        personCutoutCanvas = await segmentSingleSpeakerFrozenCutout(
+          video,
+          speakerCrop,
+          `export-${activeSpotlight.id}`
+        );
+      } else if (needsDepthCutout) {
+        let segCrop: { sx: number; sy: number; sw: number; sh: number } | undefined;
+        if (opts.virtualCamEnabled && opts.cameraSegments?.length) {
+          const cam = getCameraTransformAtTime(
+            sourceTime,
+            opts.cameraSegments,
+            video.videoWidth || outW,
+            video.videoHeight || outH,
+            outW,
+            outH
+          );
+          segCrop = { sx: cam.sx, sy: cam.sy, sw: cam.sw, sh: cam.sh };
+        }
+        personCutoutCanvas = await segmentPersonCutout(video, outW, outH, segCrop);
       }
-      const personCutoutCanvas = needsCutout
-        ? await segmentPersonCutout(video, outW, outH, segCrop)
-        : null;
 
       renderVideoFrame(ctx, video, outW, outH, {
         sourceTime,

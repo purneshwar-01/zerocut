@@ -1116,56 +1116,74 @@ function drawSpotlightCutout(
   const isVertical = h > w;
 
   ctx.save();
-  // 1) Fade messy background into branded editorial stage
-  ctx.globalAlpha = fade * 0.92;
+  // 1) 100% OPAQUE clean editorial stage background (ZERO messy room bleeding through!)
+  ctx.globalAlpha = fade;
   ctx.fillStyle = isLight ? "#f2eee3" : "#120f0b";
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle spotlight glow behind subject
+  // Subtle studio radial lighting behind left speaker slot
+  const hasCutout = Boolean(personCutout && personCutout.width > 0 && personCutout.height > 0);
   const glow = ctx.createRadialGradient(
-    personCutout ? w * 0.3 : w * 0.5,
-    h * 0.48,
-    minD * 0.04,
-    personCutout ? w * 0.32 : w * 0.5,
+    hasCutout ? w * 0.24 : w * 0.5,
     h * 0.5,
-    Math.max(w, h) * 0.55
+    minD * 0.04,
+    hasCutout ? w * 0.24 : w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.58
   );
-  glow.addColorStop(0, "rgba(255, 90, 31, 0.28)");
+  glow.addColorStop(0, "rgba(255, 90, 31, 0.24)");
+  glow.addColorStop(0.6, "rgba(232, 163, 61, 0.06)");
   glow.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, w, h);
 
-  // Diagonal editorial accent stripe
-  ctx.globalAlpha = fade * 0.16;
+  // Subtle geometric editorial framing lines
+  ctx.strokeStyle = isLight ? "rgba(23, 20, 16, 0.1)" : "rgba(250, 247, 238, 0.08)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(Math.round(minD * 0.04), Math.round(minD * 0.04), w - Math.round(minD * 0.08), h - Math.round(minD * 0.08));
+
+  // Diagonal editorial accent stripe behind speaker/type seam
+  ctx.save();
+  ctx.globalAlpha = fade * 0.18;
   ctx.fillStyle = theme.accent;
   ctx.beginPath();
-  ctx.moveTo(w * 0.56, 0);
-  ctx.lineTo(w * 0.72, 0);
-  ctx.lineTo(w * 0.48, h);
-  ctx.lineTo(w * 0.32, h);
+  ctx.moveTo(w * 0.42, 0);
+  ctx.lineTo(w * 0.5, 0);
+  ctx.lineTo(w * 0.36, h);
+  ctx.lineTo(w * 0.28, h);
   ctx.closePath();
   ctx.fill();
+  ctx.restore();
 
-  ctx.globalAlpha = fade;
+  // 2) Draw single-speaker cutout sliding cleanly into left ~42% (preserving aspect ratio)
+  if (hasCutout && personCutout) {
+    const slotW = isVertical ? w * 0.86 : w * 0.44;
+    const slotH = isVertical ? h * 0.58 : h * 0.94;
+    const srcRatio = personCutout.width / Math.max(1, personCutout.height);
+    let dw = slotW;
+    let dh = dw / srcRatio;
+    if (dh > slotH) {
+      dh = slotH;
+      dw = dh * srcRatio;
+    }
+    const targetX = isVertical ? (w - dw) / 2 : w * 0.02 + (slotW - dw) / 2;
+    const drawX = targetX - (1 - slide) * w * 0.1;
+    const drawY = h - dh;
 
-  // 2) Draw segmented speaker cutout sliding left (when available)
-  if (personCutout && personCutout.width > 0 && personCutout.height > 0) {
-    const shiftX = isVertical ? 0 : -w * 0.18 * slide;
-    const shiftY = isVertical ? h * 0.14 * slide : 0;
     ctx.save();
-    ctx.shadowColor = "rgba(255, 90, 31, 0.45)";
-    ctx.shadowBlur = Math.max(10, Math.round(minD * 0.04));
-    ctx.drawImage(personCutout, shiftX, shiftY, w, h);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
+    ctx.shadowBlur = Math.max(14, Math.round(minD * 0.045));
+    ctx.shadowOffsetX = 6;
+    ctx.drawImage(personCutout, drawX, drawY, dw, dh);
     ctx.restore();
   }
 
-  // 3) Giant kinetic typography (NAME + ROLE/TITLE + animated accent rule)
-  const hasCutout = Boolean(personCutout && personCutout.width > 0);
-  const textX = hasCutout && !isVertical ? w * 0.52 : w / 2;
+  // 3) Giant kinetic typography on right ~55% (or centered if no cutout)
+  const textX = hasCutout && !isVertical ? w * 0.46 : w / 2;
   const textAlign: CanvasTextAlign = hasCutout && !isVertical ? "left" : "center";
-  const maxTW = hasCutout && !isVertical ? w * 0.43 : w * 0.84;
-  const baseY = hasCutout && isVertical ? h * 0.24 : h * 0.48;
-  const nameFs = Math.round(minD * (isVertical ? 0.115 : 0.125));
+  const maxTW = hasCutout && !isVertical ? w * 0.48 : w * 0.84;
+  const baseY = hasCutout && isVertical ? h * 0.22 : h * 0.48;
+  const nameFs = Math.round(minD * (isVertical ? 0.11 : 0.125));
 
   ctx.textAlign = textAlign;
   ctx.textBaseline = "middle";

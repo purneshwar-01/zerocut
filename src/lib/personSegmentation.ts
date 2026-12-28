@@ -17,10 +17,11 @@ const ALPHA_HIGH = 0.68;
 
 let segmenterPromise: Promise<ImageSegmenter | null> | null = null;
 
-// Reusable scratch canvases to eliminate GC thrash during playback & export
+// Reusable scratch canvases for live depth segmentation + dedicated frozen spotlight cache
 let inferCanvas: HTMLCanvasElement | null = null;
 let maskCanvas: HTMLCanvasElement | null = null;
 let cutoutCanvas: HTMLCanvasElement | null = null;
+const frozenCutoutCache = new Map<string, HTMLCanvasElement>();
 
 function ensureScratch(w: number, h: number, inferW: number, inferH: number) {
   if (!inferCanvas) inferCanvas = document.createElement("canvas");
@@ -68,6 +69,74 @@ export interface SegmentationCropRect {
   sy: number;
   sw: number;
   sh: number;
+}
+
+/**
+ * Compute a strict single-speaker crop rectangle for Spotlight intros so the
+ * second speaker in a 2-person interview is completely excluded from the cutout.
+ */
+export function getSpeakerCropRectForSpotlight(
+  focusSide: "left" | "right" | "center",
+  videoW: number,
+  videoH: number
+): SegmentationCropRect {
+  const safeW = Math.max(1, videoW || 1280);
+  const safeH = Math.max(1, videoH || 720);
+  if (focusSide === "left") {
+    return { sx: 0, sy: 0, sw: Math.round(safeW * 0.52), sh: safeH };
+  }
+  if (focusSide === "right") {
+    const startX = Math.round(safeW * 0.48);
+    return { sx: startX, sy: 0, sw: safeW - startX, sh: safeH };
+  }
+  const cw = Math.round(safeW * 0.72);
+  return { sx: Math.round((safeW - cw) / 2), sy: 0, sw: cw, sh: safeH };
+}
+
+/**
+ * Segment ONE clean single-speaker frame cropped strictly to speakerCropRect
+ * and cache the resulting dedicated canvas per cacheKey (e.g. motionGraphic.id)
+ * so Spotlight intros render at 60fps with ZERO lag and ZERO second person.
+ */
+export async function segmentSingleSpeakerFrozenCutout(
+  source: HTMLVideoElement | HTMLCanvasElement,
+  speakerCropRect: SegmentationCropRect,
+  cacheKey: string
+): Promise<HTMLCanvasElement | null> {
+  const cached = frozenCutoutCache.get(cacheKey);
+  if (cached && cached.width > 0 && cached.height > 0) return cached;
+
+  const targetW = Math.max(64, Math.min(720, Math.round(speakerCropRect.sw)));
+  const targetH = Math.max(64, Math.round((targetW * speakerCropRect.sh) / Math.max(1, speakerCropRect.sw)));
+  const scratch = await segmentPersonCutout(source, targetW, targetH, speakerCropRect);
+  if (!scratch) return null;
+
+  // Clone into a dedicated canvas so live depth segmentation never overwrites it
+  const out = document.createElement("canvas");
+  out.width = scratch.width;
+  out.height = scratch.height;
+  const ctx = out.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(scratch, 0, 0);
+  frozenCutoutCache.set(cacheKey, out);
+  return out;
+}
+
+export function clearFrozenCutoutCache(cacheKey?: string): void {
+  if (cacheKey) {
+    const c = frozenCutoutCache.get(cacheKey);
+    if (c) {
+      c.width = 0;
+      c.height = 0;
+    }
+    frozenCutoutCache.delete(cacheKey);
+    return;
+  }
+  for (const c of frozenCutoutCache.values()) {
+    c.width = 0;
+    c.height = 0;
+  }
+  frozenCutoutCache.clear();
 }
 
 /**
@@ -186,4 +255,5 @@ export function releaseSegmentationScratch(): void {
     cutoutCanvas.height = 0;
     cutoutCanvas = null;
   }
+  clearFrozenCutoutCache();
 }

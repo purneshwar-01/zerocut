@@ -872,6 +872,39 @@ function StepMotion() {
                         </div>
                       </div>
 
+                      {resolveMotionDisplayMode(m) === "spotlight" && (
+                        <div>
+                          <span className="text-[9px] font-mono text-dune-400 uppercase block mb-1">
+                            Spotlight Speaker
+                          </span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                ["left", "Left Speaker"],
+                                ["center", "Center"],
+                                ["right", "Right Speaker"],
+                              ] as const
+                            ).map(([side, label]) => {
+                              const active = (m.focusSide ?? "left") === side;
+                              return (
+                                <button
+                                  key={side}
+                                  type="button"
+                                  onClick={() => updateMotionGraphic(m.id, { focusSide: side })}
+                                  className={`rounded py-1 px-1 text-[9px] font-mono font-bold border transition-colors ${
+                                    active
+                                      ? "bg-keep text-ink border-keep"
+                                      : "bg-ink border-line text-dune-300 hover:border-keep"
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-2 gap-1.5">
                         <label className="text-[9px] font-mono text-dune-400 uppercase block">
                           Card Type

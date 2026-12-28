@@ -543,7 +543,10 @@ export async function extractVideoTelemetry(
     })),
   ]);
 
-  const duration = round2(Math.max(visualResult.duration, audioResult.duration, 0));
+  // Prefer real <video> element duration so padded AAC tracks never stretch timeline into a black tail
+  const duration = round2(
+    visualResult.duration > 0 ? visualResult.duration : audioResult.duration || 0
+  );
 
   return {
     duration,

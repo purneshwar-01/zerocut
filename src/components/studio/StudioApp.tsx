@@ -312,6 +312,7 @@ export default function StudioApp() {
   const hasUserEditRef = useRef<boolean>(false);
   const telemetryPromiseRef = useRef<Promise<VideoTelemetryResult | null> | null>(null);
   const telemetryTokenRef = useRef<number>(0);
+  const videoDurationRef = useRef<number>(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [upgradeState, setUpgradeState] = useState<{ open: boolean; reason?: string }>({ open: false });
   // Resizable CapCut-style splitters (persisted softly in memory)
@@ -478,6 +479,7 @@ export default function StudioApp() {
       trackEvent("uploaded_video", { size_mb: Math.round((f.size / (1024 * 1024)) * 10) / 10 });
 
       const token = ++telemetryTokenRef.current;
+      videoDurationRef.current = 0;
       const telPromise = extractVideoTelemetry(f)
         .then((res) => {
           if (telemetryTokenRef.current === token) {
@@ -620,22 +622,31 @@ export default function StudioApp() {
       rmsRef.current = res.rms;
       windowMsRef.current = res.windowMs;
       hasUserEditRef.current = true;
-      setS((prev) => ({
-        ...prev,
-        analyzing: { active: false, pct: 100, stage: "" },
-        duration: res.duration,
-        cuts: res.bRoll.isSilentBRoll
-          ? prev.cuts.filter((c) => c.kind !== "silence")
-          : mergeSilenceIntoCuts(prev.cuts, res.cuts),
-        analysis: {
-          rms: res.rms,
-          windowMs: res.windowMs,
-          peaks: res.peaks,
-          deadTime: res.deadTime,
-          speechTime: res.speechTime,
-          bRoll: res.bRoll,
-        },
-      }));
+      setS((prev) => {
+        // NEVER let audio decoding duration stretch timeline past real <video> element duration!
+        const realDur =
+          videoDurationRef.current > 0
+            ? videoDurationRef.current
+            : prev.duration > 0
+              ? Math.min(prev.duration, res.duration)
+              : res.duration;
+        return {
+          ...prev,
+          analyzing: { active: false, pct: 100, stage: "" },
+          duration: realDur,
+          cuts: res.bRoll.isSilentBRoll
+            ? prev.cuts.filter((c) => c.kind !== "silence")
+            : clampSpans(mergeSilenceIntoCuts(prev.cuts, res.cuts), realDur),
+          analysis: {
+            rms: res.rms,
+            windowMs: res.windowMs,
+            peaks: res.peaks,
+            deadTime: res.deadTime,
+            speechTime: res.speechTime,
+            bRoll: res.bRoll,
+          },
+        };
+      });
       if (res.bRoll.isSilentBRoll) {
         showToast("Silent / B-Roll clip detected — use Beat Pacing cuts instead of wiping audio");
       } else {
@@ -1898,9 +1909,10 @@ export default function StudioApp() {
     try {
       const res = await analyzeVirtualCameras(
         s.videoUrl,
-        s.duration || s.telemetry?.duration || 10,
+        videoDurationRef.current || s.duration || s.telemetry?.duration || 10,
         undefined,
-        s.cameraTransition
+        s.cameraTransition,
+        s.detectedArchetype
       );
       hasUserEditRef.current = true;
       setS((prev) => ({
@@ -1922,7 +1934,7 @@ export default function StudioApp() {
       setS((prev) => ({ ...prev, cameraScanning: false }));
       showToast("Could not scan faces right now");
     }
-  }, [s.videoUrl, s.duration, s.telemetry?.duration, s.cameraTransition, showToast]);
+  }, [s.videoUrl, s.duration, s.telemetry?.duration, s.cameraTransition, s.detectedArchetype, showToast]);
 
   const setRemoveDeadAir = useCallback(
     (enabled: boolean) => {
@@ -2256,9 +2268,10 @@ export default function StudioApp() {
     if (s.videoUrl) {
       const camRes = await analyzeVirtualCameras(
         s.videoUrl,
-        tel?.duration || s.duration || 10,
+        videoDurationRef.current || tel?.duration || s.duration || 10,
         undefined,
-        s.cameraTransition
+        s.cameraTransition,
+        blueprint.detectedArchetype
       ).catch(() => null);
       if (camRes) {
         camSegments = camRes.cameraSegments;
@@ -2331,36 +2344,50 @@ export default function StudioApp() {
     historyRef.current = [...historyRef.current.slice(-49), s.cuts];
     hasUserEditRef.current = true;
 
-    setS((prev) => ({
-      ...prev,
-      telemetry: tel ?? prev.telemetry,
-      duration: prev.duration > 0 ? prev.duration : tel?.duration ?? 0,
-      cuts: aiCuts.sort((a, b) => a.start - b.start),
-      canUndo: true,
-      transcript: transcriptSegs,
-      transcriptWords: words,
-      captions: aiCaptions,
-      captionsOn: cfg.autoApply.captions && aiCaptions.length > 0,
-      zoomPoints: cfg.autoApply.zooms ? blueprint.zoom_points : [],
-      selectedZoomIdx: null,
-      brollClips: resolvedBroll,
-      selectedBrollId: null,
-      captionTemplateId: blueprint.recommendedCaptionStyle ?? prev.captionTemplateId,
-      aiRecommendedCaptionStyle: blueprint.recommendedCaptionStyle ?? null,
-      motionThemeId: blueprint.recommendedMotionTheme ?? prev.motionThemeId,
-      aiRecommendedMotionTheme: blueprint.recommendedMotionTheme ?? null,
-      emphasisWords: blueprint.emphasisWords ?? [],
-      motionGraphics: blueprint.motionGraphics ?? [],
-      selectedMotionId: null,
-      detectedArchetype: blueprint.detectedArchetype ?? null,
-      detectedFormat: blueprint.detectedFormat ?? null,
-      cameraSegments: camSegments.length > 0 ? camSegments : prev.cameraSegments,
-      faceProfile: camFaceProfile ?? prev.faceProfile,
-      selectedCameraId: null,
-      aiBlueprint: blueprint,
-      aiProvider: provider,
-      settings: nextDirectorSettings,
-    }));
+    setS((prev) => {
+      const maxDur =
+        videoDurationRef.current > 0
+          ? videoDurationRef.current
+          : prev.duration > 0
+            ? prev.duration
+            : tel?.duration ?? 0;
+      const safeDur = maxDur > 0 ? maxDur : 999999;
+      return {
+        ...prev,
+        telemetry: tel ?? prev.telemetry,
+        duration: maxDur,
+        cuts: clampSpans(aiCuts.sort((a, b) => a.start - b.start), safeDur),
+        canUndo: true,
+        transcript: transcriptSegs,
+        transcriptWords: clampSpans(words, safeDur),
+        captions: clampSpans(aiCaptions, safeDur),
+        captionsOn: cfg.autoApply.captions && aiCaptions.length > 0,
+        zoomPoints: cfg.autoApply.zooms
+          ? blueprint.zoom_points.filter((z) => z.time <= safeDur)
+          : [],
+        selectedZoomIdx: null,
+        brollClips: clampSpans(resolvedBroll, safeDur),
+        selectedBrollId: null,
+        captionTemplateId: blueprint.recommendedCaptionStyle ?? prev.captionTemplateId,
+        aiRecommendedCaptionStyle: blueprint.recommendedCaptionStyle ?? null,
+        motionThemeId: blueprint.recommendedMotionTheme ?? prev.motionThemeId,
+        aiRecommendedMotionTheme: blueprint.recommendedMotionTheme ?? null,
+        emphasisWords: blueprint.emphasisWords ?? [],
+        motionGraphics: clampSpans(blueprint.motionGraphics ?? [], safeDur),
+        selectedMotionId: null,
+        detectedArchetype: blueprint.detectedArchetype ?? null,
+        detectedFormat: blueprint.detectedFormat ?? null,
+        cameraSegments: clampSpans(
+          camSegments.length > 0 ? camSegments : prev.cameraSegments,
+          safeDur
+        ),
+        faceProfile: camFaceProfile ?? prev.faceProfile,
+        selectedCameraId: null,
+        aiBlueprint: blueprint,
+        aiProvider: provider,
+        settings: nextDirectorSettings,
+      };
+    });
 
     // Analyze-First: run adaptive silence pass ONLY after transcript & archetype are locked in,
     // shielded strictly against all transcribed words so NO spoken word can ever be cut.
@@ -2534,11 +2561,23 @@ export default function StudioApp() {
     ]
   );
 
-  // receive duration from the player's video element
+  // Strictly anchor project duration to real <video> element duration and clamp all tracks
   useEffect(() => {
     const onDur = (e: Event) => {
       const d = (e as CustomEvent<number>).detail;
-      if (d && isFinite(d)) setS((prev) => ({ ...prev, duration: d }));
+      if (!d || !isFinite(d) || d <= 0) return;
+      videoDurationRef.current = d;
+      setS((prev) => ({
+        ...prev,
+        duration: d,
+        cuts: clampSpans(prev.cuts, d),
+        transcriptWords: clampSpans(prev.transcriptWords, d),
+        captions: clampSpans(prev.captions, d),
+        brollClips: clampSpans(prev.brollClips, d),
+        motionGraphics: clampSpans(prev.motionGraphics, d),
+        cameraSegments: clampSpans(prev.cameraSegments, d),
+        zoomPoints: prev.zoomPoints.filter((z) => z.time <= d),
+      }));
     };
     window.addEventListener("zerocut:duration", onDur);
     return () => window.removeEventListener("zerocut:duration", onDur);
@@ -2930,6 +2969,17 @@ function StudioHeader({ onOpenSettings }: { onOpenSettings: () => void }) {
 }
 
 /* helpers shared by actions */
+
+function clampSpans<T extends { start: number; end: number }>(items: T[], maxDur: number): T[] {
+  if (!isFinite(maxDur) || maxDur <= 0) return items;
+  return items
+    .map((it) => {
+      const start = Math.max(0, Math.min(maxDur, it.start));
+      const end = Math.max(0, Math.min(maxDur, it.end));
+      return start === it.start && end === it.end ? it : { ...it, start, end };
+    })
+    .filter((it) => it.end > it.start + 0.02);
+}
 
 function mergeSilenceIntoCuts(cur: Cut[], silence: Cut[]): Cut[] {
   const others = cur.filter((c) => c.kind !== "silence");

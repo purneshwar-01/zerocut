@@ -23,12 +23,15 @@ import {
 } from "@/lib/overlayRenderer";
 import {
   getMotionGraphicBounds,
-  hasActiveSpotlightMotion,
   renderMotionGraphicsOnCanvas,
   resolveMotionDisplayMode,
 } from "@/lib/motionGraphics";
 import { getCameraTransformAtTime } from "@/lib/virtualCam";
-import { segmentPersonCutout } from "@/lib/personSegmentation";
+import {
+  getSpeakerCropRectForSpotlight,
+  segmentPersonCutout,
+  segmentSingleSpeakerFrozenCutout,
+} from "@/lib/personSegmentation";
 import { playPreviewSfx } from "@/lib/audioStudio";
 
 export default function StudioPlayer() {
@@ -54,6 +57,7 @@ export default function StudioPlayer() {
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const personCutoutRef = useRef<HTMLCanvasElement | null>(null);
   const lastSegTimeRef = useRef<number>(0);
+  const lastSegMsRef = useRef<number>(0);
   const segInFlightRef = useRef<boolean>(false);
   const dragStateRef = useRef<{ type: "motion"; id: string; moved: boolean } | { type: "caption"; moved: boolean } | null>(null);
   const didDragRef = useRef(false);
@@ -75,11 +79,20 @@ export default function StudioPlayer() {
   const keepsRef = useRef(keeps);
   const previewCutsRef = useRef(s.previewCuts);
   const durationRef = useRef(s.duration);
+  const virtualCamEnabledRef = useRef(s.virtualCamEnabled);
+  const cameraSegmentsRef = useRef(s.cameraSegments);
+  const naturalDimsRef = useRef(naturalDims);
+  const fittedBoxRefSize = useRef({ w: 640, h: 360 });
+  const zoomEventsRef = useRef(zoomEvents);
 
   mergedRef.current = merged;
   keepsRef.current = keeps;
   previewCutsRef.current = s.previewCuts;
   durationRef.current = s.duration;
+  virtualCamEnabledRef.current = s.virtualCamEnabled;
+  cameraSegmentsRef.current = s.cameraSegments;
+  naturalDimsRef.current = naturalDims;
+  zoomEventsRef.current = zoomEvents;
 
   useEffect(() => {
     return () => {
@@ -143,44 +156,74 @@ export default function StudioPlayer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.videoUrl]);
 
-  // Zero-allocation cut-aware playback loop
+  // Apply exact Virtual 3-Cam / zoom transform directly to <video> DOM node (zero React lag/overwrite)
+  const applyVideoTransform = (t: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    const nat = naturalDimsRef.current;
+    const box = fittedBoxRefSize.current;
+    if (previewCutsRef.current && virtualCamEnabledRef.current && cameraSegmentsRef.current.length > 0) {
+      const cam = getCameraTransformAtTime(t, cameraSegmentsRef.current, nat.w, nat.h, box.w, box.h);
+      v.style.objectPosition = "50% 50%";
+      v.style.transformOrigin = "center center";
+      v.style.transform = `translate3d(${cam.translateXPercent.toFixed(3)}%, ${cam.translateYPercent.toFixed(3)}%, 0) scale(${cam.scale.toFixed(4)})`;
+    } else {
+      const objPos = Math.round(50 + Math.max(-1, Math.min(1, s.settings.reframeOffsetX)) * 50);
+      let outT = 0;
+      const curKeeps = keepsRef.current;
+      for (const k of curKeeps) {
+        if (k.end <= t) outT += k.end - k.start;
+        else if (k.start < t) outT += t - k.start;
+        else break;
+      }
+      const zs = previewCutsRef.current ? evaluateZoomScale(outT, zoomEventsRef.current) : 1;
+      v.style.objectPosition = `${objPos}% 50%`;
+      v.style.transformOrigin = "center center";
+      v.style.transform = zs > 1.001 ? `scale(${zs.toFixed(4)})` : "none";
+    }
+  };
+
+  // Zero-allocation cut-aware playback loop + direct 60fps Virtual 3-Cam DOM transform
   useEffect(() => {
     const loop = () => {
       const v = videoRef.current;
-      if (v && !v.paused) {
-        const t = v.currentTime;
-        const dur = durationRef.current;
-        if (previewCutsRef.current && dur > 0) {
-          const curMerged = mergedRef.current;
-          const curKeeps = keepsRef.current;
+      if (v) {
+        if (!v.paused) {
+          const t = v.currentTime;
+          const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current;
+          if (previewCutsRef.current && dur > 0) {
+            const curMerged = mergedRef.current;
+            const curKeeps = keepsRef.current;
 
-          for (let i = 0; i < curMerged.length; i++) {
-            const c = curMerged[i];
-            if (t >= c.start && t < c.end) {
-              const target = Math.min(dur, c.end + 0.005);
-              if (curKeeps.length > 0 && target >= curKeeps[curKeeps.length - 1].end) {
-                v.pause();
-                v.currentTime = curKeeps[curKeeps.length - 1].end;
-              } else {
-                v.currentTime = target;
+            for (let i = 0; i < curMerged.length; i++) {
+              const c = curMerged[i];
+              if (t >= c.start && t < c.end) {
+                const target = Math.min(dur, c.end + 0.005);
+                if (curKeeps.length > 0 && target >= curKeeps[curKeeps.length - 1].end) {
+                  v.pause();
+                  v.currentTime = Math.min(dur, curKeeps[curKeeps.length - 1].end);
+                } else {
+                  v.currentTime = target;
+                }
+                flashSkip(c.kind);
+                break;
               }
-              flashSkip(c.kind);
-              break;
+              if (c.start > t) break;
             }
-            if (c.start > t) break;
+          }
+          const now = performance.now();
+          if (now - lastUpdate.current > 40) {
+            lastUpdate.current = now;
+            setCurrentTime(Math.min(dur || v.currentTime, v.currentTime));
           }
         }
-        const now = performance.now();
-        if (now - lastUpdate.current > 40) {
-          lastUpdate.current = now;
-          setCurrentTime(v.currentTime);
-        }
+        applyVideoTransform(v.currentTime);
       }
       rafRef.current = requestAnimationFrame(loop);
     };
     rafRef.current = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [setCurrentTime, videoRef]);
+  }, [setCurrentTime, videoRef, s.settings.reframeOffsetX]);
 
   const outputTime = useMemo(() => {
     let acc = 0;
@@ -290,9 +333,9 @@ export default function StudioPlayer() {
     [useVirtualCam, s.currentTime, s.cameraSegments, naturalDims.w, naturalDims.h, fittedBox.w, fittedBox.h]
   );
 
-  const objPosPct = Math.round(50 + Math.max(-1, Math.min(1, s.settings.reframeOffsetX)) * 50);
   const showWatermark = !(s.isPro && s.settings.hideWatermark);
   const isCropping = s.settings.ratio !== "original" || useVirtualCam;
+  fittedBoxRefSize.current = fittedBox;
   const effectiveRatio =
     s.settings.ratio === "original" && naturalDims.h > naturalDims.w ? "9:16" : s.settings.ratio;
 
@@ -316,21 +359,27 @@ export default function StudioPlayer() {
       ctx.clearRect(0, 0, W, H);
 
       const t = timeOverride ?? s.currentTime;
-      const needsCutout =
-        (s.captionsOn && s.captionTemplateId === "depth_behind") ||
-        (s.previewCuts && hasActiveSpotlightMotion(s.motionGraphics, t));
+      const activeSpotlight = s.previewCuts
+        ? s.motionGraphics.find(
+            (m) => t >= m.start && t <= m.end && resolveMotionDisplayMode(m) === "spotlight"
+          )
+        : undefined;
+      const needsDepthCutout = s.captionsOn && s.captionTemplateId === "depth_behind";
+      const v = videoRef.current;
 
-      // Throttle live MediaPipe segmentation cleanly (~13 fps) & only when needed
-      if (needsCutout && videoRef.current && videoRef.current.readyState >= 2) {
-        const now = performance.now();
-        if (!segInFlightRef.current && now - lastSegTimeRef.current >= 75) {
+      // 1) Frozen SINGLE-speaker cutout for Spotlight (cached per card ID -> ZERO lag, ZERO 2nd person!)
+      if (activeSpotlight && v && v.readyState >= 2) {
+        const focusSide =
+          activeSpotlight.focusSide ??
+          (s.faceProfile && s.faceProfile.speakerCount >= 2 ? "left" : "center");
+        const crop = getSpeakerCropRectForSpotlight(
+          focusSide,
+          v.videoWidth || naturalDims.w,
+          v.videoHeight || naturalDims.h
+        );
+        if (!segInFlightRef.current) {
           segInFlightRef.current = true;
-          lastSegTimeRef.current = now;
-          const v = videoRef.current;
-          const crop = camTransform
-            ? { sx: camTransform.sx, sy: camTransform.sy, sw: camTransform.sw, sh: camTransform.sh }
-            : undefined;
-          void segmentPersonCutout(v, W, H, crop)
+          void segmentSingleSpeakerFrozenCutout(v, crop, `preview-${activeSpotlight.id}`)
             .then((cutout) => {
               if (cutout) personCutoutRef.current = cutout;
             })
@@ -338,8 +387,32 @@ export default function StudioPlayer() {
               segInFlightRef.current = false;
             });
         }
+      } else if (needsDepthCutout && v && v.readyState >= 2) {
+        // 2) Live Behind-Speaker depth segmentation: throttled non-blocking ~6 fps (>= 160ms) with backpressure
+        const now = performance.now();
+        const minGap = lastSegMsRef.current > 45 ? 240 : 160;
+        if (!segInFlightRef.current && now - lastSegTimeRef.current >= minGap) {
+          segInFlightRef.current = true;
+          lastSegTimeRef.current = now;
+          const t0 = performance.now();
+          const liveCam =
+            s.previewCuts && s.virtualCamEnabled && s.cameraSegments.length > 0
+              ? getCameraTransformAtTime(t, s.cameraSegments, v.videoWidth || naturalDims.w, v.videoHeight || naturalDims.h, W, H)
+              : null;
+          const crop = liveCam
+            ? { sx: liveCam.sx, sy: liveCam.sy, sw: liveCam.sw, sh: liveCam.sh }
+            : undefined;
+          void segmentPersonCutout(v, W, H, crop)
+            .then((cutout) => {
+              lastSegMsRef.current = performance.now() - t0;
+              if (cutout) personCutoutRef.current = cutout;
+            })
+            .finally(() => {
+              segInFlightRef.current = false;
+            });
+        }
       }
-      const activeCutout = needsCutout ? personCutoutRef.current : null;
+      const activeCutout = activeSpotlight || needsDepthCutout ? personCutoutRef.current : null;
 
       // 1) Motion Graphics Layer (preview passes selectedMotionId + person cutout for Spotlight)
       if (s.previewCuts && s.motionGraphics.length > 0) {
@@ -375,6 +448,9 @@ export default function StudioPlayer() {
       s.previewCuts,
       s.motionGraphics,
       s.selectedMotionId,
+      s.faceProfile,
+      s.virtualCamEnabled,
+      s.cameraSegments,
       s.captionsOn,
       s.captions,
       s.captionTemplateId,
@@ -385,7 +461,8 @@ export default function StudioPlayer() {
       s.settings.brandFontWeight,
       s.emphasisWords,
       effectiveRatio,
-      camTransform,
+      naturalDims.w,
+      naturalDims.h,
       videoRef,
     ]
   );
@@ -518,12 +595,6 @@ export default function StudioPlayer() {
             src={s.videoUrl ?? undefined}
             className={isCropping ? "w-full h-full object-cover" : "w-full h-full object-contain"}
             style={{
-              objectPosition: camTransform ? "50% 50%" : `${objPosPct}% 50%`,
-              transform: camTransform
-                ? `translate(${camTransform.translateXPercent}%, ${camTransform.translateYPercent}%) scale(${camTransform.scale})`
-                : activeZoomScale > 1.001
-                  ? `scale(${activeZoomScale})`
-                  : undefined,
               transformOrigin: "center center",
               willChange: "transform",
             }}
