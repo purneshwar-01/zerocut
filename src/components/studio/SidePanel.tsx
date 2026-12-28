@@ -9,7 +9,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments } from "@/lib/cuts";
 import { DEFAULT_CAPTION_POS, PACING_PRESETS, fmtBytes, fmtTime, normalizeCaptionPos } from "@/lib/types";
-import type { BrandFontWeight, CaptionStyleName, Cut, MusicTrackId, PacingPresetId } from "@/lib/types";
+import type {
+  BrandFontWeight,
+  Cut,
+  MotionGraphicItem,
+  MotionGraphicKind,
+  MotionThemeId,
+  MusicTrackId,
+  PacingPresetId,
+} from "@/lib/types";
+import { CAPTION_TEMPLATES } from "@/lib/captionTemplates";
+import { MOTION_GRAPHIC_CATALOG, MOTION_THEMES, getMotionCatalogEntry } from "@/lib/motionGraphics";
+import TemplateFramePreview from "./TemplateFramePreview";
 import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
 import { checkExportDurationGuard } from "@/lib/deviceGuardrails";
@@ -20,10 +31,11 @@ export default function SidePanel() {
 
   const stepMeta: Record<typeof s.activeStep, { title: string; subtitle: string }> = {
     cut: { title: "1. Smart Cut", subtitle: "AI Magic Cut, presets & dead-air pacing" },
-    captions: { title: "2. Captions & Words", subtitle: "Style kinetic captions & cut by word" },
-    zoom: { title: "3. Zoom & Hook", subtitle: "Punch-in zooms, 3s hook & auto-reframe" },
-    audio: { title: "4. Audio & SFX", subtitle: "Voice polish, mood music & ducking" },
-    export: { title: "5. Export", subtitle: "Hardware MP4, Brand Kit & Copy Pack" },
+    captions: { title: "2. Captions & Words", subtitle: "10 live templates & click-to-cut editor" },
+    motion: { title: "3. Motion", subtitle: "8 animated cards × 4 visual themes" },
+    zoom: { title: "4. Zoom & Hook", subtitle: "Punch-in zooms & auto-reframe" },
+    audio: { title: "5. Audio & SFX", subtitle: "Voice polish, mood music & ducking" },
+    export: { title: "6. Export", subtitle: "Hardware MP4, Brand Kit & Copy Pack" },
   };
 
   return (
@@ -38,6 +50,7 @@ export default function SidePanel() {
       <div className="flex-1 min-h-0 overflow-y-auto p-4">
         {s.activeStep === "cut" && <StepCut />}
         {s.activeStep === "captions" && <StepCaptions />}
+        {s.activeStep === "motion" && <StepMotion />}
         {s.activeStep === "zoom" && <StepZoom />}
         {s.activeStep === "audio" && <StepAudio />}
         {s.activeStep === "export" && <StepExport />}
@@ -315,6 +328,7 @@ function StepCaptions() {
   const {
     s,
     setSettings,
+    setCaptionTemplateId,
     setCaptionsOn,
     setSelectedCueId,
     setCueText,
@@ -358,12 +372,19 @@ function StepCaptions() {
     setSelEnd(null);
   };
 
-  const styles: { id: CaptionStyleName; name: string; desc: string }[] = [
-    { id: "clean", name: "Clean", desc: "Crisp outline + active word" },
-    { id: "karaoke", name: "Karaoke", desc: "Accent word highlight" },
-    { id: "pop", name: "Pop", desc: "Bold uppercase punch" },
-    { id: "minimal", name: "Minimal", desc: "Crisp shadow text" },
-  ];
+  const archetypeBadge =
+    s.detectedArchetype || s.detectedFormat
+      ? [
+          s.detectedArchetype === "podcast_interview"
+            ? "PODCAST"
+            : s.detectedArchetype === "talking_head"
+              ? "TALKING-HEAD"
+              : null,
+          s.detectedFormat ? s.detectedFormat.toUpperCase() : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : null;
 
   // Guided Unlock card when Step 1 hasn't generated a transcript yet
   if (!hasTranscript) {
@@ -412,19 +433,33 @@ function StepCaptions() {
 
   return (
     <div>
-      <Section title="Kinetic caption style">
+      <Section
+        title="Caption templates"
+        right={
+          archetypeBadge ? (
+            <span className="px-1.5 py-0.5 rounded bg-panel2 border border-line text-[9px] font-mono font-bold text-gold uppercase tracking-wider">
+              {archetypeBadge}
+            </span>
+          ) : undefined
+        }
+      >
+        <p className="text-[10px] text-dune-400 mb-2">
+          Hover any frame to preview live motion · power words highlight automatically.
+        </p>
         <div className="grid grid-cols-2 gap-2 mb-3">
-          {styles.map((st) => (
-            <button
-              key={st.id}
-              onClick={() => setSettings({ captionStyle: st.id })}
-              className={`rounded-lg px-2.5 py-2 text-left ${
-                s.settings.captionStyle === st.id ? "bg-accent border border-accent" : "chip hover:border-accent"
-              }`}
-            >
-              <div className={`text-xs font-bold ${s.settings.captionStyle === st.id ? "text-ink" : "text-cream"}`}>{st.name}</div>
-              <div className={`text-[10px] ${s.settings.captionStyle === st.id ? "text-ink/75" : "text-dune-500"}`}>{st.desc}</div>
-            </button>
+          {CAPTION_TEMPLATES.map((t) => (
+            <TemplateFramePreview
+              key={t.id}
+              mode="caption"
+              templateId={t.id}
+              label={t.name}
+              tagline={t.tagline}
+              badge={t.bestFor}
+              accent={s.settings.brandAccent}
+              selected={s.captionTemplateId === t.id}
+              recommended={s.aiRecommendedCaptionStyle === t.id}
+              onClick={() => setCaptionTemplateId(t.id)}
+            />
           ))}
         </div>
 
@@ -645,7 +680,311 @@ function StepCaptions() {
   );
 }
 
-/* ---------------- Step 3: Zoom & Hook ---------------- */
+/* ---------------- Step 3: Motion Graphics Studio ---------------- */
+
+const THEME_LIST: MotionThemeId[] = [
+  "paper_ink",
+  "dark_glass",
+  "broadcast_white",
+  "vibrant_creator",
+];
+
+function StepMotion() {
+  const {
+    s,
+    setMotionThemeId,
+    applyMotionThemeToAll,
+    setSelectedMotionId,
+    addMotionGraphicAt,
+    updateMotionGraphic,
+    removeMotionGraphic,
+    seek,
+  } = useStudio();
+
+  const updateItemField = (item: MotionGraphicItem, idx: number, field: "label" | "value", val: string) => {
+    const next = (item.items ?? []).map((it, i) => (i === idx ? { ...it, [field]: val } : it));
+    updateMotionGraphic(item.id, { items: next });
+  };
+
+  return (
+    <div>
+      {/* Theme Palette Selector */}
+      <Section
+        title="Visual theme"
+        right={
+          s.motionGraphics.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => applyMotionThemeToAll(s.motionThemeId)}
+              className="text-[10px] font-mono font-bold text-accent hover:underline"
+            >
+              Apply to all
+            </button>
+          ) : undefined
+        }
+      >
+        <div className="grid grid-cols-2 gap-1.5">
+          {THEME_LIST.map((id) => {
+            const theme = MOTION_THEMES[id];
+            const selected = s.motionThemeId === id;
+            const isAi = s.aiRecommendedMotionTheme === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setMotionThemeId(id)}
+                className={`relative rounded-lg px-2.5 py-2 text-left border transition-colors flex items-center gap-2 ${
+                  selected
+                    ? "bg-accent text-ink border-accent"
+                    : "chip hover:border-accent text-cream"
+                }`}
+              >
+                <span
+                  className="w-3.5 h-3.5 rounded-sm border border-ink/70 shrink-0"
+                  style={{ background: theme.bg, boxShadow: `inset 0 0 0 2px ${theme.accent}` }}
+                  aria-hidden="true"
+                />
+                <span className="text-[11px] font-bold truncate">{theme.name}</span>
+                {isAi && (
+                  <span
+                    className={`ml-auto px-1 py-0.5 rounded font-mono text-[8px] font-bold uppercase ${
+                      selected ? "bg-ink text-accent" : "bg-accent/20 text-accent"
+                    }`}
+                  >
+                    AI
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </Section>
+
+      {/* Active Motion Graphics List with Inline Editor */}
+      {s.motionGraphics.length > 0 && (
+        <Section title={`Active cards (${s.motionGraphics.length})`}>
+          <div className="space-y-2 max-h-[300px] overflow-y-auto pr-0.5">
+            {s.motionGraphics.map((m) => {
+              const entry = getMotionCatalogEntry(m.kind);
+              const isSelected = s.selectedMotionId === m.id;
+              return (
+                <div
+                  key={m.id}
+                  className={`rounded-xl border transition-colors overflow-hidden ${
+                    isSelected ? "border-accent bg-panel2" : "border-line bg-ink/60 hover:border-dune-500"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      seek(m.start);
+                      setSelectedMotionId(isSelected ? null : m.id);
+                    }}
+                    className="w-full px-2.5 py-2 flex items-center gap-2 text-left"
+                  >
+                    <span className="w-6 h-6 rounded-md bg-accent/20 text-accent border border-accent/40 grid place-items-center text-xs shrink-0">
+                      {entry.icon}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-bold text-cream truncate">{m.title}</div>
+                      <div className="text-[9px] font-mono text-dune-400 tabular-nums">
+                        {fmtTime(m.start, true)}–{fmtTime(m.end, true)} · {entry.name}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-mono text-dune-500">
+                      {isSelected ? "▾" : "▸"}
+                    </span>
+                  </button>
+
+                  {isSelected && (
+                    <div className="px-2.5 pb-2.5 pt-2 border-t border-line/70 space-y-2 text-[11px]">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                          Card Type
+                          <select
+                            value={m.kind}
+                            onChange={(e) => updateMotionGraphic(m.id, { kind: e.target.value as MotionGraphicKind })}
+                            className="mt-0.5 w-full bg-ink border border-line rounded px-1.5 py-1 text-[11px] text-cream normal-case font-sans"
+                          >
+                            {MOTION_GRAPHIC_CATALOG.map((c) => (
+                              <option key={c.kind} value={c.kind}>{c.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                          Theme
+                          <select
+                            value={m.theme}
+                            onChange={(e) => updateMotionGraphic(m.id, { theme: e.target.value as MotionThemeId })}
+                            className="mt-0.5 w-full bg-ink border border-line rounded px-1.5 py-1 text-[11px] text-cream normal-case font-sans"
+                          >
+                            {THEME_LIST.map((tid) => (
+                              <option key={tid} value={tid}>{MOTION_THEMES[tid].name}</option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                        Title
+                        <input
+                          type="text"
+                          value={m.title}
+                          onChange={(e) => updateMotionGraphic(m.id, { title: e.target.value })}
+                          className="mt-0.5 w-full bg-ink border border-line rounded px-2 py-1 text-[11px] text-cream normal-case font-sans focus:outline-none focus:border-accent"
+                        />
+                      </label>
+
+                      <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                        Subtitle
+                        <input
+                          type="text"
+                          value={m.subtitle ?? ""}
+                          onChange={(e) => updateMotionGraphic(m.id, { subtitle: e.target.value })}
+                          className="mt-0.5 w-full bg-ink border border-line rounded px-2 py-1 text-[11px] text-cream normal-case font-sans focus:outline-none focus:border-accent"
+                        />
+                      </label>
+
+                      {(m.kind === "dot_grid" || m.kind === "stat_counter") && (
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {m.kind === "stat_counter" && (
+                            <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                              From
+                              <input
+                                type="number"
+                                value={m.fromValue ?? 0}
+                                onChange={(e) => updateMotionGraphic(m.id, { fromValue: Number(e.target.value) })}
+                                className="mt-0.5 w-full bg-ink border border-line rounded px-1.5 py-1 text-[11px] text-cream font-mono"
+                              />
+                            </label>
+                          )}
+                          <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                            {m.kind === "dot_grid" ? "Percent" : "Target"}
+                            <input
+                              type="number"
+                              value={m.value ?? 0}
+                              onChange={(e) => updateMotionGraphic(m.id, { value: Number(e.target.value) })}
+                              className="mt-0.5 w-full bg-ink border border-line rounded px-1.5 py-1 text-[11px] text-cream font-mono"
+                            />
+                          </label>
+                          <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                            Unit
+                            <input
+                              type="text"
+                              value={m.unit ?? ""}
+                              onChange={(e) => updateMotionGraphic(m.id, { unit: e.target.value })}
+                              placeholder="%, K, $"
+                              className="mt-0.5 w-full bg-ink border border-line rounded px-1.5 py-1 text-[11px] text-cream font-mono"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {(m.kind === "numbered_steps" || m.kind === "split_compare") && (
+                        <div className="space-y-1">
+                          <span className="text-[9px] font-mono text-dune-400 uppercase block">Items</span>
+                          {(m.items ?? []).map((it, idx) => (
+                            <div key={idx} className="flex gap-1">
+                              <input
+                                type="text"
+                                value={it.label}
+                                onChange={(e) => updateItemField(m, idx, "label", e.target.value)}
+                                className="flex-1 bg-ink border border-line rounded px-1.5 py-1 text-[10px] text-cream"
+                              />
+                              {m.kind === "split_compare" && (
+                                <input
+                                  type="text"
+                                  value={it.value ?? ""}
+                                  onChange={(e) => updateItemField(m, idx, "value", e.target.value)}
+                                  className="w-20 bg-ink border border-line rounded px-1.5 py-1 text-[10px] text-gold font-mono"
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <label className="text-[9px] font-mono text-dune-400 uppercase flex items-center gap-1">
+                          In
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            value={Number(m.start.toFixed(1))}
+                            onChange={(e) =>
+                              updateMotionGraphic(m.id, {
+                                start: Math.max(0, Math.min(m.end - 1.0, +e.target.value)),
+                              })
+                            }
+                            className="w-12 bg-ink border border-line rounded px-1 py-0.5 text-[10px] text-cream"
+                          />
+                        </label>
+                        <label className="text-[9px] font-mono text-dune-400 uppercase flex items-center gap-1">
+                          Out
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={Number(m.end.toFixed(1))}
+                            onChange={(e) =>
+                              updateMotionGraphic(m.id, {
+                                end: Math.max(m.start + 1.0, +e.target.value),
+                              })
+                            }
+                            className="w-12 bg-ink border border-line rounded px-1 py-0.5 text-[10px] text-cream"
+                          />
+                        </label>
+                        {(typeof m.x === "number" || typeof m.y === "number") && (
+                          <button
+                            type="button"
+                            onClick={() => updateMotionGraphic(m.id, { x: undefined, y: undefined })}
+                            className="text-[10px] text-gold hover:underline"
+                          >
+                            Reset pos
+                          </button>
+                        )}
+                        <div className="flex-1" />
+                        <button
+                          type="button"
+                          onClick={() => removeMotionGraphic(m.id)}
+                          className="text-[10px] font-bold text-cut hover:underline"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+      )}
+
+      {/* Visual Motion Template Library (+ Add at playhead) */}
+      <Section title="+ Add motion graphic">
+        <p className="text-[10px] text-dune-400 mb-2">
+          Hover to animate · click to insert 3.5s at playhead ({fmtTime(s.currentTime, true)}). Drag on preview to reposition.
+        </p>
+        <div className="grid grid-cols-2 gap-2">
+          {MOTION_GRAPHIC_CATALOG.map((entry) => (
+            <TemplateFramePreview
+              key={entry.kind}
+              mode="motion"
+              kind={entry.kind}
+              themeId={s.motionThemeId}
+              label={entry.name}
+              tagline={entry.tagline}
+              onClick={() => addMotionGraphicAt(entry.kind, s.currentTime)}
+            />
+          ))}
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+/* ---------------- Step 4: Zoom & Hook ---------------- */
 
 function StepZoom() {
   const {
@@ -794,7 +1133,7 @@ function StepZoom() {
   );
 }
 
-/* ---------------- Step 4: Audio & SFX ---------------- */
+/* ---------------- Step 5: Audio & SFX ---------------- */
 
 function StepAudio() {
   const { s, setSettings, uploadCustomMusic, clearCustomMusic } = useStudio();
@@ -987,7 +1326,7 @@ function StepAudio() {
   );
 }
 
-/* ---------------- Step 5: Export + Applied Layers Summary + Brand Kit + Copy Pack ---------------- */
+/* ---------------- Step 6: Export + Applied Layers Summary + Brand Kit + Copy Pack ---------------- */
 
 function StepExport() {
   const { s, setSettings, updateBrandKit, exportNow, cancelExport, openUpgrade, downloadSrt, downloadVtt, showToast } = useStudio();

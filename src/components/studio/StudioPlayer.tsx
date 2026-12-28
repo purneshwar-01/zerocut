@@ -8,29 +8,45 @@
    - Flashing corner pill ("⚡ Skipped silence") whenever After playback jumps over a cut
    - 1:1 Retention Overlay Preview synced with editable s.zoomPoints */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments, mergeCuts } from "@/lib/cuts";
 import { fmtTime, clampCaptionPos, normalizeCaptionPos } from "@/lib/types";
-import type { BrollClip, CaptionCoords, CaptionStyleName } from "@/lib/types";
+import type { BrollClip } from "@/lib/types";
 import {
   buildZoomEvents,
   captionFontFamily,
   evaluateZoomScale,
-  fontWeightNumber,
   getActiveHookText,
+  renderCaptionTemplateOnCanvas,
   resolveActiveCaption,
 } from "@/lib/overlayRenderer";
+import { getMotionGraphicRect, renderMotionGraphicsOnCanvas } from "@/lib/motionGraphics";
 import { playPreviewSfx } from "@/lib/audioStudio";
 
 export default function StudioPlayer() {
-  const { s, videoRef, seek, togglePlay, togglePreviewCuts, setSettings, setPlaying, setCurrentTime } = useStudio();
+  const {
+    s,
+    videoRef,
+    seek,
+    togglePlay,
+    togglePreviewCuts,
+    setSettings,
+    setSelectedMotionId,
+    updateMotionGraphic,
+    setActiveStep,
+    setPlaying,
+    setCurrentTime,
+  } = useStudio();
   const stageRef = useRef<HTMLDivElement>(null);
   const fittedBoxRef = useRef<HTMLDivElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const rafRef = useRef(0);
   const lastUpdate = useRef(0);
   const lastZoomIdxRef = useRef<number>(-1);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragStateRef = useRef<{ type: "motion"; id: string } | { type: "caption" } | null>(null);
+  const [dragLabel, setDragLabel] = useState<string | null>(null);
   const [skipFlashLabel, setSkipFlashLabel] = useState<string | null>(null);
   const [naturalDims, setNaturalDims] = useState<{ w: number; h: number }>({ w: 16, h: 9 });
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 });
@@ -247,6 +263,157 @@ export default function StudioPlayer() {
   const objPosPct = Math.round(50 + Math.max(-1, Math.min(1, s.settings.reframeOffsetX)) * 50);
   const showWatermark = !(s.isPro && s.settings.hideWatermark);
   const isCropping = s.settings.ratio !== "original";
+  const effectiveRatio =
+    s.settings.ratio === "original" && naturalDims.h > naturalDims.w ? "9:16" : s.settings.ratio;
+
+  // Deterministic 1:1 HiDPI Canvas overlay draw (identical renderers to WebCodecs MP4 export)
+  const drawOverlay = useCallback(
+    (timeOverride?: number) => {
+      const canvas = overlayCanvasRef.current;
+      if (!canvas) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const W = fittedBox.w;
+      const H = fittedBox.h;
+      const targetW = Math.round(W * dpr);
+      const targetH = Math.round(H * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+
+      const t = timeOverride ?? s.currentTime;
+
+      // 1) Motion Graphics Layer (preview passes selectedMotionId for dashed frame)
+      if (s.previewCuts && s.motionGraphics.length > 0) {
+        renderMotionGraphicsOnCanvas(ctx, W, H, t, s.motionGraphics, s.selectedMotionId);
+      }
+
+      // 2) 10-Template Semantic Kinetic Captions
+      if (s.captionsOn) {
+        const cap = resolveActiveCaption(t, s.captions);
+        if (cap) {
+          renderCaptionTemplateOnCanvas(ctx, W, H, {
+            words: cap.words,
+            activeWordIndex: cap.activeWordIndex,
+            wordElapsed: Math.max(0, t - (cap.words[cap.activeWordIndex]?.start ?? t)),
+            cueElapsed: Math.max(0, t - cap.cue.start),
+            templateId: s.captionTemplateId,
+            pos: s.settings.captionPos,
+            sizePct: s.settings.captionSize,
+            accent: s.settings.brandAccent,
+            weightPref: s.settings.brandFontWeight,
+            ratio: effectiveRatio,
+            emphasisWords: s.emphasisWords,
+          });
+        }
+      }
+    },
+    [
+      fittedBox.w,
+      fittedBox.h,
+      s.currentTime,
+      s.previewCuts,
+      s.motionGraphics,
+      s.selectedMotionId,
+      s.captionsOn,
+      s.captions,
+      s.captionTemplateId,
+      s.settings.captionPos,
+      s.settings.captionSize,
+      s.settings.brandAccent,
+      s.settings.brandFontWeight,
+      s.emphasisWords,
+      effectiveRatio,
+    ]
+  );
+
+  // Redraw immediately when state/playhead/size changes
+  useEffect(() => {
+    drawOverlay();
+  }, [drawOverlay]);
+
+  // Smooth 60fps overlay rAF loop during playback so spring entrances & counters glide cleanly
+  useEffect(() => {
+    if (!s.playing) return;
+    let raf = 0;
+    const tick = () => {
+      const v = videoRef.current;
+      drawOverlay(v ? v.currentTime : undefined);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [s.playing, drawOverlay, videoRef]);
+
+  // Interactive pointer hit-testing for dragging BOTH Motion Graphics & Captions on the canvas
+  const updateDragAt = useCallback(
+    (clientX: number, clientY: number) => {
+      const drag = dragStateRef.current;
+      const el = fittedBoxRef.current;
+      if (!drag || !el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = (clientX - rect.left) / rect.width;
+      const ny = (clientY - rect.top) / rect.height;
+      if (drag.type === "motion") {
+        const cx = Math.max(0.12, Math.min(0.88, nx));
+        const cy = Math.max(0.12, Math.min(0.88, ny));
+        updateMotionGraphic(drag.id, { x: cx, y: cy });
+        setDragLabel(`Motion ${Math.round(cx * 100)}% · ${Math.round(cy * 100)}%`);
+      } else {
+        const nextPos = clampCaptionPos({ x: nx, y: ny });
+        setSettings({ captionPos: nextPos });
+        setDragLabel(`Caption ${Math.round(nextPos.x * 100)}% · ${Math.round(nextPos.y * 100)}%`);
+      }
+    },
+    [setSettings, updateMotionGraphic]
+  );
+
+  const onOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = fittedBoxRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+
+    // 1) Check active motion graphics (topmost first)
+    if (s.previewCuts) {
+      for (let i = s.motionGraphics.length - 1; i >= 0; i--) {
+        const m = s.motionGraphics[i];
+        if (s.currentTime < m.start || s.currentTime > m.end) continue;
+        const r = getMotionGraphicRect(m, fittedBox.w, fittedBox.h);
+        if (px >= r.x - 6 && px <= r.x + r.w + 6 && py >= r.y - 6 && py <= r.y + r.h + 6) {
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          dragStateRef.current = { type: "motion", id: m.id };
+          setSelectedMotionId(m.id);
+          setActiveStep("motion");
+          updateDragAt(e.clientX, e.clientY);
+          return;
+        }
+      }
+    }
+
+    // 2) Check active caption band around captionPos
+    if (s.captionsOn && activeCaption) {
+      const anchor = normalizeCaptionPos(s.settings.captionPos);
+      const cx = anchor.x * fittedBox.w;
+      const cy = anchor.y * fittedBox.h;
+      const halfW = fittedBox.w * 0.44;
+      const halfH = Math.max(36, fittedBox.h * 0.12);
+      if (Math.abs(px - cx) <= halfW && Math.abs(py - cy) <= halfH) {
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragStateRef.current = { type: "caption" };
+        updateDragAt(e.clientX, e.clientY);
+        return;
+      }
+    }
+  };
 
   return (
     <div className="h-[46vh] lg:h-full lg:flex-1 lg:min-h-0 flex flex-col bg-black/40 min-w-0">
@@ -319,28 +486,53 @@ export default function StudioPlayer() {
             </div>
           )}
 
-          {/* Kinetic Word-by-Word Caption Overlay — directly draggable inside fittedBox */}
-          {activeCaption && (
-            <KineticCaptionOverlay
-              words={activeCaption.words}
-              activeWordIndex={activeCaption.activeWordIndex}
-              style={s.settings.captionStyle}
-              pos={s.settings.captionPos}
-              sizePct={s.settings.captionSize}
-              boxHeight={fittedBox.h}
-              accent={s.settings.brandAccent}
-              fontWeight={s.settings.brandFontWeight}
-              ratio={s.settings.ratio === "original" && naturalDims.h > naturalDims.w ? "9:16" : s.settings.ratio}
-              containerRef={fittedBoxRef}
-              onMove={(next) => setSettings({ captionPos: next })}
+          {/* 1:1 HiDPI Canvas Overlay: Motion Graphics + 10-Template Semantic Captions */}
+          <canvas
+            ref={overlayCanvasRef}
+            className="absolute inset-0 w-full h-full pointer-events-none"
+          />
+
+          {/* Transparent Drag Hit Layer (supports dragging both Motion Cards & Captions) */}
+          {(s.captionsOn || s.motionGraphics.length > 0) && (
+            <div
+              onPointerDown={onOverlayPointerDown}
+              onPointerMove={(e) => {
+                if (!dragStateRef.current) return;
+                e.stopPropagation();
+                updateDragAt(e.clientX, e.clientY);
+              }}
+              onPointerUp={(e) => {
+                if (!dragStateRef.current) return;
+                e.stopPropagation();
+                e.currentTarget.releasePointerCapture(e.pointerId);
+                dragStateRef.current = null;
+                setDragLabel(null);
+              }}
+              onPointerCancel={() => {
+                dragStateRef.current = null;
+                setDragLabel(null);
+              }}
+              onClick={(e) => {
+                if (dragStateRef.current) {
+                  e.stopPropagation();
+                  return;
+                }
+                togglePlay();
+              }}
+              className="absolute inset-0 touch-none"
+              style={{ cursor: dragLabel ? "grabbing" : "default" }}
             />
+          )}
+
+          {dragLabel && (
+            <div className="absolute top-2.5 left-1/2 -translate-x-1/2 pointer-events-none px-2 py-0.5 rounded bg-ink/90 border border-accent font-mono text-[10px] text-accent whitespace-nowrap">
+              {dragLabel}
+            </div>
           )}
 
           {/* Reels / Shorts Safe-Zone Guide Overlay */}
           {s.settings.safeZoneGuide && (
-            <SafeZoneOverlay
-              ratio={s.settings.ratio === "original" && naturalDims.h > naturalDims.w ? "9:16" : s.settings.ratio}
-            />
+            <SafeZoneOverlay ratio={effectiveRatio} />
           )}
 
           {/* Free-tier subtle corner watermark */}
@@ -524,164 +716,6 @@ function SafeZoneOverlay({ ratio }: { ratio: "original" | "9:16" | "1:1" | "16:9
         className="absolute left-0 right-0 top-0 border-b border-dashed border-gold/60 bg-gold/5"
         style={{ height: isVertical ? "6%" : "4%" }}
       />
-    </div>
-  );
-}
-
-function KineticCaptionOverlay({
-  words,
-  activeWordIndex,
-  style,
-  pos,
-  sizePct,
-  boxHeight,
-  accent,
-  fontWeight,
-  ratio,
-  containerRef,
-  onMove,
-}: {
-  words: { word: string; start: number; end: number }[];
-  activeWordIndex: number;
-  style: CaptionStyleName;
-  pos: CaptionCoords;
-  sizePct: number;
-  boxHeight: number;
-  accent: string;
-  fontWeight: "normal" | "bold" | "black";
-  ratio: "original" | "9:16" | "1:1" | "16:9";
-  containerRef: React.RefObject<HTMLDivElement | null>;
-  onMove: (next: CaptionCoords) => void;
-}) {
-  const [dragging, setDragging] = useState(false);
-  const anchor = normalizeCaptionPos(pos);
-  const rawText = words.map((w) => w.word).join(" ");
-  const xPct = anchor.x * 100;
-  const yPct = anchor.y * 100;
-  const maxWidth = ratio === "9:16" ? "78%" : "84%";
-  const isPop = style === "pop";
-  const weight = isPop ? 900 : fontWeightNumber(fontWeight);
-  const fontSize = `${Math.max(12, Math.round((sizePct / 100) * boxHeight * 0.72))}px`;
-
-  const updateFromPointer = (clientX: number, clientY: number) => {
-    const el = containerRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    onMove(
-      clampCaptionPos({
-        x: (clientX - rect.left) / rect.width,
-        y: (clientY - rect.top) / rect.height,
-      })
-    );
-  };
-
-  return (
-    <div
-      role="group"
-      aria-label="Draggable caption position overlay"
-      title="Drag to reposition captions"
-      onClick={(e) => e.stopPropagation()}
-      onPointerDown={(e) => {
-        e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        setDragging(true);
-        updateFromPointer(e.clientX, e.clientY);
-      }}
-      onPointerMove={(e) => {
-        if (!dragging) return;
-        e.stopPropagation();
-        updateFromPointer(e.clientX, e.clientY);
-      }}
-      onPointerUp={(e) => {
-        if (!dragging) return;
-        e.stopPropagation();
-        e.currentTarget.releasePointerCapture(e.pointerId);
-        setDragging(false);
-      }}
-      onPointerCancel={() => setDragging(false)}
-      className={`absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto touch-none select-none text-center flex flex-wrap justify-center gap-x-[0.28em] gap-y-[0.12em] leading-[1.22] rounded-md transition-[border-color] ${
-        dragging
-          ? "cursor-grabbing border border-dashed border-accent/90"
-          : "cursor-grab border border-dashed border-transparent hover:border-cream/55"
-      }`}
-      style={{
-        left: `${xPct}%`,
-        top: `${yPct}%`,
-        maxWidth,
-        fontFamily: captionFontFamily(rawText),
-        fontSize,
-        fontWeight: weight,
-        padding: "0.14em 0.28em",
-      }}
-    >
-      {dragging && (
-        <span className="absolute -top-5 left-1/2 -translate-x-1/2 pointer-events-none px-1.5 py-0.5 rounded bg-ink/90 border border-accent/60 font-mono text-[9px] text-accent whitespace-nowrap">
-          {Math.round(anchor.x * 100)}% · {Math.round(anchor.y * 100)}%
-        </span>
-      )}
-      {words.map((w, idx) => {
-        const isActive = idx === activeWordIndex;
-        const text = isPop ? w.word.toUpperCase() : w.word;
-        if (style === "karaoke") {
-          return (
-            <span
-              key={`${idx}-${w.start}`}
-              className="px-[0.16em] py-[0.04em] rounded-[0.22em] transition-colors duration-75"
-              style={
-                isActive
-                  ? { background: accent, color: "#171410" }
-                  : { color: "#faf7ee", textShadow: "0 1px 3px rgba(0,0,0,0.9)" }
-              }
-            >
-              {text}
-            </span>
-          );
-        }
-        if (style === "pop") {
-          return (
-            <span
-              key={`${idx}-${w.start}`}
-              className="inline-block transition-transform duration-75"
-              style={{
-                color: isActive ? accent : "#faf7ee",
-                transform: isActive ? "scale(1.09)" : "scale(1)",
-                textShadow:
-                  "0 2px 0 #171410, 0 -2px 0 #171410, 2px 0 0 #171410, -2px 0 0 #171410, 2px 2px 0 #171410, -2px -2px 0 #171410",
-              }}
-            >
-              {text}
-            </span>
-          );
-        }
-        if (style === "clean") {
-          return (
-            <span
-              key={`${idx}-${w.start}`}
-              className="transition-colors duration-75"
-              style={{
-                color: isActive ? accent : "#faf7ee",
-                textShadow:
-                  "0 1.5px 0 rgba(17,14,10,0.92), 0 -1.5px 0 rgba(17,14,10,0.92), 1.5px 0 0 rgba(17,14,10,0.92), -1.5px 0 0 rgba(17,14,10,0.92), 0 3px 6px rgba(0,0,0,0.72)",
-              }}
-            >
-              {text}
-            </span>
-          );
-        }
-        return (
-          <span
-            key={`${idx}-${w.start}`}
-            className="transition-colors duration-75"
-            style={{
-              color: isActive ? accent : "#ffffff",
-              textShadow: "0 1px 4px rgba(0,0,0,0.95)",
-            }}
-          >
-            {text}
-          </span>
-        );
-      })}
     </div>
   );
 }

@@ -9,16 +9,23 @@ import type {
   BrollClip,
   CaptionCue,
   CaptionLanguage,
+  CaptionTemplateId,
   Cut,
   DirectorVibe,
+  MotionGraphicItem,
+  MotionGraphicKind,
+  MotionThemeId,
   PacingPresetId,
   PresetVibeId,
   ProjectMeta,
   Settings,
   TranscriptSegment,
+  VideoArchetype,
   VideoAspect,
+  VideoFormat,
 } from "@/lib/types";
 import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normalizeCaptionPos, uid } from "@/lib/types";
+import { getMotionCatalogEntry } from "@/lib/motionGraphics";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
 import { analyzeAudio, clampCrossfadeMs, decodeAudio, detectSilence, detectSilentBRoll } from "@/lib/audio";
@@ -66,7 +73,7 @@ interface AnalysisStore {
   bRoll?: BRollDetection;
 }
 
-export type StudioStep = "cut" | "captions" | "zoom" | "audio" | "export";
+export type StudioStep = "cut" | "captions" | "motion" | "zoom" | "audio" | "export";
 export type TimelineTool = "scrub" | "cut";
 export type StudioStage = "upload" | "brief" | "directing" | "studio";
 
@@ -136,6 +143,15 @@ export interface StudioState {
   selectedZoomIdx: number | null;
   brollClips: BrollClip[];
   selectedBrollId: string | null;
+  captionTemplateId: CaptionTemplateId;
+  aiRecommendedCaptionStyle: CaptionTemplateId | null;
+  motionThemeId: MotionThemeId;
+  aiRecommendedMotionTheme: MotionThemeId | null;
+  emphasisWords: string[];
+  motionGraphics: MotionGraphicItem[];
+  selectedMotionId: string | null;
+  detectedArchetype: VideoArchetype | null;
+  detectedFormat: VideoFormat | null;
   settings: Settings;
   analysis: AnalysisStore | null;
   analyzing: { active: boolean; pct: number; stage: string };
@@ -188,6 +204,13 @@ interface StudioApi {
   updateBrollClip: (id: string, patch: Partial<BrollClip>) => void;
   removeBrollClip: (id: string) => void;
   addLocalBrollFile: (file: File, atTime: number) => void;
+  setCaptionTemplateId: (id: CaptionTemplateId) => void;
+  setMotionThemeId: (id: MotionThemeId) => void;
+  applyMotionThemeToAll: (id: MotionThemeId) => void;
+  setSelectedMotionId: (id: string | null) => void;
+  addMotionGraphicAt: (kind: MotionGraphicKind, atTime: number) => void;
+  updateMotionGraphic: (id: string, patch: Partial<MotionGraphicItem>) => void;
+  removeMotionGraphic: (id: string) => void;
   setRemoveDeadAir: (enabled: boolean) => void;
   setDirectorConfig: (patch: Partial<DirectorConfig>) => void;
   runDirectorAutoEdit: () => Promise<void>;
@@ -308,6 +331,15 @@ export default function StudioApp() {
     selectedZoomIdx: null,
     brollClips: [],
     selectedBrollId: null,
+    captionTemplateId: "raj_editorial",
+    aiRecommendedCaptionStyle: null,
+    motionThemeId: "paper_ink",
+    aiRecommendedMotionTheme: null,
+    emphasisWords: [],
+    motionGraphics: [],
+    selectedMotionId: null,
+    detectedArchetype: null,
+    detectedFormat: null,
     settings: { ...DEFAULT_SETTINGS, ...initialBrand },
     analysis: null,
     analyzing: { active: false, pct: 0, stage: "" },
@@ -463,6 +495,13 @@ export default function StudioApp() {
         selectedZoomIdx: null,
         brollClips: [],
         selectedBrollId: null,
+        aiRecommendedCaptionStyle: null,
+        aiRecommendedMotionTheme: null,
+        emphasisWords: [],
+        motionGraphics: [],
+        selectedMotionId: null,
+        detectedArchetype: null,
+        detectedFormat: null,
         settings: {
           ...prev.settings,
           hookEnabled: false,
@@ -608,8 +647,14 @@ export default function StudioApp() {
                 text: c.text,
                 words: c.words,
               }));
+        const nextCaptionTpl: CaptionTemplateId =
+          blueprint.recommendedCaptionStyle ?? prev.captionTemplateId;
+        const nextMotionTheme: MotionThemeId =
+          blueprint.recommendedMotionTheme ?? prev.motionThemeId;
         const nextSettings: Settings = {
           ...prev.settings,
+          captionTemplateId: nextCaptionTpl,
+          motionThemeId: nextMotionTheme,
           hookEnabled: false, // Hook Banner stays OFF by default
           hookText: !prev.settings.hookText && blueprint.hook_text ? blueprint.hook_text : prev.settings.hookText,
         };
@@ -624,6 +669,15 @@ export default function StudioApp() {
           captionsOn: fullCaptions.length > 0 ? true : prev.captionsOn,
           zoomPoints: blueprint.zoom_points?.length ? blueprint.zoom_points : prev.zoomPoints,
           selectedZoomIdx: null,
+          captionTemplateId: nextCaptionTpl,
+          aiRecommendedCaptionStyle: blueprint.recommendedCaptionStyle ?? prev.aiRecommendedCaptionStyle,
+          motionThemeId: nextMotionTheme,
+          aiRecommendedMotionTheme: blueprint.recommendedMotionTheme ?? prev.aiRecommendedMotionTheme,
+          emphasisWords: blueprint.emphasisWords?.length ? blueprint.emphasisWords : prev.emphasisWords,
+          motionGraphics: blueprint.motionGraphics?.length ? blueprint.motionGraphics : prev.motionGraphics,
+          selectedMotionId: null,
+          detectedArchetype: blueprint.detectedArchetype ?? prev.detectedArchetype,
+          detectedFormat: blueprint.detectedFormat ?? prev.detectedFormat,
           aiBlueprint: blueprint,
           aiProvider: provider,
           aiAnalyzing: { active: false, pct: 100, stage: "" },
@@ -1074,6 +1128,9 @@ export default function StudioApp() {
               aiZoomPoints: s.zoomPoints,
               aiHookText: s.aiBlueprint?.hook_text,
               brollClips: s.brollClips,
+              motionGraphics: s.motionGraphics,
+              captionTemplateId: s.captionTemplateId,
+              emphasisWords: s.emphasisWords,
               customMusicBuffer: customMusicBufRef.current,
               showWatermark,
               fps: s.deviceProfile.maxExportFps,
@@ -1149,7 +1206,7 @@ export default function StudioApp() {
     } finally {
       exportAbortRef.current = null;
     }
-  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.deviceProfile, patch, showToast]);
+  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.brollClips, s.zoomPoints, s.motionGraphics, s.captionTemplateId, s.emphasisWords, s.deviceProfile, patch, showToast]);
 
   const cancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -1205,6 +1262,8 @@ export default function StudioApp() {
       aiDone: !!s.aiBlueprint,
       aiBlueprint: s.aiBlueprint,
       brollClips: s.brollClips.filter((b) => b.source !== "local"),
+      motionGraphics: s.motionGraphics,
+      emphasisWords: s.emphasisWords,
     };
     try {
       await saveProject(meta);
@@ -1223,7 +1282,7 @@ export default function StudioApp() {
       setS((prev) => ({ ...prev, autosaveStatus: "unsaved" }));
       showToast("Could not save project locally");
     }
-  }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, refreshProjects, showToast]);
+  }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, s.brollClips, s.motionGraphics, s.emphasisWords, refreshProjects, showToast]);
 
   // debounced autosave (ONLY after user actually edits a real non-sample project)
   useEffect(() => {
@@ -1239,7 +1298,7 @@ export default function StudioApp() {
     return () => {
       if (saveTimer) clearTimeout(saveTimer);
     };
-  }, [s.cuts, s.transcript, s.captions, s.brollClips, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
+  }, [s.cuts, s.transcript, s.captions, s.brollClips, s.motionGraphics, s.emphasisWords, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
 
   const openProject = useCallback(
     async (id: string) => {
@@ -1300,6 +1359,15 @@ export default function StudioApp() {
         selectedCueId: null,
         brollClips: (p.brollClips ?? []).filter((b) => b.source !== "local" || b.url.startsWith("https://")),
         selectedBrollId: null,
+        captionTemplateId: p.settings?.captionTemplateId ?? aiBlueprint?.recommendedCaptionStyle ?? "raj_editorial",
+        aiRecommendedCaptionStyle: aiBlueprint?.recommendedCaptionStyle ?? null,
+        motionThemeId: p.settings?.motionThemeId ?? aiBlueprint?.recommendedMotionTheme ?? "paper_ink",
+        aiRecommendedMotionTheme: aiBlueprint?.recommendedMotionTheme ?? null,
+        emphasisWords: p.emphasisWords ?? aiBlueprint?.emphasisWords ?? [],
+        motionGraphics: p.motionGraphics ?? aiBlueprint?.motionGraphics ?? [],
+        selectedMotionId: null,
+        detectedArchetype: aiBlueprint?.detectedArchetype ?? null,
+        detectedFormat: aiBlueprint?.detectedFormat ?? null,
         settings: {
           ...DEFAULT_SETTINGS,
           ...p.settings,
@@ -1595,6 +1663,79 @@ export default function StudioApp() {
     });
   }, [s.duration, addBrollClip]);
 
+  const setCaptionTemplateId = useCallback((id: CaptionTemplateId) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      captionTemplateId: id,
+      settings: { ...prev.settings, captionTemplateId: id },
+    }));
+  }, []);
+
+  const setMotionThemeId = useCallback((id: MotionThemeId) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      motionThemeId: id,
+      settings: { ...prev.settings, motionThemeId: id },
+    }));
+  }, []);
+
+  const applyMotionThemeToAll = useCallback((id: MotionThemeId) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      motionThemeId: id,
+      settings: { ...prev.settings, motionThemeId: id },
+      motionGraphics: prev.motionGraphics.map((m) => ({ ...m, theme: id })),
+    }));
+    showToast("Theme applied to all motion graphics");
+  }, [showToast]);
+
+  const setSelectedMotionId = useCallback((id: string | null) => {
+    setS((prev) => ({ ...prev, selectedMotionId: id }));
+  }, []);
+
+  const addMotionGraphicAt = useCallback((kind: MotionGraphicKind, atTime: number) => {
+    hasUserEditRef.current = true;
+    const entry = getMotionCatalogEntry(kind);
+    const start = Math.max(0, Math.round(atTime * 100) / 100);
+    const maxEnd = s.duration > start + 1.0 ? Math.min(s.duration, start + 3.5) : start + 3.5;
+    const item: MotionGraphicItem = {
+      ...entry.defaultItem,
+      id: uid(),
+      theme: s.motionThemeId,
+      start,
+      end: Math.round(Math.max(start + 1.0, maxEnd) * 100) / 100,
+    };
+    setS((prev) => ({
+      ...prev,
+      motionGraphics: [...prev.motionGraphics, item].sort((a, b) => a.start - b.start),
+      selectedMotionId: item.id,
+    }));
+    showToast(`Added ${entry.name}`);
+  }, [s.duration, s.motionThemeId, showToast]);
+
+  const updateMotionGraphic = useCallback((id: string, mPatch: Partial<MotionGraphicItem>) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      motionGraphics: prev.motionGraphics
+        .map((m) => (m.id === id ? { ...m, ...mPatch } : m))
+        .sort((a, b) => a.start - b.start),
+    }));
+  }, []);
+
+  const removeMotionGraphic = useCallback((id: string) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({
+      ...prev,
+      motionGraphics: prev.motionGraphics.filter((m) => m.id !== id),
+      selectedMotionId: prev.selectedMotionId === id ? null : prev.selectedMotionId,
+    }));
+    showToast("Motion graphic removed");
+  }, [showToast]);
+
   const setRemoveDeadAir = useCallback(
     (enabled: boolean) => {
       hasUserEditRef.current = true;
@@ -1661,6 +1802,15 @@ export default function StudioApp() {
       captions: [],
       captionsOn: false,
       zoomPoints: [],
+      brollClips: [],
+      selectedBrollId: null,
+      aiRecommendedCaptionStyle: null,
+      aiRecommendedMotionTheme: null,
+      emphasisWords: [],
+      motionGraphics: [],
+      selectedMotionId: null,
+      detectedArchetype: null,
+      detectedFormat: null,
       aiBlueprint: null,
       aiProvider: null,
       analysis: null,
@@ -1968,10 +2118,21 @@ export default function StudioApp() {
       selectedZoomIdx: null,
       brollClips: resolvedBroll,
       selectedBrollId: null,
+      captionTemplateId: blueprint.recommendedCaptionStyle ?? prev.captionTemplateId,
+      aiRecommendedCaptionStyle: blueprint.recommendedCaptionStyle ?? null,
+      motionThemeId: blueprint.recommendedMotionTheme ?? prev.motionThemeId,
+      aiRecommendedMotionTheme: blueprint.recommendedMotionTheme ?? null,
+      emphasisWords: blueprint.emphasisWords ?? [],
+      motionGraphics: blueprint.motionGraphics ?? [],
+      selectedMotionId: null,
+      detectedArchetype: blueprint.detectedArchetype ?? null,
+      detectedFormat: blueprint.detectedFormat ?? null,
       aiBlueprint: blueprint,
       aiProvider: provider,
       settings: {
         ...prev.settings,
+        captionTemplateId: blueprint.recommendedCaptionStyle ?? prev.captionTemplateId,
+        motionThemeId: blueprint.recommendedMotionTheme ?? prev.motionThemeId,
         pacingPreset: vibePreset.id,
         sensitivity: vibePreset.sensitivity,
         minSilenceMs: vibePreset.minSilenceMs,
@@ -2045,6 +2206,13 @@ export default function StudioApp() {
       updateBrollClip,
       removeBrollClip,
       addLocalBrollFile,
+      setCaptionTemplateId,
+      setMotionThemeId,
+      applyMotionThemeToAll,
+      setSelectedMotionId,
+      addMotionGraphicAt,
+      updateMotionGraphic,
+      removeMotionGraphic,
       setRemoveDeadAir,
       setDirectorConfig,
       runDirectorAutoEdit,
@@ -2121,6 +2289,8 @@ export default function StudioApp() {
       setActiveStep, setTimelineTool, setTimelineZoom, setSelectedCueId, setSelectedZoomIdx,
       addZoomAt, updateZoomTime, removeZoom,
       setSelectedBrollId, addBrollClip, updateBrollClip, removeBrollClip, addLocalBrollFile,
+      setCaptionTemplateId, setMotionThemeId, applyMotionThemeToAll, setSelectedMotionId,
+      addMotionGraphicAt, updateMotionGraphic, removeMotionGraphic,
       setRemoveDeadAir,
       setDirectorConfig, runDirectorAutoEdit, skipDirectorToStudio, changeVideoToUpload,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
@@ -2317,9 +2487,10 @@ export default function StudioApp() {
 const RAIL_STEPS: Array<{ id: StudioStep; num: string; label: string }> = [
   { id: "cut", num: "1", label: "Cut" },
   { id: "captions", num: "2", label: "Captions" },
-  { id: "zoom", num: "3", label: "Zoom" },
-  { id: "audio", num: "4", label: "Audio" },
-  { id: "export", num: "5", label: "Export" },
+  { id: "motion", num: "3", label: "Motion" },
+  { id: "zoom", num: "4", label: "Zoom" },
+  { id: "audio", num: "5", label: "Audio" },
+  { id: "export", num: "6", label: "Export" },
 ];
 
 function ToolRail() {
@@ -2328,6 +2499,7 @@ function ToolRail() {
   const isDone = (id: StudioStep): boolean => {
     if (id === "cut") return Boolean(s.aiBlueprint || s.analysis || s.cuts.some((c) => !c.disabled));
     if (id === "captions") return s.captions.length > 0;
+    if (id === "motion") return s.motionGraphics.length > 0;
     if (id === "zoom") return s.zoomPoints.length > 0 || (s.settings.hookEnabled && Boolean(s.settings.hookText || s.aiBlueprint?.hook_text));
     if (id === "audio") return s.settings.voicePolish || s.settings.musicTrackId !== "none" || s.settings.sfxEnabled;
     return Boolean(s.exportResult);
@@ -2345,6 +2517,13 @@ function ToolRail() {
         return (
           <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <rect x="2" y="5" width="20" height="14" rx="2" /><path d="M6 12h4M12 12h6M6 16h12" />
+          </svg>
+        );
+      case "motion":
+        return (
+          <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 2 14.8 8.2 21 11l-6.2 2.8L12 20l-2.8-6.2L3 11l6.2-2.8L12 2z" />
+            <path d="M5 3v2M4 4h2M19 19v2M18 20h2" />
           </svg>
         );
       case "zoom":

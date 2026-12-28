@@ -17,6 +17,7 @@ import { keepSegments } from "@/lib/cuts";
 import { fmtTime, uid } from "@/lib/types";
 import type { BrollStockItem } from "@/lib/types";
 import { MUSIC_TRACKS } from "@/lib/audioStudio";
+import { getMotionCatalogEntry } from "@/lib/motionGraphics";
 import { getProxiedBrollUrl, searchBrollStock } from "@/lib/aiClient";
 
 export default function Timeline() {
@@ -34,6 +35,9 @@ export default function Timeline() {
     updateBrollClip,
     removeBrollClip,
     addLocalBrollFile,
+    setSelectedMotionId,
+    updateMotionGraphic,
+    removeMotionGraphic,
     uploadCustomMusic,
     setActiveStep,
     addZoomAt,
@@ -51,6 +55,13 @@ export default function Timeline() {
   const scrubbingRef = useRef(false);
   const cutDragStartRef = useRef<number | null>(null);
   const draggingZoomIdxRef = useRef<number | null>(null);
+  const motionDragRef = useRef<{
+    id: string;
+    mode: "move" | "trim-start" | "trim-end";
+    originTime: number;
+    initStart: number;
+    initEnd: number;
+  } | null>(null);
 
   const dur = Math.max(0.1, s.duration || 0);
   const pct = (t: number) => Math.max(0, Math.min(100, (t / dur) * 100));
@@ -64,6 +75,10 @@ export default function Timeline() {
   const selectedBroll = useMemo(
     () => s.brollClips.find((b) => b.id === s.selectedBrollId) ?? null,
     [s.brollClips, s.selectedBrollId]
+  );
+  const selectedMotion = useMemo(
+    () => s.motionGraphics.find((m) => m.id === s.selectedMotionId) ?? null,
+    [s.motionGraphics, s.selectedMotionId]
   );
 
   useEffect(() => {
@@ -153,11 +168,31 @@ export default function Timeline() {
         seek(timeFromClientX(e.clientX));
       } else if (draggingZoomIdxRef.current !== null) {
         updateZoomTime(draggingZoomIdxRef.current, timeFromClientX(e.clientX));
+      } else if (motionDragRef.current) {
+        const md = motionDragRef.current;
+        const curT = timeFromClientX(e.clientX);
+        const dt = curT - md.originTime;
+        const maxDur = s.duration > 0 ? s.duration : Math.max(md.initEnd + 10, 60);
+        if (md.mode === "move") {
+          const span = Math.max(1.0, md.initEnd - md.initStart);
+          const nextStart = Math.max(0, Math.min(maxDur - span, md.initStart + dt));
+          updateMotionGraphic(md.id, {
+            start: Math.round(nextStart * 100) / 100,
+            end: Math.round((nextStart + span) * 100) / 100,
+          });
+        } else if (md.mode === "trim-start") {
+          const nextStart = Math.max(0, Math.min(md.initEnd - 1.0, md.initStart + dt));
+          updateMotionGraphic(md.id, { start: Math.round(nextStart * 100) / 100 });
+        } else {
+          const nextEnd = Math.max(md.initStart + 1.0, Math.min(maxDur, md.initEnd + dt));
+          updateMotionGraphic(md.id, { end: Math.round(nextEnd * 100) / 100 });
+        }
       }
     };
     const onUp = () => {
       scrubbingRef.current = false;
       draggingZoomIdxRef.current = null;
+      motionDragRef.current = null;
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -165,7 +200,7 @@ export default function Timeline() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
     };
-  }, [seek, timeFromClientX, updateZoomTime]);
+  }, [seek, timeFromClientX, updateZoomTime, updateMotionGraphic, s.duration]);
 
   const ticks = useMemo(() => {
     if (s.duration <= 0) return [];
@@ -377,22 +412,60 @@ export default function Timeline() {
         </div>
       )}
 
+      {/* Selected Motion Graphic Compact Strip */}
+      {!selectedBroll && selectedMotion && (
+        <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-1.5 border-b border-accent/40 bg-panel2 text-[11px]">
+          <span className="font-mono font-bold text-accent uppercase tracking-wider text-[10px] truncate max-w-[180px]">
+            {getMotionCatalogEntry(selectedMotion.kind).icon} {selectedMotion.title}
+          </span>
+          <span className="font-mono text-[10px] text-dune-400 tabular-nums">
+            {fmtTime(selectedMotion.start, true)}–{fmtTime(selectedMotion.end, true)}
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveStep("motion")}
+            className="chip rounded px-2 py-0.5 text-[10px] font-semibold hover:border-accent text-cream"
+          >
+            Edit card
+          </button>
+          <div className="flex-1" />
+          <button
+            type="button"
+            onClick={() => removeMotionGraphic(selectedMotion.id)}
+            className="text-cut font-bold text-[10px] hover:underline"
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedMotionId(null)}
+            className="text-dune-400 hover:text-cream text-xs px-1"
+            aria-label="Close motion inspector"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Multi-Track Scrollable Timeline */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Track Labels Column */}
         <div className="w-16 shrink-0 border-r border-line bg-ink/80 flex flex-col text-[9px] font-mono uppercase tracking-wider text-dune-500">
           <div className="h-6 border-b border-line/60 flex items-center justify-center">Time</div>
-          <div className="h-[48px] border-b border-line/60 flex flex-col items-center justify-center gap-0.5 text-dune-300">
+          <div className="h-[46px] border-b border-line/60 flex flex-col items-center justify-center gap-0.5 text-dune-300">
             <span>Video</span>
             <span className="text-[8px] text-gold">◆ Zoom</span>
           </div>
-          <div className="h-7 border-b border-line/60 flex items-center justify-center text-gold font-bold">
+          <div className="h-[26px] border-b border-line/60 flex items-center justify-center text-gold font-bold">
             B-ROLL
           </div>
-          <div className="h-7 border-b border-line/60 flex items-center justify-center text-accent">
+          <div className="h-[26px] border-b border-line/60 flex items-center justify-center text-accent font-bold">
+            MOTION
+          </div>
+          <div className="h-[26px] border-b border-line/60 flex items-center justify-center text-dune-300">
             Caps
           </div>
-          <div className="h-7 flex items-center justify-center text-keep">
+          <div className="h-[26px] flex items-center justify-center text-keep">
             Audio
           </div>
         </div>
@@ -434,7 +507,7 @@ export default function Timeline() {
               onPointerMove={onTrack1PointerMove}
               onPointerUp={onTrack1PointerUp}
               onDoubleClick={onTrack1DoubleClick}
-              className={`relative h-[48px] border-b border-line/60 ${
+              className={`relative h-[46px] border-b border-line/60 ${
                 s.timelineTool === "cut" ? "cursor-crosshair" : "cursor-ew-resize"
               }`}
             >
@@ -484,7 +557,7 @@ export default function Timeline() {
             </div>
 
             {/* Track 2: B-ROLL blocks in warm gold #e8a33d */}
-            <div className="relative h-7 border-b border-line/60 bg-panel/30">
+            <div className="relative h-[26px] border-b border-line/60 bg-panel/30">
               {s.brollClips.map((b) => {
                 const left = pct(b.start);
                 const width = Math.max(1.2, pct(b.end) - left);
@@ -495,6 +568,7 @@ export default function Timeline() {
                     type="button"
                     onClick={() => {
                       seek(b.start);
+                      setSelectedMotionId(null);
                       setSelectedBrollId(selected ? null : b.id);
                     }}
                     title={`${b.query || "B-roll"} (${b.layout}) · ${fmtTime(b.start, true)}–${fmtTime(b.end, true)}`}
@@ -518,8 +592,87 @@ export default function Timeline() {
               })}
             </div>
 
-            {/* Track 3: Captions */}
-            <div className="relative h-7 border-b border-line/60 bg-panel/40">
+            {/* Track 3: MOTION blocks (click to select, drag body to move, drag edges to trim) */}
+            <div className="relative h-[26px] border-b border-line/60 bg-panel/25">
+              {s.motionGraphics.map((m) => {
+                const left = pct(m.start);
+                const width = Math.max(1.8, pct(m.end) - left);
+                const selected = s.selectedMotionId === m.id;
+                const entry = getMotionCatalogEntry(m.kind);
+                return (
+                  <div
+                    key={m.id}
+                    role="button"
+                    tabIndex={0}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      seek(m.start);
+                      setSelectedBrollId(null);
+                      setSelectedMotionId(m.id);
+                      setActiveStep("motion");
+                      motionDragRef.current = {
+                        id: m.id,
+                        mode: "move",
+                        originTime: timeFromClientX(e.clientX),
+                        initStart: m.start,
+                        initEnd: m.end,
+                      };
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Delete" || e.key === "Backspace") {
+                        e.preventDefault();
+                        removeMotionGraphic(m.id);
+                      }
+                    }}
+                    title={`${entry.name}: ${m.title} · ${fmtTime(m.start, true)}–${fmtTime(m.end, true)} (drag to move, edges to trim)`}
+                    className={`group absolute top-1 bottom-1 rounded px-1.5 flex items-center gap-1 overflow-hidden border text-[9px] font-mono font-bold cursor-grab active:cursor-grabbing ${
+                      selected
+                        ? "bg-accent text-ink border-cream z-20"
+                        : "bg-accent/35 text-cream border-accent/80 hover:bg-accent/55 z-10"
+                    }`}
+                    style={{ left: `${left}%`, width: `${width}%` }}
+                  >
+                    <span
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setSelectedBrollId(null);
+                        setSelectedMotionId(m.id);
+                        motionDragRef.current = {
+                          id: m.id,
+                          mode: "trim-start",
+                          originTime: timeFromClientX(e.clientX),
+                          initStart: m.start,
+                          initEnd: m.end,
+                        };
+                      }}
+                      aria-hidden="true"
+                      className="absolute left-0 inset-y-0 w-1.5 cursor-ew-resize hover:bg-cream/60"
+                    />
+                    <span className="shrink-0 leading-none">{entry.icon}</span>
+                    <span className="truncate">{m.title}</span>
+                    <span
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setSelectedBrollId(null);
+                        setSelectedMotionId(m.id);
+                        motionDragRef.current = {
+                          id: m.id,
+                          mode: "trim-end",
+                          originTime: timeFromClientX(e.clientX),
+                          initStart: m.start,
+                          initEnd: m.end,
+                        };
+                      }}
+                      aria-hidden="true"
+                      className="absolute right-0 inset-y-0 w-1.5 cursor-ew-resize hover:bg-cream/60"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Track 4: Captions */}
+            <div className="relative h-[26px] border-b border-line/60 bg-panel/40">
               {s.captions.map((c) => {
                 const left = pct(c.start);
                 const width = Math.max(0.6, pct(c.end) - left);
@@ -547,8 +700,8 @@ export default function Timeline() {
               })}
             </div>
 
-            {/* Track 4: Audio Music Bed + SFX Ticks */}
-            <div className="relative h-7 bg-panel/25">
+            {/* Track 5: Audio Music Bed + SFX Ticks */}
+            <div className="relative h-[26px] bg-panel/25">
               {s.settings.musicTrackId !== "none" && s.duration > 0 && (
                 <div className="absolute inset-x-0 top-1.5 bottom-1.5 rounded bg-keep/25 border border-keep/60 px-2 flex items-center text-[9px] font-mono text-keep truncate pointer-events-none">
                   ♪ {activeMusic?.label ?? "Music"} ({Math.round(s.settings.musicVolume * 100)}%{s.settings.autoDucking ? " · -22dB duck" : ""})

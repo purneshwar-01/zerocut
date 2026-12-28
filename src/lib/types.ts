@@ -250,6 +250,8 @@ export interface Settings {
   retakeSimilarity: number; // 0..1
   // captions
   captionStyle: CaptionStyleName;
+  captionTemplateId?: CaptionTemplateId;
+  motionThemeId?: MotionThemeId;
   captionPos: CaptionPos;
   captionSize: number; // % of video height
   // retention overlays (Phase 3)
@@ -346,6 +348,8 @@ export interface ProjectMeta {
   aiDone?: boolean;
   aiBlueprint?: AIBlueprint | null;
   brollClips?: BrollClip[];
+  motionGraphics?: MotionGraphicItem[];
+  emphasisWords?: string[];
 }
 
 export interface KeepSegment {

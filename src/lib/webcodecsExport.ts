@@ -15,7 +15,15 @@ import {
   FileSystemWritableFileStreamTarget,
   Muxer,
 } from "mp4-muxer";
-import type { AIZoomPoint, BrollClip, CaptionCue, KeepSegment, Settings } from "./types";
+import type {
+  AIZoomPoint,
+  BrollClip,
+  CaptionCue,
+  CaptionTemplateId,
+  KeepSegment,
+  MotionGraphicItem,
+  Settings,
+} from "./types";
 import { decodeAudio } from "./audio";
 import { renderMixedAudio } from "./audioStudio";
 import {
@@ -34,6 +42,9 @@ export interface WebCodecsExportOptions {
   aiZoomPoints: AIZoomPoint[];
   aiHookText?: string;
   brollClips?: BrollClip[];
+  motionGraphics?: MotionGraphicItem[];
+  captionTemplateId?: CaptionTemplateId;
+  emphasisWords?: string[];
   customMusicBuffer: AudioBuffer | null;
   showWatermark: boolean;
   fps?: number;
@@ -487,6 +498,9 @@ export async function exportWithWebCodecs(
         aiHookText: opts.aiHookText,
         showWatermark: opts.showWatermark,
         activeBroll,
+        motionGraphics: opts.motionGraphics,
+        captionTemplateId: opts.captionTemplateId,
+        emphasisWords: opts.emphasisWords,
       });
 
       await waitForQueueDrain(videoEncoder, 8);

@@ -18,11 +18,15 @@ import type {
   BrollClip,
   CaptionCue,
   CaptionPos,
-  CaptionStyleName,
+  CaptionTemplateId,
   KeepSegment,
+  MotionGraphicItem,
   Settings,
 } from "./types";
 import { normalizeCaptionPos } from "./types";
+import { normalizeEmphasisToken } from "./captionTemplates";
+import { renderMotionGraphicsOnCanvas } from "./motionGraphics";
+import { clamp01, springIn } from "./motionMath";
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 const NOTO_CSS_ID = "zerocut-noto-devanagari";
@@ -321,6 +325,10 @@ export interface RenderFrameParams {
   aiHookText?: string;
   showWatermark: boolean;
   activeBroll?: ActiveBrollFrame | null;
+  motionGraphics?: MotionGraphicItem[];
+  captionTemplateId?: CaptionTemplateId;
+  emphasisWords?: string[];
+  selectedMotionId?: string | null;
 }
 
 function drawMediaCover(
@@ -444,59 +452,48 @@ export function renderVideoFrame(
     drawBrollOverlay(ctx, outW, outH, activeBroll);
   }
 
-  // 2) 3-Second Top Hook Banner (only when user manually enables it — sleek translucent pill)
+  // 2) Active Motion Graphics Layer (drawn below captions & watermark; 1:1 preview + export)
+  if (params.motionGraphics && params.motionGraphics.length > 0) {
+    renderMotionGraphicsOnCanvas(
+      ctx,
+      outW,
+      outH,
+      sourceTime,
+      params.motionGraphics,
+      params.selectedMotionId
+    );
+  }
+
+  // 2b) 3-Second Top Hook Banner (only when user manually enables it — sleek translucent pill)
   const hook = getActiveHookText(outputTime, settings, aiHookText);
   if (hook) {
     drawHookBanner(ctx, outW, outH, hook, settings.ratio, outputTime);
   }
 
-  // 3) Kinetic Word-by-Word Caption (EN / HI / Hinglish)
+  // 3) 10-Template Kinetic Word-by-Word Caption with Semantic Power-Word Emphasis
   const cap = resolveActiveCaption(sourceTime, cues);
   if (cap) {
-    drawKineticCaption(
-      ctx,
-      outW,
-      outH,
-      cap,
-      settings.captionStyle,
-      settings.captionPos,
-      settings.captionSize,
-      settings.brandAccent,
-      settings.brandFontWeight,
-      settings.ratio
-    );
+    const tplId: CaptionTemplateId =
+      params.captionTemplateId ?? settings.captionTemplateId ?? "raj_editorial";
+    renderCaptionTemplateOnCanvas(ctx, outW, outH, {
+      words: cap.words,
+      activeWordIndex: cap.activeWordIndex,
+      wordElapsed: Math.max(0, sourceTime - (cap.words[cap.activeWordIndex]?.start ?? sourceTime)),
+      cueElapsed: Math.max(0, sourceTime - cap.cue.start),
+      templateId: tplId,
+      pos: settings.captionPos,
+      sizePct: settings.captionSize,
+      accent: settings.brandAccent,
+      weightPref: settings.brandFontWeight,
+      ratio: settings.ratio,
+      emphasisWords: params.emphasisWords,
+    });
   }
 
   // 4) Subtle Free-Tier Corner Watermark ("ZeroCut")
   if (showWatermark) {
     drawWatermark(ctx, outW, outH);
   }
-}
-
-function wrapLines(
-  ctx: CanvasRenderingContext2D,
-  words: AIWordTimestamp[],
-  maxWidth: number
-): Array<{ indices: number[]; width: number }> {
-  const spaceW = ctx.measureText(" ").width;
-  const lines: Array<{ indices: number[]; width: number }> = [];
-  let curIndices: number[] = [];
-  let curWidth = 0;
-
-  for (let i = 0; i < words.length; i++) {
-    const ww = ctx.measureText(words[i].word).width;
-    const nextW = curIndices.length === 0 ? ww : curWidth + spaceW + ww;
-    if (curIndices.length > 0 && nextW > maxWidth) {
-      lines.push({ indices: curIndices, width: curWidth });
-      curIndices = [i];
-      curWidth = ww;
-    } else {
-      curIndices.push(i);
-      curWidth = nextW;
-    }
-  }
-  if (curIndices.length > 0) lines.push({ indices: curIndices, width: curWidth });
-  return lines;
 }
 
 function roundRectPath(
@@ -517,99 +514,301 @@ function roundRectPath(
   ctx.closePath();
 }
 
-function drawKineticCaption(
+export interface RenderCaptionParams {
+  words: AIWordTimestamp[];
+  activeWordIndex: number;
+  wordElapsed: number;
+  cueElapsed: number;
+  templateId: CaptionTemplateId;
+  pos: CaptionPos;
+  sizePct: number;
+  accent: string;
+  weightPref: BrandFontWeight;
+  ratio: Settings["ratio"];
+  emphasisWords?: string[];
+  /** Override computed font size (px) for compact mini-frame gallery cards. */
+  fontSizeOverride?: number;
+}
+
+/**
+ * Shared 10-template semantic caption Canvas renderer used 1:1 by:
+ * - StudioPlayer live overlay canvas
+ * - TemplateFramePreview gallery cards
+ * - WebCodecs MP4 export
+ */
+export function renderCaptionTemplateOnCanvas(
   ctx: CanvasRenderingContext2D,
   outW: number,
   outH: number,
-  cap: ActiveCaptionState,
-  style: CaptionStyleName,
-  pos: CaptionPos,
-  sizePct: number,
-  accent: string,
-  weightPref: BrandFontWeight,
-  ratio: Settings["ratio"]
+  p: RenderCaptionParams
 ): void {
-  const rawText = cap.words.map((w) => w.word).join(" ");
-  const isPop = style === "pop";
-  const fontSize = Math.max(18, Math.round((sizePct / 100) * outH * 0.78));
-  const weight = isPop ? 900 : fontWeightNumber(weightPref);
-  const family = captionFontFamily(rawText);
-  const displayWords = isPop
-    ? cap.words.map((w) => ({ ...w, word: w.word.toUpperCase() }))
-    : cap.words;
+  if (!p.words.length) return;
+  const tpl = p.templateId;
+  const rawText = p.words.map((w) => w.word).join(" ");
+  const isUpper = tpl === "hormozi_punch";
+  const fontSize =
+    p.fontSizeOverride ??
+    Math.max(16, Math.round((p.sizePct / 100) * outH * (outH > outW ? 0.56 : 0.72)));
+
+  const isDevanagari = hasDevanagari(rawText);
+  const family =
+    tpl === "studio_serif" && !isDevanagari
+      ? '"Bricolage Grotesque", Georgia, serif'
+      : tpl === "hormozi_punch" && !isDevanagari
+        ? '"Bricolage Grotesque", "Inter", system-ui, sans-serif'
+        : captionFontFamily(rawText);
+
+  const baseWeight =
+    tpl === "hormozi_punch"
+      ? 900
+      : tpl === "whisper_minimal" || tpl === "docu_lower"
+        ? 500
+        : fontWeightNumber(p.weightPref);
+
+  const emphasisSet = new Set(
+    (p.emphasisWords ?? []).map(normalizeEmphasisToken).filter(Boolean)
+  );
+  const isPowerWord = (word: string): boolean => {
+    const norm = normalizeEmphasisToken(word);
+    if (!norm) return false;
+    if (emphasisSet.has(norm)) return true;
+    // Highlight obvious numeric stats / currency / percentages even if omitted from list
+    return /[%₹$]|\d+(?:\.\d+)?[kmbx]?$/i.test(norm);
+  };
+
+  const displayWords = p.words.map((w) => ({
+    ...w,
+    word: isUpper ? w.word.toUpperCase() : w.word,
+    power: isPowerWord(w.word),
+  }));
+
+  const wordSpring = springIn(p.wordElapsed, 0.28);
+  const cueFade = clamp01(p.cueElapsed / 0.16);
+  const accent = p.accent || "#ff5a1f";
+  const anchor = normalizeCaptionPos(p.pos);
+  const maxWidth = outW * (p.ratio === "9:16" ? 0.8 : 0.86);
+
+  // Measure each word with its template-specific font so wrapping & centering match perfectly
+  const fontFor = (power: boolean, active: boolean): string => {
+    if (tpl === "kinetic_split" && power) {
+      return `900 ${Math.round(fontSize * 1.28)}px ${family}`;
+    }
+    if (tpl === "studio_serif" && power) {
+      return `italic 800 ${Math.round(fontSize * 1.06)}px ${family}`;
+    }
+    if (tpl === "whisper_minimal" && (active || power)) {
+      return `700 ${fontSize}px ${family}`;
+    }
+    return `${baseWeight} ${fontSize}px ${family}`;
+  };
 
   ctx.save();
-  ctx.font = `${weight} ${fontSize}px ${family}`;
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
+  if (tpl === "docu_lower") ctx.globalAlpha = cueFade;
 
-  // Keep caption well inside safe horizontal bounds around user's normalized anchor
-  const anchor = normalizeCaptionPos(pos);
-  const maxWidth = outW * (ratio === "9:16" ? 0.78 : 0.84);
-  const lines = wrapLines(ctx, displayWords, maxWidth);
-  const lineHeight = fontSize * 1.28;
+  // Build wrapped lines respecting per-word font widths
+  const measured = displayWords.map((dw, idx) => {
+    const isActive = idx === p.activeWordIndex;
+    const f = fontFor(dw.power, isActive);
+    ctx.font = f;
+    const extraPad = tpl === "news_contrast" && dw.power ? fontSize * 0.34 : 0;
+    return {
+      ...dw,
+      idx,
+      isActive,
+      font: f,
+      w: ctx.measureText(dw.word).width + extraPad,
+      padX: extraPad / 2,
+    };
+  });
+
+  const spaceW = fontSize * 0.3;
+  const lines: Array<{ items: typeof measured; width: number }> = [];
+  let cur: typeof measured = [];
+  let curW = 0;
+  for (const m of measured) {
+    const nextW = cur.length === 0 ? m.w : curW + spaceW + m.w;
+    if (cur.length > 0 && nextW > maxWidth) {
+      lines.push({ items: cur, width: curW });
+      cur = [m];
+      curW = m.w;
+    } else {
+      cur.push(m);
+      curW = nextW;
+    }
+  }
+  if (cur.length > 0) lines.push({ items: cur, width: curW });
+
+  const lineHeight = fontSize * (tpl === "kinetic_split" ? 1.4 : 1.32);
   const totalH = lines.length * lineHeight;
   const centerY = outH * anchor.y;
   const startY = centerY - totalH / 2 + lineHeight / 2;
   const centerX = outW * anchor.x;
-  const spaceW = ctx.measureText(" ").width;
+  const widest = Math.max(...lines.map((l) => l.width));
 
+  // Optional template-specific backdrop bar
+  if (tpl === "podcast_broadcast") {
+    const padX = fontSize * 0.65;
+    const padY = fontSize * 0.32;
+    const bx = centerX - widest / 2 - padX;
+    const by = startY - lineHeight / 2 - padY + fontSize * 0.04;
+    const bw = widest + padX * 2;
+    const bh = totalH + padY * 2 - fontSize * 0.08;
+    ctx.fillStyle = "rgba(23, 20, 16, 0.84)";
+    roundRectPath(ctx, bx, by, bw, bh, Math.max(5, fontSize * 0.2));
+    ctx.fill();
+    ctx.fillStyle = accent;
+    roundRectPath(ctx, bx, by, Math.max(3.5, fontSize * 0.14), bh, 2);
+    ctx.fill();
+  } else if (tpl === "docu_lower") {
+    const padX = fontSize * 0.55;
+    const padY = fontSize * 0.22;
+    ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
+    roundRectPath(
+      ctx,
+      centerX - widest / 2 - padX,
+      startY - lineHeight / 2 - padY,
+      widest + padX * 2,
+      totalH + padY * 2,
+      Math.max(4, fontSize * 0.16)
+    );
+    ctx.fill();
+  }
+
+  // Draw each word
   for (let li = 0; li < lines.length; li++) {
     const line = lines[li];
     let x = centerX - line.width / 2;
     const y = startY + li * lineHeight;
 
-    for (let k = 0; k < line.indices.length; k++) {
-      const idx = line.indices[k];
-      const w = displayWords[idx].word;
-      const ww = ctx.measureText(w).width;
-      const isActive = idx === cap.activeWordIndex;
+    for (const m of line.items) {
+      const wcx = x + m.w / 2;
+      const isSpoken = m.idx <= p.activeWordIndex;
+      ctx.save();
+      ctx.font = m.font;
 
-      if (style === "karaoke" && isActive) {
-        ctx.fillStyle = accent;
-        roundRectPath(ctx, x - fontSize * 0.18, y - fontSize * 0.62, ww + fontSize * 0.36, fontSize * 1.24, fontSize * 0.25);
-        ctx.fill();
-        ctx.fillStyle = "#171410";
-        ctx.fillText(w, x, y);
-      } else if (style === "pop") {
-        ctx.save();
-        if (isActive) {
-          ctx.translate(x + ww / 2, y);
-          ctx.scale(1.08, 1.08);
-          ctx.translate(-(x + ww / 2), -y);
-        }
-        ctx.lineJoin = "round";
-        ctx.lineWidth = Math.max(3, fontSize * 0.14);
-        ctx.strokeStyle = "#171410";
-        ctx.strokeText(w, x, y);
-        ctx.fillStyle = isActive ? accent : "#faf7ee";
-        ctx.fillText(w, x, y);
-        ctx.restore();
-      } else if (style === "clean") {
-        // Backgroundless high-contrast kinetic text: crisp dark stroke + subtle drop shadow
-        ctx.save();
-        ctx.lineJoin = "round";
-        ctx.lineWidth = Math.max(3, fontSize * 0.13);
-        ctx.strokeStyle = "rgba(17, 14, 10, 0.92)";
-        ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
-        ctx.shadowBlur = Math.max(3, fontSize * 0.14);
-        ctx.shadowOffsetY = 2;
-        ctx.strokeText(w, x, y);
-        ctx.fillStyle = isActive ? accent : "#faf7ee";
-        ctx.fillText(w, x, y);
-        ctx.restore();
-      } else {
-        // minimal
-        ctx.shadowColor = "rgba(0,0,0,0.92)";
-        ctx.shadowBlur = Math.max(4, fontSize * 0.18);
-        ctx.shadowOffsetY = 2;
-        ctx.fillStyle = isActive ? accent : "#ffffff";
-        ctx.fillText(w, x, y);
-        ctx.shadowBlur = 0;
-        ctx.shadowOffsetY = 0;
+      let scale = 1;
+      let yOff = 0;
+      if (tpl === "raj_editorial" && (m.power || m.isActive)) {
+        scale = m.isActive ? 1 + 0.08 * wordSpring : 1.04;
+      } else if (tpl === "hormozi_punch" && m.isActive) {
+        scale = 1 + 0.16 * wordSpring;
+      } else if (tpl === "kinetic_split" && m.power) {
+        scale = m.isActive ? 0.92 + 0.12 * wordSpring : 1.0;
+      } else if (tpl === "whisper_minimal" && m.isActive) {
+        yOff = -fontSize * 0.06 * wordSpring;
       }
 
-      x += ww + spaceW;
+      if (scale !== 1 || yOff !== 0) {
+        ctx.translate(wcx, y + yOff);
+        ctx.scale(scale, scale);
+        ctx.translate(-wcx, -(y + yOff));
+      }
+
+      if (tpl === "hinglish_bold") {
+        if (m.isActive) {
+          ctx.fillStyle = accent;
+          roundRectPath(
+            ctx,
+            x - fontSize * 0.16,
+            y - fontSize * 0.62,
+            m.w + fontSize * 0.32,
+            fontSize * 1.24,
+            fontSize * 0.28
+          );
+          ctx.fill();
+          ctx.fillStyle = "#171410";
+          ctx.fillText(m.word, x, y);
+        } else {
+          ctx.lineJoin = "round";
+          ctx.lineWidth = Math.max(2.5, fontSize * 0.13);
+          ctx.strokeStyle = "rgba(17, 14, 10, 0.92)";
+          ctx.strokeText(m.word, x, y);
+          ctx.fillStyle = m.power ? "#e8a33d" : "#faf7ee";
+          ctx.fillText(m.word, x, y);
+        }
+      } else if (tpl === "news_contrast") {
+        if (m.power) {
+          ctx.fillStyle = "#faf7ee";
+          roundRectPath(
+            ctx,
+            x,
+            y - fontSize * 0.58,
+            m.w,
+            fontSize * 1.16,
+            Math.max(3, fontSize * 0.14)
+          );
+          ctx.fill();
+          ctx.fillStyle = "#171410";
+          ctx.fillText(m.word, x + m.padX, y);
+        } else {
+          ctx.shadowColor = "rgba(0,0,0,0.85)";
+          ctx.shadowBlur = Math.max(3, fontSize * 0.14);
+          ctx.shadowOffsetY = 2;
+          ctx.fillStyle = m.isActive ? accent : "#ffffff";
+          ctx.fillText(m.word, x + m.padX, y);
+        }
+      } else if (tpl === "hormozi_punch") {
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(3.5, fontSize * 0.18);
+        ctx.strokeStyle = "#171410";
+        ctx.shadowColor = "#171410";
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetX = 2;
+        ctx.shadowOffsetY = 3;
+        ctx.strokeText(m.word, x, y);
+        ctx.fillStyle = m.power ? "#facc15" : m.isActive ? accent : "#faf7ee";
+        ctx.fillText(m.word, x, y);
+      } else if (tpl === "neon_pop") {
+        const glowColor = m.power ? "#38bdf8" : m.isActive ? accent : "#ffffff";
+        ctx.shadowColor = m.power ? "rgba(56,189,248,0.85)" : m.isActive ? "rgba(255,90,31,0.85)" : "rgba(0,0,0,0.7)";
+        ctx.shadowBlur = Math.max(6, fontSize * 0.34);
+        ctx.fillStyle = glowColor;
+        ctx.fillText(m.word, x, y);
+      } else if (tpl === "whisper_minimal") {
+        ctx.globalAlpha = isSpoken ? 1 : 0.52;
+        ctx.shadowColor = "rgba(0,0,0,0.8)";
+        ctx.shadowBlur = Math.max(3, fontSize * 0.15);
+        ctx.fillStyle = m.power ? "#e8a33d" : "#faf7ee";
+        ctx.fillText(m.word, x, y);
+      } else if (tpl === "studio_serif") {
+        ctx.shadowColor = "rgba(0,0,0,0.78)";
+        ctx.shadowBlur = Math.max(4, fontSize * 0.18);
+        ctx.shadowOffsetY = 2;
+        ctx.fillStyle = m.power ? "#e8a33d" : m.isActive ? "#faf7ee" : "rgba(250,247,238,0.92)";
+        ctx.fillText(m.word, x, y);
+      } else if (tpl === "docu_lower") {
+        ctx.fillStyle = m.power ? "#e8a33d" : "#faf7ee";
+        ctx.fillText(m.word, x, y);
+      } else if (tpl === "podcast_broadcast") {
+        ctx.fillStyle = m.power ? "#e8a33d" : m.isActive ? accent : "#faf7ee";
+        ctx.fillText(m.word, x, y);
+      } else if (tpl === "kinetic_split") {
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(2.5, fontSize * 0.14);
+        ctx.strokeStyle = "rgba(17,14,10,0.9)";
+        ctx.shadowColor = "rgba(0,0,0,0.72)";
+        ctx.shadowBlur = Math.max(3, fontSize * 0.14);
+        ctx.shadowOffsetY = 2;
+        ctx.strokeText(m.word, x, y);
+        ctx.fillStyle = m.power ? accent : "#faf7ee";
+        ctx.fillText(m.word, x, y);
+      } else {
+        // raj_editorial (default)
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(2.5, fontSize * 0.12);
+        ctx.strokeStyle = "rgba(17, 14, 10, 0.86)";
+        ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
+        ctx.shadowBlur = Math.max(4, fontSize * 0.16);
+        ctx.shadowOffsetY = 2;
+        ctx.strokeText(m.word, x, y);
+        ctx.fillStyle = m.power ? "#f4b942" : m.isActive ? accent : "#faf7ee";
+        ctx.fillText(m.word, x, y);
+      }
+
+      ctx.restore();
+      x += m.w + spaceW;
     }
   }
   ctx.restore();
