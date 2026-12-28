@@ -64,7 +64,17 @@ export type CaptionTemplateId =
   | "docu_lower"
   | "kinetic_split"
   | "whisper_minimal"
-  | "news_contrast";
+  | "news_contrast"
+  | "depth_behind"
+  | "kinetic_stage";
+
+export type CaptionAnimationStyle =
+  | "spring_pop"
+  | "slide_up"
+  | "kinetic_slam"
+  | "type_reveal";
+
+export type MotionDisplayMode = "cutaway" | "spotlight" | "overlay";
 
 export type MotionThemeId =
   | "paper_ink"
@@ -95,6 +105,7 @@ export interface MotionGraphicItem {
   unit?: string;
   items?: Array<{ label: string; value?: string }>;
   position?: "top" | "center" | "bottom" | "overlay";
+  displayMode?: MotionDisplayMode;
   x?: number; // optional normalized 0..1 drag override
   y?: number; // optional normalized 0..1 drag override
 }
@@ -281,6 +292,7 @@ export interface Settings {
   // captions
   captionStyle: CaptionStyleName;
   captionTemplateId?: CaptionTemplateId;
+  captionAnimationStyle?: CaptionAnimationStyle;
   motionThemeId?: MotionThemeId;
   captionPos: CaptionPos;
   captionSize: number; // % of video height

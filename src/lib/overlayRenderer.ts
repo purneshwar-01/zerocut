@@ -17,6 +17,7 @@ import type {
   BrandFontWeight,
   BrollClip,
   CameraSegment,
+  CaptionAnimationStyle,
   CaptionCue,
   CaptionPos,
   CaptionTemplateId,
@@ -28,7 +29,7 @@ import { normalizeCaptionPos } from "./types";
 import { normalizeEmphasisToken } from "./captionTemplates";
 import { renderMotionGraphicsOnCanvas } from "./motionGraphics";
 import { getCameraTransformAtTime } from "./virtualCam";
-import { clamp01, springIn } from "./motionMath";
+import { clamp01, easeOutCubic, springIn } from "./motionMath";
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 const NOTO_CSS_ID = "zerocut-noto-devanagari";
@@ -329,10 +330,12 @@ export interface RenderFrameParams {
   activeBroll?: ActiveBrollFrame | null;
   motionGraphics?: MotionGraphicItem[];
   captionTemplateId?: CaptionTemplateId;
+  captionAnimationStyle?: CaptionAnimationStyle;
   emphasisWords?: string[];
   selectedMotionId?: string | null;
   cameraSegments?: CameraSegment[];
   virtualCamEnabled?: boolean;
+  personCutoutCanvas?: HTMLCanvasElement | null;
 }
 
 function drawMediaCover(
@@ -479,7 +482,8 @@ export function renderVideoFrame(
       outH,
       sourceTime,
       params.motionGraphics,
-      params.selectedMotionId
+      params.selectedMotionId,
+      params.personCutoutCanvas
     );
   }
 
@@ -489,7 +493,7 @@ export function renderVideoFrame(
     drawHookBanner(ctx, outW, outH, hook, settings.ratio, outputTime);
   }
 
-  // 3) 10-Template Kinetic Word-by-Word Caption with Semantic Power-Word Emphasis
+  // 3) 12-Template Kinetic Word-by-Word Caption with Semantic Power-Word Emphasis & Depth Cutout
   const cap = resolveActiveCaption(sourceTime, cues);
   if (cap) {
     const tplId: CaptionTemplateId =
@@ -500,12 +504,14 @@ export function renderVideoFrame(
       wordElapsed: Math.max(0, sourceTime - (cap.words[cap.activeWordIndex]?.start ?? sourceTime)),
       cueElapsed: Math.max(0, sourceTime - cap.cue.start),
       templateId: tplId,
+      animationStyle: params.captionAnimationStyle ?? settings.captionAnimationStyle ?? "spring_pop",
       pos: settings.captionPos,
       sizePct: settings.captionSize,
       accent: settings.brandAccent,
       weightPref: settings.brandFontWeight,
       ratio: settings.ratio,
       emphasisWords: params.emphasisWords,
+      personCutoutCanvas: params.personCutoutCanvas,
     });
   }
 
@@ -539,12 +545,14 @@ export interface RenderCaptionParams {
   wordElapsed: number;
   cueElapsed: number;
   templateId: CaptionTemplateId;
+  animationStyle?: CaptionAnimationStyle;
   pos: CaptionPos;
   sizePct: number;
   accent: string;
   weightPref: BrandFontWeight;
   ratio: Settings["ratio"];
   emphasisWords?: string[];
+  personCutoutCanvas?: HTMLCanvasElement | null;
   /** Override computed font size (px) for compact mini-frame gallery cards. */
   fontSizeOverride?: number;
 }
@@ -602,10 +610,112 @@ export function renderCaptionTemplateOnCanvas(
   }));
 
   const wordSpring = springIn(p.wordElapsed, 0.28);
+  const animStyle: CaptionAnimationStyle = p.animationStyle ?? "spring_pop";
   const cueFade = clamp01(p.cueElapsed / 0.16);
+  const wordEase = easeOutCubic(clamp01(p.wordElapsed / 0.24));
   const accent = p.accent || "#ff5a1f";
   const anchor = normalizeCaptionPos(p.pos);
   const maxWidth = outW * (p.ratio === "9:16" ? 0.8 : 0.86);
+
+  // Special 3-layer compositing template: Behind-The-Speaker Depth Captions
+  if (tpl === "depth_behind") {
+    const heroWord =
+      displayWords.find((w) => w.power)?.word ??
+      displayWords[Math.min(p.activeWordIndex, displayWords.length - 1)]?.word ??
+      "";
+    const heroUpper = heroWord.toUpperCase();
+    const heroFs = Math.round(outH * (p.fontSizeOverride ? 0.28 : 0.175));
+    const heroY = Math.round(outH * 0.34);
+
+    ctx.save();
+    // 1) Giant bold hook typography + curved accent arc BEHIND speaker
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `900 ${heroFs}px "Bricolage Grotesque", "Inter", system-ui, sans-serif`;
+    const maxHeroW = outW * 0.92;
+    const fittedFs =
+      ctx.measureText(heroUpper).width > maxHeroW
+        ? Math.max(20, Math.floor((heroFs * maxHeroW) / ctx.measureText(heroUpper).width))
+        : heroFs;
+    ctx.font = `900 ${fittedFs}px "Bricolage Grotesque", "Inter", system-ui, sans-serif`;
+
+    // Curved accent arc behind hero word
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.85 * cueFade;
+    ctx.lineWidth = Math.max(3, Math.round(fittedFs * 0.08));
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(outW / 2, heroY + fittedFs * 0.16, Math.min(outW * 0.34, fittedFs * 1.4), Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.restore();
+
+    const slam = animStyle === "kinetic_slam" ? 1.35 - 0.35 * wordEase : 0.92 + 0.08 * wordSpring;
+    const slideY = animStyle === "slide_up" ? (1 - wordEase) * fittedFs * 0.35 : 0;
+    ctx.save();
+    ctx.translate(outW / 2, heroY + slideY);
+    ctx.scale(slam, slam);
+    ctx.lineJoin = "round";
+    ctx.lineWidth = Math.max(3, fittedFs * 0.06);
+    ctx.strokeStyle = "rgba(17,14,10,0.6)";
+    ctx.strokeText(heroUpper, 0, 0);
+    ctx.fillStyle = "#faf7ee";
+    ctx.fillText(heroUpper, 0, 0);
+    ctx.restore();
+
+    // 2) Composite segmented person cutout ON TOP so giant text sits behind speaker
+    if (p.personCutoutCanvas && p.personCutoutCanvas.width > 0) {
+      ctx.drawImage(p.personCutoutCanvas, 0, 0, outW, outH);
+    }
+
+    // 3) Clean small readable subtitle line at bottom safe zone
+    const subFs = p.fontSizeOverride ? Math.max(11, Math.round(p.fontSizeOverride * 0.58)) : Math.max(14, Math.round(fontSize * 0.72));
+    ctx.font = `700 ${subFs}px ${family}`;
+    const lineText = displayWords.map((w) => w.word).join(" ");
+    const subY = Math.round(outH * 0.86);
+    ctx.fillStyle = "rgba(23,20,16,0.78)";
+    const subW = Math.min(outW * 0.9, ctx.measureText(lineText).width + subFs * 1.2);
+    roundRectPath(ctx, outW / 2 - subW / 2, subY - subFs * 0.82, subW, subFs * 1.64, Math.max(5, subFs * 0.32));
+    ctx.fill();
+    ctx.fillStyle = "#faf7ee";
+    ctx.fillText(lineText, outW / 2, subY + 1);
+    ctx.restore();
+    return;
+  }
+
+  // Special stacked multi-size kinetic template
+  if (tpl === "kinetic_stage") {
+    const powerWord = displayWords.find((w) => w.power)?.word ?? displayWords[0]?.word ?? "";
+    const subWords = displayWords.filter((w) => w.word !== powerWord).map((w) => w.word).join(" ");
+    const heroFs = Math.round(fontSize * 1.48);
+    const smallFs = Math.round(fontSize * 0.74);
+    const cy = outH * anchor.y;
+    const cx = outW * anchor.x;
+    const enter = easeOutCubic(clamp01(p.cueElapsed / 0.28));
+
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    if (subWords) {
+      ctx.font = `700 ${smallFs}px ${family}`;
+      ctx.fillStyle = "rgba(250,247,238,0.92)";
+      ctx.shadowColor = "rgba(0,0,0,0.85)";
+      ctx.shadowBlur = 6;
+      ctx.fillText(subWords.toUpperCase(), cx + (1 - enter) * -18, cy - heroFs * 0.56);
+    }
+    ctx.font = `900 ${heroFs}px "Bricolage Grotesque", "Inter", system-ui, sans-serif`;
+    ctx.lineJoin = "round";
+    ctx.lineWidth = Math.max(3, heroFs * 0.1);
+    ctx.strokeStyle = "#171410";
+    const s = 0.88 + 0.12 * springIn(p.cueElapsed, 0.32);
+    ctx.translate(cx + (1 - enter) * 18, cy + smallFs * 0.25);
+    ctx.scale(s, s);
+    ctx.strokeText(powerWord.toUpperCase(), 0, 0);
+    ctx.fillStyle = accent;
+    ctx.fillText(powerWord.toUpperCase(), 0, 0);
+    ctx.restore();
+    return;
+  }
 
   // Measure each word with its template-specific font so wrapping & centering match perfectly
   const fontFor = (power: boolean, active: boolean): string => {
@@ -709,7 +819,16 @@ export function renderCaptionTemplateOnCanvas(
 
       let scale = 1;
       let yOff = 0;
-      if (tpl === "raj_editorial" && (m.power || m.isActive)) {
+      let wordAlpha = 1;
+      if (animStyle === "type_reveal" && !isSpoken) {
+        wordAlpha = 0.08;
+      } else if (animStyle === "slide_up" && m.isActive) {
+        yOff = (1 - wordEase) * fontSize * 0.45;
+        wordAlpha = 0.45 + 0.55 * wordEase;
+      } else if (animStyle === "kinetic_slam" && m.isActive) {
+        scale = 1.38 - 0.38 * wordEase;
+        wordAlpha = 0.6 + 0.4 * wordEase;
+      } else if (tpl === "raj_editorial" && (m.power || m.isActive)) {
         scale = m.isActive ? 1 + 0.08 * wordSpring : 1.04;
       } else if (tpl === "hormozi_punch" && m.isActive) {
         scale = 1 + 0.16 * wordSpring;
@@ -718,6 +837,8 @@ export function renderCaptionTemplateOnCanvas(
       } else if (tpl === "whisper_minimal" && m.isActive) {
         yOff = -fontSize * 0.06 * wordSpring;
       }
+
+      if (wordAlpha < 0.99) ctx.globalAlpha *= wordAlpha;
 
       if (scale !== 1 || yOff !== 0) {
         ctx.translate(wcx, y + yOff);

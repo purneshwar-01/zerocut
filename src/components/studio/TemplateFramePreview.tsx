@@ -5,9 +5,13 @@
    - Hover: plays a smooth 3.0s rAF animation loop right inside the card */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CaptionTemplateId, MotionGraphicKind, MotionThemeId } from "@/lib/types";
+import type { CaptionAnimationStyle, CaptionTemplateId, MotionGraphicKind, MotionThemeId } from "@/lib/types";
 import { getCaptionTemplate } from "@/lib/captionTemplates";
-import { getMotionCatalogEntry, renderMotionGraphicsOnCanvas } from "@/lib/motionGraphics";
+import {
+  getMotionCatalogEntry,
+  renderMotionGraphicsOnCanvas,
+  resolveMotionDisplayMode,
+} from "@/lib/motionGraphics";
 import { renderCaptionTemplateOnCanvas } from "@/lib/overlayRenderer";
 
 interface BaseProps {
@@ -24,6 +28,7 @@ export type TemplateFramePreviewProps =
       mode: "caption";
       templateId: CaptionTemplateId;
       accent?: string;
+      animationStyle?: CaptionAnimationStyle;
     })
   | (BaseProps & {
       mode: "motion";
@@ -35,6 +40,33 @@ const CANVAS_W = 280;
 const CANVAS_H = 158;
 const HERO_T = 1.4;
 const LOOP_DUR = 3.0;
+
+let previewSilhouetteCanvas: HTMLCanvasElement | null = null;
+
+function getPreviewSilhouette(): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (previewSilhouetteCanvas) return previewSilhouetteCanvas;
+  const c = document.createElement("canvas");
+  c.width = CANVAS_W;
+  c.height = CANVAS_H;
+  const ctx = c.getContext("2d");
+  if (!ctx) return null;
+  ctx.fillStyle = "#2b251c";
+  ctx.beginPath();
+  ctx.ellipse(CANVAS_W * 0.5, CANVAS_H * 1.0, CANVAS_W * 0.24, CANVAS_H * 0.38, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(CANVAS_W * 0.5, CANVAS_H * 0.44, CANVAS_H * 0.165, 0, Math.PI * 2);
+  ctx.fill();
+  // Subtle warm rim highlight on shoulders/head so depth previews read cleanly
+  ctx.strokeStyle = "rgba(255, 90, 31, 0.35)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(CANVAS_W * 0.5, CANVAS_H * 0.44, CANVAS_H * 0.165, Math.PI * 1.1, Math.PI * 1.9);
+  ctx.stroke();
+  previewSilhouetteCanvas = c;
+  return c;
+}
 
 function drawStudioBackdrop(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   // Subtle dark studio vignette backdrop (solid fill + soft concentric rim glow)
@@ -87,12 +119,14 @@ export default function TemplateFramePreview(props: TemplateFramePreviewProps) {
           wordElapsed,
           cueElapsed: t,
           templateId: props.templateId,
+          animationStyle: props.animationStyle ?? "spring_pop",
           pos: { x: 0.5, y: 0.64 },
           sizePct: 12,
           accent: props.accent ?? "#ff5a1f",
           weightPref: "bold",
           ratio: "16:9",
           emphasisWords: meta.sampleEmphasis,
+          personCutoutCanvas: props.templateId === "depth_behind" ? getPreviewSilhouette() : null,
           fontSizeOverride: 21,
         });
       } else {
@@ -105,19 +139,32 @@ export default function TemplateFramePreview(props: TemplateFramePreviewProps) {
           end: LOOP_DUR,
           position: "center" as const,
         };
-        // Slight scale-up on preview canvas so cards read crisply at thumbnail size
-        ctx.save();
-        ctx.translate(CANVAS_W / 2, CANVAS_H / 2);
-        ctx.scale(1.18, 1.18);
-        ctx.translate(-CANVAS_W / 2, -CANVAS_H / 2);
-        renderMotionGraphicsOnCanvas(ctx, CANVAS_W, CANVAS_H, t, [sampleItem], null);
-        ctx.restore();
+        const displayMode = resolveMotionDisplayMode(sampleItem);
+        if (displayMode === "overlay") {
+          ctx.save();
+          ctx.translate(CANVAS_W / 2, CANVAS_H / 2);
+          ctx.scale(1.18, 1.18);
+          ctx.translate(-CANVAS_W / 2, -CANVAS_H / 2);
+          renderMotionGraphicsOnCanvas(ctx, CANVAS_W, CANVAS_H, t, [sampleItem], null, null);
+          ctx.restore();
+        } else {
+          renderMotionGraphicsOnCanvas(
+            ctx,
+            CANVAS_W,
+            CANVAS_H,
+            t,
+            [sampleItem],
+            null,
+            displayMode === "spotlight" ? getPreviewSilhouette() : null
+          );
+        }
       }
     },
     [
       props.mode,
       props.mode === "caption" ? props.templateId : props.kind,
       props.mode === "caption" ? props.accent : props.themeId,
+      props.mode === "caption" ? props.animationStyle : undefined,
     ]
   );
 

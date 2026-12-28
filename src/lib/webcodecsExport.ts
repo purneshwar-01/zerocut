@@ -19,6 +19,7 @@ import type {
   AIZoomPoint,
   BrollClip,
   CameraSegment,
+  CaptionAnimationStyle,
   CaptionCue,
   CaptionTemplateId,
   KeepSegment,
@@ -27,6 +28,9 @@ import type {
 } from "./types";
 import { decodeAudio } from "./audio";
 import { renderMixedAudio } from "./audioStudio";
+import { hasActiveSpotlightMotion } from "./motionGraphics";
+import { releaseSegmentationScratch, segmentPersonCutout } from "./personSegmentation";
+import { getCameraTransformAtTime } from "./virtualCam";
 import {
   buildZoomEvents,
   ensureDevanagariFont,
@@ -45,6 +49,7 @@ export interface WebCodecsExportOptions {
   brollClips?: BrollClip[];
   motionGraphics?: MotionGraphicItem[];
   captionTemplateId?: CaptionTemplateId;
+  captionAnimationStyle?: CaptionAnimationStyle;
   emphasisWords?: string[];
   cameraSegments?: CameraSegment[];
   virtualCamEnabled?: boolean;
@@ -492,6 +497,25 @@ export async function exportWithWebCodecs(
         }
       }
 
+      const needsCutout =
+        (opts.cues.length > 0 && (opts.captionTemplateId ?? opts.settings.captionTemplateId) === "depth_behind") ||
+        hasActiveSpotlightMotion(opts.motionGraphics, sourceTime);
+      let segCrop: { sx: number; sy: number; sw: number; sh: number } | undefined;
+      if (needsCutout && opts.virtualCamEnabled && opts.cameraSegments?.length) {
+        const cam = getCameraTransformAtTime(
+          sourceTime,
+          opts.cameraSegments,
+          video.videoWidth || outW,
+          video.videoHeight || outH,
+          outW,
+          outH
+        );
+        segCrop = { sx: cam.sx, sy: cam.sy, sw: cam.sw, sh: cam.sh };
+      }
+      const personCutoutCanvas = needsCutout
+        ? await segmentPersonCutout(video, outW, outH, segCrop)
+        : null;
+
       renderVideoFrame(ctx, video, outW, outH, {
         sourceTime,
         outputTime,
@@ -503,9 +527,11 @@ export async function exportWithWebCodecs(
         activeBroll,
         motionGraphics: opts.motionGraphics,
         captionTemplateId: opts.captionTemplateId,
+        captionAnimationStyle: opts.captionAnimationStyle ?? opts.settings.captionAnimationStyle ?? "spring_pop",
         emphasisWords: opts.emphasisWords,
         cameraSegments: opts.cameraSegments,
         virtualCamEnabled: opts.virtualCamEnabled,
+        personCutoutCanvas,
       });
 
       await waitForQueueDrain(videoEncoder, 8);
@@ -644,6 +670,7 @@ export async function exportWithWebCodecs(
       }
     }
     brollMediaMap.clear();
+    releaseSegmentationScratch();
     URL.revokeObjectURL(videoUrl);
   }
 }

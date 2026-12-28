@@ -12,7 +12,9 @@ import { DEFAULT_CAPTION_POS, PACING_PRESETS, fmtBytes, fmtTime, normalizeCaptio
 import type {
   BrandFontWeight,
   CameraAngle,
+  CaptionAnimationStyle,
   Cut,
+  MotionDisplayMode,
   MotionGraphicItem,
   MotionGraphicKind,
   MotionThemeId,
@@ -20,7 +22,12 @@ import type {
   PacingPresetId,
 } from "@/lib/types";
 import { CAPTION_TEMPLATES } from "@/lib/captionTemplates";
-import { MOTION_GRAPHIC_CATALOG, MOTION_THEMES, getMotionCatalogEntry } from "@/lib/motionGraphics";
+import {
+  MOTION_GRAPHIC_CATALOG,
+  MOTION_THEMES,
+  getMotionCatalogEntry,
+  resolveMotionDisplayMode,
+} from "@/lib/motionGraphics";
 import TemplateFramePreview from "./TemplateFramePreview";
 import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
@@ -457,11 +464,45 @@ function StepCaptions() {
               tagline={t.tagline}
               badge={t.bestFor}
               accent={s.settings.brandAccent}
+              animationStyle={s.settings.captionAnimationStyle ?? "spring_pop"}
               selected={s.captionTemplateId === t.id}
               recommended={s.aiRecommendedCaptionStyle === t.id}
               onClick={() => setCaptionTemplateId(t.id)}
             />
           ))}
+        </div>
+
+        {/* Caption Animation Style Selector */}
+        <div className="mb-3">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-dune-400 block mb-1.5">
+            Caption Animation
+          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                ["spring_pop", "Spring Pop"],
+                ["slide_up", "Slide Up"],
+                ["kinetic_slam", "Kinetic Slam"],
+                ["type_reveal", "Type Reveal"],
+              ] as Array<[CaptionAnimationStyle, string]>
+            ).map(([id, label]) => {
+              const active = (s.settings.captionAnimationStyle ?? "spring_pop") === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSettings({ captionAnimationStyle: id })}
+                  className={`rounded-md py-1.5 px-2 text-[10px] font-mono font-bold border transition-colors ${
+                    active
+                      ? "bg-accent text-ink border-accent"
+                      : "bg-ink border-line text-dune-300 hover:border-accent"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="space-y-2.5 mb-2">
@@ -799,6 +840,38 @@ function StepMotion() {
 
                   {isSelected && (
                     <div className="px-2.5 pb-2.5 pt-2 border-t border-line/70 space-y-2 text-[11px]">
+                      {/* 3-Way Display Mode Switch */}
+                      <div>
+                        <span className="text-[9px] font-mono text-dune-400 uppercase block mb-1">
+                          Display Mode
+                        </span>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              ["cutaway", "Full Cutaway"],
+                              ["spotlight", "Spotlight"],
+                              ["overlay", "Overlay"],
+                            ] as Array<[MotionDisplayMode, string]>
+                          ).map(([dm, label]) => {
+                            const active = resolveMotionDisplayMode(m) === dm;
+                            return (
+                              <button
+                                key={dm}
+                                type="button"
+                                onClick={() => updateMotionGraphic(m.id, { displayMode: dm })}
+                                className={`rounded py-1 px-1 text-[9px] font-mono font-bold border transition-colors ${
+                                  active
+                                    ? "bg-accent text-ink border-accent"
+                                    : "bg-ink border-line text-dune-300 hover:border-accent"
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-2 gap-1.5">
                         <label className="text-[9px] font-mono text-dune-400 uppercase block">
                           Card Type

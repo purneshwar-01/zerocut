@@ -3,7 +3,7 @@
    Shared 1:1 between StudioPlayer live preview, TemplateFramePreview gallery,
    and WebCodecs MP4 export. */
 
-import type { MotionGraphicItem, MotionGraphicKind, MotionThemeId } from "./types";
+import type { MotionDisplayMode, MotionGraphicItem, MotionGraphicKind, MotionThemeId } from "./types";
 import {
   clamp01,
   easeOutCubic,
@@ -13,6 +13,26 @@ import {
   springIn,
   staggerProgress,
 } from "./motionMath";
+
+export function resolveMotionDisplayMode(item: MotionGraphicItem): MotionDisplayMode {
+  if (item.displayMode) return item.displayMode;
+  if (item.kind === "lower_third") return "spotlight";
+  if (item.kind === "callout_pill") return "overlay";
+  return "cutaway";
+}
+
+export function hasActiveSpotlightMotion(
+  motionGraphics: MotionGraphicItem[] | undefined,
+  currentTime: number
+): boolean {
+  if (!motionGraphics) return false;
+  return motionGraphics.some(
+    (m) =>
+      currentTime >= m.start &&
+      currentTime <= m.end &&
+      resolveMotionDisplayMode(m) === "spotlight"
+  );
+}
 
 export interface MotionThemePalette {
   id: MotionThemeId;
@@ -729,6 +749,466 @@ function drawMotionItem(
 export const getMotionGraphicRect = getMotionGraphicBounds;
 
 /**
+ * Shared full-frame editorial stage backdrop for cinematic "cutaway" scenes.
+ * Subtle animated grid + radial studio glow + animated corner viewfinder brackets.
+ */
+function drawCinematicStage(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  elapsed: number,
+  theme: MotionThemePalette
+): void {
+  const isLight = theme.id === "paper_ink" || theme.id === "broadcast_white";
+  ctx.fillStyle = isLight ? theme.surface : "#120f0b";
+  ctx.fillRect(0, 0, w, h);
+
+  // Radial studio glow centered softly behind content
+  const glow = ctx.createRadialGradient(
+    w * 0.5,
+    h * 0.48,
+    Math.min(w, h) * 0.04,
+    w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.62
+  );
+  glow.addColorStop(0, isLight ? "rgba(255, 90, 31, 0.14)" : "rgba(255, 90, 31, 0.2)");
+  glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle drifting architectural grid
+  const step = Math.max(24, Math.round(Math.min(w, h) * 0.08));
+  const drift = (elapsed * 6) % step;
+  ctx.save();
+  ctx.strokeStyle = isLight ? "rgba(23, 20, 16, 0.07)" : "rgba(250, 247, 238, 0.055)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let gx = -step + drift; gx < w + step; gx += step) {
+    ctx.moveTo(gx, 0);
+    ctx.lineTo(gx, h);
+  }
+  for (let gy = 0; gy < h; gy += step) {
+    ctx.moveTo(0, gy);
+    ctx.lineTo(w, gy);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // Animated corner viewfinder brackets
+  const bEnter = easeOutCubic(elapsed / 0.28);
+  const pad = Math.round(Math.min(w, h) * 0.055 * (1.35 - 0.35 * bEnter));
+  const bLen = Math.round(Math.min(w, h) * 0.055);
+  ctx.save();
+  ctx.strokeStyle = theme.accent;
+  ctx.globalAlpha = 0.65 * bEnter;
+  ctx.lineWidth = Math.max(2, Math.round(Math.min(w, h) * 0.0045));
+  const corners = [
+    [pad, pad, 1, 1],
+    [w - pad, pad, -1, 1],
+    [pad, h - pad, 1, -1],
+    [w - pad, h - pad, -1, -1],
+  ];
+  for (const [cx, cy, dx, dy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx + dx * bLen, cy);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx, cy + dy * bLen);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawFullCutaway(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number
+): void {
+  const theme = MOTION_THEMES[item.theme] ?? MOTION_THEMES.paper_ink;
+  const isLight = theme.id === "paper_ink" || theme.id === "broadcast_white";
+  const fadeIn = clamp01(elapsed / 0.18);
+  const fadeOut = clamp01(remaining / 0.18);
+  const alpha = fadeIn * fadeOut;
+  if (alpha <= 0.01) return;
+
+  const isVertical = h > w;
+  const minD = Math.min(w, h);
+  const enter = springIn(elapsed, 0.42);
+  const titleFont = '"Bricolage Grotesque", "Inter", system-ui, sans-serif';
+  const bodyFont = '"Inter", "Noto Sans Devanagari", system-ui, sans-serif';
+  const monoFont = '"JetBrains Mono", ui-monospace, monospace';
+  const textColor = isLight ? "#171410" : "#faf7ee";
+  const mutedColor = isLight ? "#574f40" : "#b9b09a";
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  drawCinematicStage(ctx, w, h, elapsed, theme);
+
+  const safePad = Math.round(minD * 0.11);
+
+  switch (item.kind) {
+    case "dot_grid": {
+      const target = Math.max(1, Math.min(100, Math.round(item.value ?? 72)));
+      const statFs = Math.round(minD * (isVertical ? 0.22 : 0.24));
+      const titleFs = Math.round(minD * (isVertical ? 0.068 : 0.072));
+      const gridSize = Math.round(minD * (isVertical ? 0.62 : 0.56));
+      const gap = Math.max(4, Math.round(gridSize * 0.028));
+      const dotR = (gridSize - gap * 9) / 20;
+
+      const textX = isVertical ? w / 2 : safePad;
+      const textY = isVertical ? h * 0.24 : h * 0.46;
+      const gridX = isVertical ? (w - gridSize) / 2 : w - safePad - gridSize;
+      const gridY = isVertical ? h * 0.42 : (h - gridSize) / 2;
+
+      // Giant Percentage Counter
+      ctx.textAlign = isVertical ? "center" : "left";
+      ctx.textBaseline = "middle";
+      const valText = formatAnimatedStat(0, target, easeOutExpo(elapsed / 0.85), item.unit ?? "%");
+      ctx.font = `900 ${statFs}px ${titleFont}`;
+      ctx.fillStyle = theme.accent;
+      ctx.fillText(valText, textX, textY - statFs * 0.12);
+
+      ctx.font = `800 ${titleFs}px ${titleFont}`;
+      ctx.fillStyle = textColor;
+      ctx.fillText(
+        truncateToWidth(ctx, item.title, isVertical ? w - safePad * 2 : w * 0.42),
+        textX,
+        textY + statFs * 0.48
+      );
+      if (item.subtitle) {
+        ctx.font = `500 ${Math.round(titleFs * 0.56)}px ${bodyFont}`;
+        ctx.fillStyle = mutedColor;
+        ctx.fillText(
+          truncateToWidth(ctx, item.subtitle, isVertical ? w - safePad * 2 : w * 0.42),
+          textX,
+          textY + statFs * 0.48 + titleFs * 0.9
+        );
+      }
+
+      // Full-stage 10×10 staggered dot matrix
+      for (let i = 0; i < 100; i++) {
+        const col = i % 10;
+        const row = Math.floor(i / 10);
+        const cx = gridX + dotR + col * (dotR * 2 + gap);
+        const cy = gridY + dotR + row * (dotR * 2 + gap);
+        const lit = i < target;
+        const p = staggerProgress(elapsed, i, 0.008, 0.2);
+        const rScale = lit ? 0.5 + 0.5 * p : 1;
+        ctx.fillStyle = lit && p > 0.05 ? theme.accent : theme.dotOff;
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(1.5, dotR * rScale), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case "stat_counter": {
+      const target = item.value ?? 250;
+      const from = item.fromValue ?? 0;
+      const prog = easeOutExpo(elapsed / 0.95);
+      const statFs = Math.round(minD * (isVertical ? 0.25 : 0.28));
+      const titleFs = Math.round(minD * 0.07);
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `700 ${Math.round(titleFs * 0.52)}px ${monoFont}`;
+      ctx.fillStyle = mutedColor;
+      ctx.fillText(item.title.toUpperCase(), w / 2, h * 0.3);
+
+      ctx.font = `900 ${statFs}px ${titleFont}`;
+      ctx.fillStyle = theme.accent;
+      ctx.fillText(formatAnimatedStat(from, target, prog, item.unit ?? ""), w / 2, h * 0.5);
+
+      const barW = Math.round(w * (isVertical ? 0.68 : 0.46));
+      const barH = Math.max(6, Math.round(minD * 0.018));
+      const barX = (w - barW) / 2;
+      const barY = h * 0.66;
+      ctx.fillStyle = theme.dotOff;
+      roundRect(ctx, barX, barY, barW, barH, barH / 2);
+      ctx.fill();
+      ctx.fillStyle = theme.accent;
+      roundRect(ctx, barX, barY, Math.max(barH, barW * prog), barH, barH / 2);
+      ctx.fill();
+
+      if (item.subtitle) {
+        ctx.font = `600 ${Math.round(titleFs * 0.58)}px ${bodyFont}`;
+        ctx.fillStyle = textColor;
+        ctx.fillText(truncateToWidth(ctx, item.subtitle, w - safePad * 2), w / 2, h * 0.76);
+      }
+      break;
+    }
+
+    case "quote_card": {
+      const qFs = Math.round(minD * (isVertical ? 0.095 : 0.1));
+      ctx.font = `900 ${Math.round(qFs * 2.2)}px ${titleFont}`;
+      ctx.fillStyle = theme.accent;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText("“", safePad, h * 0.16);
+
+      ctx.font = `800 ${qFs}px ${titleFont}`;
+      ctx.fillStyle = textColor;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const lines = wrapText(ctx, item.title, w - safePad * 2.2, 4);
+      const lh = qFs * 1.24;
+      const startY = h * 0.5 - ((lines.length - 1) * lh) / 2;
+      lines.forEach((ln, idx) => {
+        const yOff = (1 - staggerProgress(elapsed, idx, 0.08, 0.34)) * 18;
+        ctx.fillText(ln, w / 2, startY + idx * lh + yOff);
+      });
+
+      const ruleW = Math.round(minD * 0.16 * enter);
+      ctx.fillStyle = theme.accent;
+      ctx.fillRect(w / 2 - ruleW / 2, h * 0.76, ruleW, Math.max(3, Math.round(minD * 0.008)));
+
+      if (item.subtitle) {
+        ctx.font = `700 ${Math.round(minD * 0.04)}px ${monoFont}`;
+        ctx.fillStyle = mutedColor;
+        ctx.fillText(item.subtitle.toUpperCase(), w / 2, h * 0.82);
+      }
+      break;
+    }
+
+    case "numbered_steps": {
+      const list = (item.items && item.items.length > 0
+        ? item.items
+        : [{ label: "Hook in 2 seconds" }, { label: "Cut dead air tight" }, { label: "End with one CTA" }]
+      ).slice(0, 4);
+      const hFs = Math.round(minD * 0.082);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = `900 ${hFs}px ${titleFont}`;
+      ctx.fillStyle = textColor;
+      ctx.fillText(truncateToWidth(ctx, item.title, w - safePad * 2), safePad, h * 0.22);
+
+      const rowH = Math.round((h * 0.56) / list.length);
+      const rowTop = h * 0.34;
+      list.forEach((it, idx) => {
+        const p = staggerProgress(elapsed, idx, 0.12, 0.32);
+        const slideX = (1 - p) * -28;
+        const ry = rowTop + idx * rowH;
+        const boxH = Math.round(rowH * 0.72);
+
+        ctx.save();
+        ctx.globalAlpha = alpha * p;
+        ctx.translate(slideX, 0);
+        ctx.fillStyle = isLight ? "#ffffff" : "rgba(255,255,255,0.06)";
+        roundRect(ctx, safePad, ry, w - safePad * 2, boxH, Math.max(8, Math.round(minD * 0.02)));
+        ctx.fill();
+        ctx.strokeStyle = theme.accent;
+        ctx.lineWidth = Math.max(1.5, Math.round(minD * 0.004));
+        roundRect(ctx, safePad, ry, Math.max(8, Math.round(boxH * 0.9)), boxH, Math.max(8, Math.round(minD * 0.02)));
+        ctx.fillStyle = theme.accent;
+        ctx.fill();
+
+        const numFs = Math.round(boxH * 0.42);
+        ctx.font = `900 ${numFs}px ${monoFont}`;
+        ctx.fillStyle = "#171410";
+        ctx.textAlign = "center";
+        ctx.fillText(`0${idx + 1}`, safePad + boxH * 0.45, ry + boxH / 2 + 1);
+
+        ctx.font = `700 ${Math.round(boxH * 0.38)}px ${bodyFont}`;
+        ctx.fillStyle = textColor;
+        ctx.textAlign = "left";
+        ctx.fillText(
+          truncateToWidth(ctx, it.label, w - safePad * 2 - boxH * 1.25),
+          safePad + boxH * 1.15,
+          ry + boxH / 2 + 1
+        );
+        ctx.restore();
+      });
+      break;
+    }
+
+    case "split_compare": {
+      const a = item.items?.[0] ?? { label: "Before", value: "Slow pace" };
+      const b = item.items?.[1] ?? { label: "After", value: "2× retention" };
+      const tFs = Math.round(minD * 0.072);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `900 ${tFs}px ${titleFont}`;
+      ctx.fillStyle = textColor;
+      ctx.fillText(truncateToWidth(ctx, item.title, w - safePad * 2), w / 2, h * 0.22);
+
+      const gap = Math.round(minD * 0.04);
+      const colW = isVertical ? w - safePad * 2 : (w - safePad * 2 - gap) / 2;
+      const colH = isVertical ? h * 0.24 : h * 0.48;
+      const aX = safePad;
+      const aY = isVertical ? h * 0.34 : h * 0.34;
+      const bX = isVertical ? safePad : safePad + colW + gap;
+      const bY = isVertical ? h * 0.62 : h * 0.34;
+
+      const drawCol = (x: number, y: number, lbl: string, val: string, accentSide: boolean, p: number) => {
+        ctx.save();
+        ctx.globalAlpha = alpha * p;
+        ctx.fillStyle = accentSide ? theme.accent : isLight ? "#e7e1cf" : "rgba(255,255,255,0.08)";
+        roundRect(ctx, x, y, colW, colH, Math.max(10, Math.round(minD * 0.025)));
+        ctx.fill();
+        ctx.font = `700 ${Math.round(minD * 0.038)}px ${monoFont}`;
+        ctx.fillStyle = accentSide ? "#171410" : mutedColor;
+        ctx.fillText(lbl.toUpperCase(), x + colW / 2, y + colH * 0.33);
+        ctx.font = `900 ${Math.round(minD * 0.075)}px ${titleFont}`;
+        ctx.fillStyle = accentSide ? "#171410" : textColor;
+        ctx.fillText(truncateToWidth(ctx, val, colW - 24), x + colW / 2, y + colH * 0.62);
+        ctx.restore();
+      };
+      drawCol(aX, aY, a.label, a.value ?? "", false, staggerProgress(elapsed, 0, 0.1, 0.3));
+      drawCol(bX, bY, b.label, b.value ?? "", true, staggerProgress(elapsed, 1, 0.14, 0.3));
+      break;
+    }
+
+    case "chapter_slate":
+    default: {
+      const tFs = Math.round(minD * (isVertical ? 0.115 : 0.135));
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      if (item.subtitle) {
+        ctx.font = `700 ${Math.round(minD * 0.04)}px ${monoFont}`;
+        ctx.fillStyle = theme.accent;
+        ctx.fillText(item.subtitle.toUpperCase(), w / 2, h * 0.35);
+      }
+      ctx.font = `900 ${tFs}px ${titleFont}`;
+      ctx.fillStyle = textColor;
+      const lines = wrapText(ctx, item.title, w - safePad * 2, 3);
+      const lh = tFs * 1.15;
+      const startY = h * 0.52 - ((lines.length - 1) * lh) / 2;
+      lines.forEach((ln, idx) => {
+        ctx.fillText(ln, w / 2, startY + idx * lh + (1 - enter) * 20);
+      });
+      const ruleW = Math.round(minD * 0.24 * enter);
+      ctx.fillStyle = theme.accent;
+      ctx.fillRect(w / 2 - ruleW / 2, startY + lines.length * lh * 0.68 + 8, ruleW, Math.max(4, Math.round(minD * 0.01)));
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Subject-Cutout Spotlight Intro:
+ * Fades messy background into a sleek editorial stage, slides segmented speaker
+ * cutout left with soft rim glow, and animates giant NAME + ROLE typography right.
+ */
+function drawSpotlightCutout(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  personCutout?: HTMLCanvasElement | null
+): void {
+  const theme = MOTION_THEMES[item.theme] ?? MOTION_THEMES.paper_ink;
+  const isLight = theme.id === "paper_ink" || theme.id === "broadcast_white";
+  const fade = clamp01(elapsed / 0.22) * clamp01(remaining / 0.22);
+  if (fade <= 0.01) return;
+
+  const slide = easeOutExpo(elapsed / 0.48);
+  const titleFont = '"Bricolage Grotesque", "Inter", system-ui, sans-serif';
+  const monoFont = '"JetBrains Mono", ui-monospace, monospace';
+  const textColor = isLight ? "#171410" : "#faf7ee";
+  const minD = Math.min(w, h);
+  const isVertical = h > w;
+
+  ctx.save();
+  // 1) Fade messy background into branded editorial stage
+  ctx.globalAlpha = fade * 0.92;
+  ctx.fillStyle = isLight ? "#f2eee3" : "#120f0b";
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle spotlight glow behind subject
+  const glow = ctx.createRadialGradient(
+    personCutout ? w * 0.3 : w * 0.5,
+    h * 0.48,
+    minD * 0.04,
+    personCutout ? w * 0.32 : w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.55
+  );
+  glow.addColorStop(0, "rgba(255, 90, 31, 0.28)");
+  glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, w, h);
+
+  // Diagonal editorial accent stripe
+  ctx.globalAlpha = fade * 0.16;
+  ctx.fillStyle = theme.accent;
+  ctx.beginPath();
+  ctx.moveTo(w * 0.56, 0);
+  ctx.lineTo(w * 0.72, 0);
+  ctx.lineTo(w * 0.48, h);
+  ctx.lineTo(w * 0.32, h);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.globalAlpha = fade;
+
+  // 2) Draw segmented speaker cutout sliding left (when available)
+  if (personCutout && personCutout.width > 0 && personCutout.height > 0) {
+    const shiftX = isVertical ? 0 : -w * 0.18 * slide;
+    const shiftY = isVertical ? h * 0.14 * slide : 0;
+    ctx.save();
+    ctx.shadowColor = "rgba(255, 90, 31, 0.45)";
+    ctx.shadowBlur = Math.max(10, Math.round(minD * 0.04));
+    ctx.drawImage(personCutout, shiftX, shiftY, w, h);
+    ctx.restore();
+  }
+
+  // 3) Giant kinetic typography (NAME + ROLE/TITLE + animated accent rule)
+  const hasCutout = Boolean(personCutout && personCutout.width > 0);
+  const textX = hasCutout && !isVertical ? w * 0.52 : w / 2;
+  const textAlign: CanvasTextAlign = hasCutout && !isVertical ? "left" : "center";
+  const maxTW = hasCutout && !isVertical ? w * 0.43 : w * 0.84;
+  const baseY = hasCutout && isVertical ? h * 0.24 : h * 0.48;
+  const nameFs = Math.round(minD * (isVertical ? 0.115 : 0.125));
+
+  ctx.textAlign = textAlign;
+  ctx.textBaseline = "middle";
+
+  // Animated vermilion accent rule
+  const barW = Math.round(minD * 0.16 * slide);
+  const barX = textAlign === "left" ? textX : textX - barW / 2;
+  ctx.fillStyle = theme.accent;
+  ctx.fillRect(barX, baseY - nameFs * 0.78, barW, Math.max(4, Math.round(minD * 0.011)));
+
+  // Giant speaker name / headline
+  ctx.font = `900 ${nameFs}px ${titleFont}`;
+  ctx.fillStyle = textColor;
+  const slideTextX = (1 - slide) * 28;
+  ctx.fillText(
+    truncateToWidth(ctx, item.title.toUpperCase(), maxTW),
+    textX + slideTextX,
+    baseY
+  );
+
+  // Crisp subtitle pill
+  if (item.subtitle) {
+    const subFs = Math.max(11, Math.round(minD * 0.042));
+    ctx.font = `700 ${subFs}px ${monoFont}`;
+    const subText = truncateToWidth(ctx, item.subtitle.toUpperCase(), maxTW - 20);
+    const sw = ctx.measureText(subText).width + subFs * 1.1;
+    const sh = subFs * 1.75;
+    const sx = textAlign === "left" ? textX + slideTextX : textX + slideTextX - sw / 2;
+    const sy = baseY + nameFs * 0.68;
+
+    ctx.fillStyle = theme.accent;
+    roundRect(ctx, sx, sy, sw, sh, Math.max(5, Math.round(sh * 0.2)));
+    ctx.fill();
+
+    ctx.fillStyle = "#171410";
+    ctx.textAlign = "center";
+    ctx.fillText(subText, sx + sw / 2, sy + sh / 2 + 1);
+  }
+
+  ctx.restore();
+}
+
+/**
  * Single shared Canvas entry point for BOTH live preview (StudioPlayer + gallery)
  * and WebCodecs MP4 export. Pass `selectedId` ONLY in interactive preview.
  */
@@ -738,19 +1218,33 @@ export function renderMotionGraphicsOnCanvas(
   height: number,
   currentTime: number,
   motionGraphics: MotionGraphicItem[] | undefined,
-  selectedId?: string | null
+  selectedId?: string | null,
+  personCutout?: HTMLCanvasElement | null
 ): void {
   if (!motionGraphics || motionGraphics.length === 0) return;
   for (let i = 0; i < motionGraphics.length; i++) {
     const item = motionGraphics[i];
     if (currentTime < item.start || currentTime > item.end) continue;
+    const mode = resolveMotionDisplayMode(item);
+    const elapsed = currentTime - item.start;
+    const remaining = item.end - currentTime;
+
+    if (mode === "cutaway") {
+      drawFullCutaway(ctx, item, width, height, elapsed, remaining);
+      continue;
+    }
+    if (mode === "spotlight") {
+      drawSpotlightCutout(ctx, item, width, height, elapsed, remaining, personCutout);
+      continue;
+    }
+
     const rect = getMotionGraphicBounds(item, width, height);
     drawMotionItem(
       ctx,
       item,
       rect,
-      currentTime - item.start,
-      item.end - currentTime,
+      elapsed,
+      remaining,
       Boolean(selectedId && item.id === selectedId)
     );
   }

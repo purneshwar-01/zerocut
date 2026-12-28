@@ -93,6 +93,22 @@ export const CAPTION_TEMPLATES: CaptionTemplateMeta[] = [
     sampleWords: ["Why", "speed", "wins", "markets"],
     sampleEmphasis: ["speed"],
   },
+  {
+    id: "depth_behind",
+    name: "Behind Speaker",
+    tagline: "Giant type layered behind you",
+    bestFor: "Hero Hooks",
+    sampleWords: ["STOP", "WASTING", "TIME", "NOW"],
+    sampleEmphasis: ["stop"],
+  },
+  {
+    id: "kinetic_stage",
+    name: "Kinetic Stage",
+    tagline: "Stacked multi-size hero motion",
+    bestFor: "Podcast & Reels",
+    sampleWords: ["Your", "NEXT", "big", "break"],
+    sampleEmphasis: ["next"],
+  },
 ];
 
 export function getCaptionTemplate(id: CaptionTemplateId | undefined): CaptionTemplateMeta {

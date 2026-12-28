@@ -654,6 +654,8 @@ const CaptionTemplateIdSchema = z.enum([
   "kinetic_split",
   "whisper_minimal",
   "news_contrast",
+  "depth_behind",
+  "kinetic_stage",
 ]);
 type CaptionTemplateId = z.infer<typeof CaptionTemplateIdSchema>;
 
@@ -984,7 +986,7 @@ ${telemetryBlock}${visualBlock}
 DIRECTOR CLASSIFICATION & STYLING RULES:
 - ${archetypeInstruction}
 - "recommendedCaptionStyle": Pick the SINGLE best template ID from:
-  "raj_editorial" | "podcast_broadcast" | "hormozi_punch" | "hinglish_bold" | "studio_serif" | "neon_pop" | "docu_lower" | "kinetic_split" | "whisper_minimal" | "news_contrast"
+  "raj_editorial" | "podcast_broadcast" | "hormozi_punch" | "hinglish_bold" | "studio_serif" | "neon_pop" | "docu_lower" | "kinetic_split" | "whisper_minimal" | "news_contrast" | "depth_behind" | "kinetic_stage"
 - "recommendedMotionTheme": Pick the SINGLE best theme ID from:
   "paper_ink" | "dark_glass" | "broadcast_white" | "vibrant_creator"
 - "emphasisWords": Return 8-25 lowercase high-impact power words, stats, numbers, or emotional hook words VERBATIM from the transcript (~15-20% of key words). ZERO filler words.

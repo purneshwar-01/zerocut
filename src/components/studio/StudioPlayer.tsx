@@ -21,8 +21,14 @@ import {
   renderCaptionTemplateOnCanvas,
   resolveActiveCaption,
 } from "@/lib/overlayRenderer";
-import { getMotionGraphicBounds, renderMotionGraphicsOnCanvas } from "@/lib/motionGraphics";
+import {
+  getMotionGraphicBounds,
+  hasActiveSpotlightMotion,
+  renderMotionGraphicsOnCanvas,
+  resolveMotionDisplayMode,
+} from "@/lib/motionGraphics";
 import { getCameraTransformAtTime } from "@/lib/virtualCam";
+import { segmentPersonCutout } from "@/lib/personSegmentation";
 import { playPreviewSfx } from "@/lib/audioStudio";
 
 export default function StudioPlayer() {
@@ -46,6 +52,9 @@ export default function StudioPlayer() {
   const lastUpdate = useRef(0);
   const lastZoomIdxRef = useRef<number>(-1);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const personCutoutRef = useRef<HTMLCanvasElement | null>(null);
+  const lastSegTimeRef = useRef<number>(0);
+  const segInFlightRef = useRef<boolean>(false);
   const dragStateRef = useRef<{ type: "motion"; id: string; moved: boolean } | { type: "caption"; moved: boolean } | null>(null);
   const didDragRef = useRef(false);
   const [dragLabel, setDragLabel] = useState<string | null>(null);
@@ -307,13 +316,37 @@ export default function StudioPlayer() {
       ctx.clearRect(0, 0, W, H);
 
       const t = timeOverride ?? s.currentTime;
+      const needsCutout =
+        (s.captionsOn && s.captionTemplateId === "depth_behind") ||
+        (s.previewCuts && hasActiveSpotlightMotion(s.motionGraphics, t));
 
-      // 1) Motion Graphics Layer (preview passes selectedMotionId for dashed frame)
+      // Throttle live MediaPipe segmentation cleanly (~13 fps) & only when needed
+      if (needsCutout && videoRef.current && videoRef.current.readyState >= 2) {
+        const now = performance.now();
+        if (!segInFlightRef.current && now - lastSegTimeRef.current >= 75) {
+          segInFlightRef.current = true;
+          lastSegTimeRef.current = now;
+          const v = videoRef.current;
+          const crop = camTransform
+            ? { sx: camTransform.sx, sy: camTransform.sy, sw: camTransform.sw, sh: camTransform.sh }
+            : undefined;
+          void segmentPersonCutout(v, W, H, crop)
+            .then((cutout) => {
+              if (cutout) personCutoutRef.current = cutout;
+            })
+            .finally(() => {
+              segInFlightRef.current = false;
+            });
+        }
+      }
+      const activeCutout = needsCutout ? personCutoutRef.current : null;
+
+      // 1) Motion Graphics Layer (preview passes selectedMotionId + person cutout for Spotlight)
       if (s.previewCuts && s.motionGraphics.length > 0) {
-        renderMotionGraphicsOnCanvas(ctx, W, H, t, s.motionGraphics, s.selectedMotionId);
+        renderMotionGraphicsOnCanvas(ctx, W, H, t, s.motionGraphics, s.selectedMotionId, activeCutout);
       }
 
-      // 2) 10-Template Semantic Kinetic Captions
+      // 2) 12-Template Semantic Kinetic Captions (with animations + Behind-Speaker depth cutout)
       if (s.captionsOn) {
         const cap = resolveActiveCaption(t, s.captions);
         if (cap) {
@@ -323,12 +356,14 @@ export default function StudioPlayer() {
             wordElapsed: Math.max(0, t - (cap.words[cap.activeWordIndex]?.start ?? t)),
             cueElapsed: Math.max(0, t - cap.cue.start),
             templateId: s.captionTemplateId,
+            animationStyle: s.settings.captionAnimationStyle ?? "spring_pop",
             pos: s.settings.captionPos,
             sizePct: s.settings.captionSize,
             accent: s.settings.brandAccent,
             weightPref: s.settings.brandFontWeight,
             ratio: effectiveRatio,
             emphasisWords: s.emphasisWords,
+            personCutoutCanvas: s.captionTemplateId === "depth_behind" ? activeCutout : null,
           });
         }
       }
@@ -343,12 +378,15 @@ export default function StudioPlayer() {
       s.captionsOn,
       s.captions,
       s.captionTemplateId,
+      s.settings.captionAnimationStyle,
       s.settings.captionPos,
       s.settings.captionSize,
       s.settings.brandAccent,
       s.settings.brandFontWeight,
       s.emphasisWords,
       effectiveRatio,
+      camTransform,
+      videoRef,
     ]
   );
 
@@ -393,6 +431,7 @@ export default function StudioPlayer() {
         for (let i = s.motionGraphics.length - 1; i >= 0; i--) {
           const m = s.motionGraphics[i];
           if (s.currentTime < m.start || s.currentTime > m.end) continue;
+          if (resolveMotionDisplayMode(m) !== "overlay") continue;
           const r = getMotionGraphicBounds(m, fittedBox.w, fittedBox.h);
           if (
             px >= r.x - MARGIN &&

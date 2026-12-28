@@ -1201,6 +1201,7 @@ export default function StudioApp() {
               brollClips: s.brollClips,
               motionGraphics: s.motionGraphics,
               captionTemplateId: s.captionTemplateId,
+              captionAnimationStyle: s.settings.captionAnimationStyle ?? "spring_pop",
               emphasisWords: s.emphasisWords,
               cameraSegments: s.cameraSegments,
               virtualCamEnabled: s.virtualCamEnabled,
