@@ -634,6 +634,85 @@ type CaptionLanguage = z.infer<typeof CaptionLanguageSchema>;
 const DirectorVibeSchema = z.enum(["snappy", "clean", "cinematic", "calm"]);
 type DirectorVibe = z.infer<typeof DirectorVibeSchema>;
 
+const VideoArchetypeSchema = z.enum(["talking_head", "podcast_interview"]);
+type VideoArchetype = z.infer<typeof VideoArchetypeSchema>;
+
+const VideoFormatSchema = z.enum(["short", "long"]);
+type VideoFormat = z.infer<typeof VideoFormatSchema>;
+
+const VideoAspectSchema = z.enum(["portrait", "landscape", "square"]);
+type VideoAspect = z.infer<typeof VideoAspectSchema>;
+
+const CaptionTemplateIdSchema = z.enum([
+  "raj_editorial",
+  "podcast_broadcast",
+  "hormozi_punch",
+  "hinglish_bold",
+  "studio_serif",
+  "neon_pop",
+  "docu_lower",
+  "kinetic_split",
+  "whisper_minimal",
+  "news_contrast",
+]);
+type CaptionTemplateId = z.infer<typeof CaptionTemplateIdSchema>;
+
+const MotionThemeIdSchema = z.enum([
+  "paper_ink",
+  "dark_glass",
+  "broadcast_white",
+  "vibrant_creator",
+]);
+type MotionThemeId = z.infer<typeof MotionThemeIdSchema>;
+
+const MotionGraphicKindSchema = z.enum([
+  "dot_grid",
+  "stat_counter",
+  "quote_card",
+  "numbered_steps",
+  "lower_third",
+  "chapter_slate",
+  "split_compare",
+  "callout_pill",
+]);
+
+const MotionGraphicItemSchema = z.object({
+  id: z.string().optional(),
+  kind: MotionGraphicKindSchema.catch("callout_pill"),
+  theme: MotionThemeIdSchema.catch("paper_ink"),
+  start: NonNegNum,
+  end: NonNegNum,
+  title: z.string(),
+  subtitle: z.string().nullable().optional().transform((v) => v ?? undefined),
+  value: z.coerce.number().finite().nullable().optional().transform((v) => (typeof v === "number" ? v : undefined)),
+  fromValue: z.coerce.number().finite().nullable().optional().transform((v) => (typeof v === "number" ? v : undefined)),
+  unit: z.string().nullable().optional().transform((v) => v ?? undefined),
+  items: z
+    .array(
+      z.object({
+        label: z.string(),
+        value: z.string().nullable().optional().transform((v) => v ?? undefined),
+      })
+    )
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
+  position: z
+    .enum(["top", "center", "bottom", "overlay"])
+    .nullable()
+    .optional()
+    .transform((v) => v ?? undefined),
+  x: z.coerce.number().finite().min(0).max(1).nullable().optional().transform((v) => (typeof v === "number" ? v : undefined)),
+  y: z.coerce.number().finite().min(0).max(1).nullable().optional().transform((v) => (typeof v === "number" ? v : undefined)),
+});
+type MotionGraphicItem = z.infer<typeof MotionGraphicItemSchema>;
+
+const PrecomputedTranscriptSchema = z.object({
+  text: z.string().max(160_000),
+  language: z.string().max(24).optional(),
+  words: z.array(WordTimestampSchema).min(1).max(8000),
+});
+
 const TelemetryInputSchema = z.object({
   duration: NonNegNum.optional(),
   energyPeaks: z
@@ -745,6 +824,21 @@ const AIBlueprintSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => (v && v.length > 0 ? v : undefined)),
+  detectedArchetype: VideoArchetypeSchema.catch("talking_head").optional(),
+  detectedFormat: VideoFormatSchema.optional(),
+  detectedAspect: VideoAspectSchema.optional(),
+  recommendedCaptionStyle: CaptionTemplateIdSchema.catch("raj_editorial").optional(),
+  recommendedMotionTheme: MotionThemeIdSchema.catch("paper_ink").optional(),
+  emphasisWords: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
+  motionGraphics: z
+    .array(MotionGraphicItemSchema)
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
 });
 
 type AIBlueprint = z.infer<typeof AIBlueprintSchema>;
@@ -796,15 +890,15 @@ function extractJsonObject(raw: string): unknown {
 
 function buildCompactTranscript(words: WhisperWord[], segments: WhisperSegment[]): string {
   if (words.length > 0) {
-    // Cap word list conservatively to protect LLM token budgets.
+    // Cap conservatively to protect LLM token budgets while covering long-form transcripts.
     // Include 0-based word index (#idx) so normalizedWords preserves exact timing alignment.
-    const capped = words.slice(0, 2200);
+    const capped = words.slice(0, 3200);
     return capped
       .map((w, idx) => `[#${idx} ${w.start.toFixed(2)}-${w.end.toFixed(2)}] ${w.word.trim()}`)
       .join(" ");
   }
   return segments
-    .slice(0, 400)
+    .slice(0, 500)
     .map((s) => `[${s.start.toFixed(2)}-${s.end.toFixed(2)}] ${s.text.trim()}`)
     .join("\n");
 }
@@ -853,9 +947,13 @@ function buildMasterPrompt(opts: {
   detectedLanguage?: string;
   captionLanguage: CaptionLanguage;
   vibe: DirectorVibe;
+  videoFormat: VideoFormat;
+  videoAspect?: VideoAspect;
+  archetypeHint: "auto" | VideoArchetype;
   telemetry?: TelemetryInput;
   hasContactSheet: boolean;
 }): string {
+  const maxMotion = opts.videoFormat === "long" ? 12 : 4;
   const telemetryBlock = opts.telemetry
     ? `\nLOCAL SENSORY TELEMETRY (use for sharper cuts & zoom timing):\n${JSON.stringify({
         duration: opts.telemetry.duration ?? Number(opts.durationSec.toFixed(2)),
@@ -866,15 +964,31 @@ function buildMasterPrompt(opts: {
     : "";
 
   const visualBlock = opts.hasContactSheet
-    ? "\nVISUAL CONTACT SHEET: A 3x2 timestamped storyboard JPEG (6 evenly spaced frames with top-left time pills) is attached. Use framing, subject posture, and visual energy together with energyPeaks and motionResets to pick high-impact zoom_points and cleaner retake cuts.\n"
+    ? "\nVISUAL CONTACT SHEET: A 3x2 timestamped storyboard JPEG (6 evenly spaced frames with top-left time pills) is attached. Use framing, mic/desk/two-speaker cues, lighting, and posture together with energyPeaks and motionResets to classify the video archetype, pick the best caption style & motion theme, place zoom_points, and time cleaner retake cuts.\n"
     : "";
 
-  return `You are ZeroCut's multimodal AI video director. Analyze this indexed word-timestamped transcript (duration: ${opts.durationSec.toFixed(2)}s, detected language: ${opts.detectedLanguage ?? "auto"}).
+  const archetypeInstruction =
+    opts.archetypeHint === "auto"
+      ? `Classify "detectedArchetype" as strictly "talking_head" (solo direct-to-camera) OR "podcast_interview" (mic/desk/Q&A/2 speakers).`
+      : `User explicitly selected archetype "${opts.archetypeHint}" — set "detectedArchetype" to "${opts.archetypeHint}".`;
+
+  return `You are ZeroCut's multimodal AI video director specializing EXCLUSIVELY in two creator formats:
+- "talking_head" (solo direct-to-camera creators, educators, founders)
+- "podcast_interview" (studio podcasts, interviews, Q&A, two-speaker conversations)
+Current clip: duration ${opts.durationSec.toFixed(2)}s, format "${opts.videoFormat}" (${opts.videoFormat === "long" ? ">120s long-form" : "<=120s short-form"}), aspect "${opts.videoAspect ?? "portrait"}", detected language: ${opts.detectedLanguage ?? "auto"}.
 
 ${getVibeGuidance(opts.vibe)}
 
 ${getCaptionLanguageRules(opts.captionLanguage, opts.detectedLanguage)}
 ${telemetryBlock}${visualBlock}
+DIRECTOR CLASSIFICATION & STYLING RULES:
+- ${archetypeInstruction}
+- "recommendedCaptionStyle": Pick the SINGLE best template ID from:
+  "raj_editorial" | "podcast_broadcast" | "hormozi_punch" | "hinglish_bold" | "studio_serif" | "neon_pop" | "docu_lower" | "kinetic_split" | "whisper_minimal" | "news_contrast"
+- "recommendedMotionTheme": Pick the SINGLE best theme ID from:
+  "paper_ink" | "dark_glass" | "broadcast_white" | "vibrant_creator"
+- "emphasisWords": Return 8-25 lowercase high-impact power words, stats, numbers, or emotional hook words VERBATIM from the transcript (~15-20% of key words). ZERO filler words.
+
 EDITING RULES:
 1. Fillers: Detect BOTH English fillers ("um", "uh", "erm", "hmm", "like", "you know", "I mean") AND Hinglish fillers ("matlab", "toh na", "basically", "arre", "yaar", "woh"). Mark filler spans in "removed_fillers".
 2. Retakes: When a sentence or phrase is repeated or restarted, KEEP ONLY the LAST confident take and place every earlier failed/repeated take inside "removed_retakes" with a short reason.
@@ -885,9 +999,23 @@ EDITING RULES:
 7. copy_pack: 3 viral titles, 1 tight social caption, and 5-8 relevant hashtags (no duplicates).
 8. normalizedWords (optional): Only include words that need script normalization or typo fixes, referencing their exact 0-based [#index] from the transcript. Omit or return [] if none needed.
 9. brollSuggestions: Suggest 2-4 well-spaced B-roll cutaway slots (2.5-4.5s each, NEVER in the first 2s, NEVER overlapping removed_retakes or silenceGaps). Use crisp 2-4 word ENGLISH visual search queries even when spoken audio is Hindi/Hinglish, and default "layout" to "full".
+10. motionGraphics: Generate up to ${maxMotion} motion graphic overlays STRICTLY grounded in spoken transcript facts (ZERO invented stats, numbers, or names!). Duration 2.2-6.5s each, start >= 1.5s, NO overlap with removed_retakes, silenceGaps, or each other:
+   - Percentages / ratios / retention -> "dot_grid" (value: 1..100, unit: "%")
+   - Big numbers / money / growth -> "stat_counter" (value, optional fromValue, unit)
+   - Punchy quotable lines -> "quote_card"
+   - Numbered points / steps -> "numbered_steps" (items: 2-4 { label, value? })
+   - Speaker / podcast intro (especially podcast_interview or long) -> "lower_third"
+   - Major topic transitions in long videos -> "chapter_slate"
+   - Contrasts / debates ("X vs Y", "before vs after") -> "split_compare" (items: 2 { label, value? })
+   - Short contextual entity callouts -> "callout_pill"
 
 Return STRICT JSON ONLY matching this exact schema (no markdown fences, no commentary):
 {
+  "detectedArchetype": "talking_head" | "podcast_interview",
+  "detectedFormat": "${opts.videoFormat}",
+  "recommendedCaptionStyle": string,
+  "recommendedMotionTheme": string,
+  "emphasisWords": [string],
   "keep_segments": [{ "start": number, "end": number }],
   "removed_retakes": [{ "start": number, "end": number, "reason": string }],
   "removed_fillers": [{ "start": number, "end": number, "text": string }],
@@ -896,7 +1024,8 @@ Return STRICT JSON ONLY matching this exact schema (no markdown fences, no comme
   "hook_text": string,
   "copy_pack": { "titles": [string], "caption": string, "hashtags": [string] },
   "normalizedWords": [{ "index": number, "text": string }],
-  "brollSuggestions": [{ "start": number, "end": number, "query": string, "reason": string, "layout": "full" }]
+  "brollSuggestions": [{ "start": number, "end": number, "query": string, "reason": string, "layout": "full" }],
+  "motionGraphics": [{ "id": string, "kind": string, "theme": string, "start": number, "end": number, "title": string, "subtitle": string, "value": number, "fromValue": number, "unit": string, "items": [{ "label": string, "value": string }], "position": "top" | "center" | "bottom" | "overlay" }]
 }
 
 TRANSCRIPT:
@@ -1424,11 +1553,101 @@ async function discoverActiveGroqModel(
   return models.find((id) => !triedModels.has(id)) ?? null;
 }
 
+const FILLER_STOPWORDS = new Set([
+  "um", "uh", "erm", "hmm", "mmm", "like", "you", "know", "the", "and", "but",
+  "for", "that", "this", "with", "are", "was", "were", "have", "has", "had",
+  "matlab", "arre", "yaar", "woh", "toh", "hai", "hain", "aur", "mein", "bhi",
+]);
+
+function sanitizeEmphasisWords(raw: string[] | undefined): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const w of raw) {
+    const clean = w.trim().toLowerCase().replace(/^[^a-z0-9\u0900-\u097f%₹$]+|[^a-z0-9\u0900-\u097f%₹$+]+$/gi, "");
+    if (clean.length < 2 || FILLER_STOPWORDS.has(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 25) break;
+  }
+  return out;
+}
+
+function sanitizeMotionGraphics(
+  raw: MotionGraphicItem[] | undefined,
+  opts: {
+    maxDur: number;
+    format: VideoFormat;
+    defaultTheme: MotionThemeId;
+    retakes: Array<{ start: number; end: number }>;
+    silenceGaps: Array<{ start: number; end: number }>;
+  }
+): MotionGraphicItem[] {
+  if (!Array.isArray(raw) || raw.length === 0 || opts.maxDur < 3.7) return [];
+  const cap = opts.format === "long" ? 12 : 4;
+  const blocked = [...opts.retakes, ...opts.silenceGaps];
+
+  const sorted = raw
+    .map((m, idx) => {
+      const title = (m.title ?? "").trim().slice(0, 60);
+      if (!title) return null;
+      const start = Math.max(1.5, Math.min(opts.maxDur - 2.2, m.start));
+      const rawDur = Math.max(2.2, Math.min(7.0, m.end - start));
+      const end = Math.min(opts.maxDur, start + rawDur);
+      if (end - start < 2.2) return null;
+      const safeItems = m.items
+        ?.map((it) => ({
+          label: it.label.trim().slice(0, 48),
+          value: it.value?.trim().slice(0, 24) || undefined,
+        }))
+        .filter((it) => it.label.length > 0)
+        .slice(0, 4);
+      const safeValue =
+        m.kind === "dot_grid" && typeof m.value === "number"
+          ? Math.max(1, Math.min(100, Math.round(m.value)))
+          : m.value;
+
+      return {
+        id: m.id?.trim() || `mg-${idx + 1}`,
+        kind: m.kind,
+        theme: m.theme || opts.defaultTheme,
+        start: Math.round(start * 100) / 100,
+        end: Math.round(end * 100) / 100,
+        title,
+        subtitle: m.subtitle?.trim().slice(0, 90) || undefined,
+        value: safeValue,
+        fromValue: m.fromValue,
+        unit: m.unit?.trim().slice(0, 8) || undefined,
+        items: safeItems && safeItems.length > 0 ? safeItems : undefined,
+        position: m.position,
+        x: m.x,
+        y: m.y,
+      } satisfies MotionGraphicItem;
+    })
+    .filter((m): m is NonNullable<typeof m> => m !== null)
+    .sort((a, b) => a.start - b.start);
+
+  const kept: MotionGraphicItem[] = [];
+  for (const item of sorted) {
+    if (kept.length >= cap) break;
+    // Skip items overlapping retakes, silence gaps, or another kept motion graphic
+    if (blocked.some((b) => item.start < b.end && item.end > b.start)) continue;
+    if (kept.some((k) => item.start < k.end + 0.15 && item.end > k.start - 0.15)) continue;
+    kept.push(item);
+  }
+  return kept;
+}
+
 function buildDeterministicFallbackBlueprint(
   audioSec: number,
-  telemetry?: TelemetryInput
+  telemetry?: TelemetryInput,
+  videoAspect?: VideoAspect,
+  archetypeHint: "auto" | VideoArchetype = "auto"
 ): AIBlueprint {
   const maxDur = Math.max(0.5, audioSec);
+  const detectedFormat: VideoFormat = maxDur > 120 ? "long" : "short";
+  const detectedArchetype: VideoArchetype =
+    archetypeHint === "auto" ? "talking_head" : archetypeHint;
   const gaps = (telemetry?.silenceGaps ?? [])
     .filter((g) => g.end > g.start && g.start < maxDur)
     .sort((a, b) => a.start - b.start);
@@ -1468,6 +1687,13 @@ function buildDeterministicFallbackBlueprint(
     zoom_points,
     hook_text: "",
     copy_pack: { titles: [], caption: "", hashtags: [] },
+    detectedArchetype,
+    detectedFormat,
+    detectedAspect: videoAspect ?? "portrait",
+    recommendedCaptionStyle: detectedArchetype === "podcast_interview" ? "podcast_broadcast" : "raj_editorial",
+    recommendedMotionTheme: "paper_ink",
+    emphasisWords: [],
+    motionGraphics: [],
   };
 }
 
@@ -1606,6 +1832,100 @@ async function runMasterLLMChain(
   throw new Error(reasons.join(" | ") || "all_providers_failed");
 }
 
+const MAX_CHUNK_AUDIO_BYTES = 6 * 1024 * 1024; // 6 MB max per chunk
+
+/* ---------- POST /api/transcribe-chunk (protected, NO credit deduction) ---------- */
+app.post("/api/transcribe-chunk", auth, async (c) => {
+  const contentLength = Number(c.req.header("Content-Length") ?? "0");
+  if (contentLength > MAX_CHUNK_AUDIO_BYTES + 256 * 1024) {
+    return c.json({ ok: false, error: "payload_too_large", message: "Audio chunk exceeds 6 MB maximum." }, 413);
+  }
+
+  let form: FormData;
+  try {
+    form = await c.req.formData();
+  } catch {
+    return c.json({ ok: false, error: "bad_request", message: "Expected multipart/form-data with audio chunk." }, 400);
+  }
+
+  const rawAudioField: unknown = form.get("audio");
+  const isBlobLike = (v: unknown): v is Blob & { name?: string } =>
+    typeof v === "object" &&
+    v !== null &&
+    "size" in v &&
+    typeof (v as { size: unknown }).size === "number" &&
+    "arrayBuffer" in v &&
+    typeof (v as { arrayBuffer: unknown }).arrayBuffer === "function";
+
+  if (!isBlobLike(rawAudioField) || rawAudioField.size === 0) {
+    return c.json({ ok: false, error: "bad_request", message: "Missing non-empty 'audio' chunk field." }, 400);
+  }
+  const audioBlob: Blob = rawAudioField;
+  if (audioBlob.size > MAX_CHUNK_AUDIO_BYTES) {
+    return c.json({ ok: false, error: "payload_too_large", message: "Audio chunk exceeds 6 MB limit." }, 413);
+  }
+  if (!(await hasValidAudioMagicBytes(audioBlob))) {
+    return c.json(
+      { ok: false, error: "invalid_audio_format", message: "Invalid audio chunk header." },
+      400
+    );
+  }
+
+  const offsetRaw = Number(form.get("offsetSeconds") ?? "0");
+  const offsetSeconds = isFinite(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0;
+
+  const languageRaw = form.get("language");
+  const legacyLanguage = typeof languageRaw === "string" && languageRaw.trim() ? languageRaw.trim().slice(0, 12) : undefined;
+  const captionLangRaw = form.get("captionLanguage");
+  const parsedCaptionLang =
+    typeof captionLangRaw === "string"
+      ? CaptionLanguageSchema.safeParse(captionLangRaw.trim().toLowerCase())
+      : null;
+  const captionLanguage: CaptionLanguage = parsedCaptionLang?.success ? parsedCaptionLang.data : "auto";
+
+  const byokGroq = sanitizeKeyHeader(c.req.header("X-User-Groq-Key"));
+  const sttGroqKey = byokGroq ?? c.env.GROQ_API_KEY ?? null;
+  const sttDeepgramKey = byokGroq ? null : c.env.DEEPGRAM_API_KEY ?? null;
+  const sttAiBinding = byokGroq ? undefined : c.env.AI;
+  if (!sttGroqKey && !sttDeepgramKey && !sttAiBinding) {
+    return c.json({ ok: false, error: "not_configured", message: "Speech-to-text provider is not configured." }, 503);
+  }
+
+  const fileName = typeof rawAudioField.name === "string" && rawAudioField.name ? rawAudioField.name : "chunk.wav";
+
+  try {
+    const res = await transcribeWithFailover({
+      groqKey: sttGroqKey,
+      deepgramKey: sttDeepgramKey,
+      aiBinding: sttAiBinding,
+      audio: audioBlob,
+      fileName,
+      captionLanguage,
+      legacyLanguage: captionLangRaw === null ? legacyLanguage : undefined,
+    });
+
+    const round3 = (n: number) => Math.round((n + offsetSeconds) * 1000) / 1000;
+    const words = res.words.map((w) => ({
+      word: w.word,
+      start: round3(w.start),
+      end: round3(Math.max(w.start, w.end)),
+    }));
+
+    return c.json({
+      ok: true,
+      text: res.text,
+      language: res.language ?? legacyLanguage ?? "auto",
+      words,
+      sttProvider: res.sttProvider,
+      duration: res.duration,
+    });
+  } catch (e) {
+    const debugReason = safeErrorSnippet(e instanceof Error ? e.message : "stt_failed").slice(0, 180);
+    console.error(JSON.stringify({ event: "transcribe_chunk_failed", debugReason }));
+    return c.json({ ok: false, error: "stt_unavailable", message: "Chunk transcription failed.", debugReason }, 502);
+  }
+});
+
 app.post("/api/ai/analyze", auth, async (c) => {
   const userId = c.get("userId");
   const jwtEmail = c.get("email");
@@ -1642,13 +1962,27 @@ app.post("/api/ai/analyze", auth, async (c) => {
     );
   }
 
-  // 4) Parse multipart FormData and enforce strict 25 MB audio file cap
+  // 4) Parse multipart FormData — supports EITHER audio upload (<=25 MB) OR precomputedTranscript (long videos)
   let form: FormData;
   try {
     form = await c.req.formData();
   } catch {
-    return c.json({ ok: false, error: "bad_request", message: "Expected multipart/form-data with audio file." }, 400);
+    return c.json({ ok: false, error: "bad_request", message: "Expected multipart/form-data payload." }, 400);
   }
+
+  let precomputed: z.infer<typeof PrecomputedTranscriptSchema> | null = null;
+  const precomputedRaw = form.get("precomputedTranscript");
+  if (typeof precomputedRaw === "string" && precomputedRaw.trim().length > 0 && precomputedRaw.length <= 650_000) {
+    try {
+      const parsedPre = PrecomputedTranscriptSchema.safeParse(JSON.parse(precomputedRaw));
+      if (parsedPre.success && parsedPre.data.words.length > 0) {
+        precomputed = parsedPre.data;
+      }
+    } catch {
+      return c.json({ ok: false, error: "bad_request", message: "Invalid precomputedTranscript JSON." }, 400);
+    }
+  }
+
   const rawAudioField: unknown = form.get("audio");
   const isBlobLike = (v: unknown): v is Blob & { name?: string } =>
     typeof v === "object" &&
@@ -1658,29 +1992,44 @@ app.post("/api/ai/analyze", auth, async (c) => {
     "arrayBuffer" in v &&
     typeof (v as { arrayBuffer: unknown }).arrayBuffer === "function";
 
-  if (!isBlobLike(rawAudioField) || rawAudioField.size === 0) {
-    return c.json({ ok: false, error: "bad_request", message: "Missing non-empty 'audio' file field." }, 400);
-  }
-  const audioBlob: Blob = rawAudioField;
-  const audioFileName = typeof rawAudioField.name === "string" && rawAudioField.name ? rawAudioField.name : "audio.wav";
-  if (audioBlob.size > MAX_AUDIO_BYTES) {
-    return c.json(
-      { ok: false, error: "payload_too_large", message: "Extracted audio exceeds the 25 MB limit." },
-      413
-    );
+  let audioBlob: Blob | null = null;
+  let audioFileName = "audio.wav";
+
+  if (!precomputed) {
+    if (!isBlobLike(rawAudioField) || rawAudioField.size === 0) {
+      return c.json({ ok: false, error: "bad_request", message: "Missing non-empty 'audio' file or 'precomputedTranscript'." }, 400);
+    }
+    audioBlob = rawAudioField;
+    audioFileName = typeof rawAudioField.name === "string" && rawAudioField.name ? rawAudioField.name : "audio.wav";
+    if (audioBlob.size > MAX_AUDIO_BYTES) {
+      return c.json(
+        { ok: false, error: "payload_too_large", message: "Extracted audio exceeds the 25 MB limit." },
+        413
+      );
+    }
+    // Validate audio container magic bytes BEFORE deducting credits or calling STT
+    if (!(await hasValidAudioMagicBytes(audioBlob))) {
+      return c.json(
+        {
+          ok: false,
+          error: "invalid_audio_format",
+          message: "Unsupported or invalid audio file header. Expected WAV, WebM/Opus, MP3, OGG, or M4A.",
+        },
+        400
+      );
+    }
   }
 
-  // 3b) Validate audio container magic bytes BEFORE deducting credits or calling Groq
-  if (!(await hasValidAudioMagicBytes(audioBlob))) {
-    return c.json(
-      {
-        ok: false,
-        error: "invalid_audio_format",
-        message: "Unsupported or invalid audio file header. Expected WAV, WebM/Opus, MP3, OGG, or M4A.",
-      },
-      400
-    );
-  }
+  const archetypeHintRaw = form.get("archetypeHint");
+  const archetypeHint: "auto" | VideoArchetype =
+    typeof archetypeHintRaw === "string" && (archetypeHintRaw === "talking_head" || archetypeHintRaw === "podcast_interview")
+      ? archetypeHintRaw
+      : "auto";
+
+  const videoAspectRaw = form.get("videoAspect");
+  const parsedAspect =
+    typeof videoAspectRaw === "string" ? VideoAspectSchema.safeParse(videoAspectRaw.trim().toLowerCase()) : null;
+  const videoAspect: VideoAspect | undefined = parsedAspect?.success ? parsedAspect.data : undefined;
 
   const languageRaw = form.get("language");
   const legacyLanguage = typeof languageRaw === "string" && languageRaw.trim() ? languageRaw.trim().slice(0, 12) : undefined;
@@ -1741,7 +2090,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
   const sttGroqKey = isByok ? byokGroq : c.env.GROQ_API_KEY ?? null;
   const sttDeepgramKey = isByok ? null : c.env.DEEPGRAM_API_KEY ?? null;
   const sttAiBinding = isByok ? undefined : c.env.AI;
-  if (!sttGroqKey && !sttDeepgramKey && !sttAiBinding) {
+  if (!precomputed && !sttGroqKey && !sttDeepgramKey && !sttAiBinding) {
     return c.json(
       { ok: false, error: "not_configured", message: "Speech-to-text provider is not configured on the server." },
       503
@@ -1795,18 +2144,39 @@ app.post("/api/ai/analyze", auth, async (c) => {
   let lastWhisper: WhisperResult | null = null;
 
   try {
-    // 6) Step 1: 3-tier auto-failover STT (Groq Whisper -> Deepgram Nova-3 -> Cloudflare Workers AI)
-    const whisper = await transcribeWithFailover({
-      groqKey: sttGroqKey,
-      deepgramKey: sttDeepgramKey,
-      aiBinding: sttAiBinding,
-      audio: audioBlob,
-      fileName: audioFileName,
-      captionLanguage,
-      legacyLanguage: captionLangRaw === null ? legacyLanguage : undefined,
-    });
+    // 6) Step 1: Use precomputed chunked transcript when provided (long videos), else 3-tier STT failover
+    let whisper: WhisperResult & { sttProvider: string };
+    if (precomputed) {
+      const cleanWords = precomputed.words
+        .map((w) => ({ word: w.word.trim(), start: w.start, end: Math.max(w.start, w.end) }))
+        .filter((w) => w.word.length > 0);
+      const inferredDur =
+        safeDurationHint ||
+        telemetry?.duration ||
+        cleanWords[cleanWords.length - 1]?.end ||
+        0;
+      whisper = {
+        duration: inferredDur,
+        language: precomputed.language ?? legacyLanguage,
+        text: precomputed.text.trim(),
+        words: cleanWords,
+        segments: buildSegmentsFromWords(cleanWords),
+        sttProvider: "chunked-stt",
+      };
+    } else {
+      whisper = await transcribeWithFailover({
+        groqKey: sttGroqKey,
+        deepgramKey: sttDeepgramKey,
+        aiBinding: sttAiBinding,
+        audio: audioBlob!,
+        fileName: audioFileName,
+        captionLanguage,
+        legacyLanguage: captionLangRaw === null ? legacyLanguage : undefined,
+      });
+    }
     lastWhisper = whisper;
     audioSec = whisper.duration || safeDurationHint || telemetry?.duration || 0;
+    const videoFormat: VideoFormat = audioSec > 120 ? "long" : "short";
     currentStage = "llm";
     usedProvider = `${whisper.sttProvider}+llm`;
 
@@ -1818,6 +2188,9 @@ app.post("/api/ai/analyze", auth, async (c) => {
       detectedLanguage: whisper.language ?? legacyLanguage,
       captionLanguage,
       vibe,
+      videoFormat,
+      videoAspect,
+      archetypeHint,
       telemetry,
       hasContactSheet: Boolean(contactSheetBase64),
     });
@@ -1877,6 +2250,23 @@ app.post("/api/ai/analyze", auth, async (c) => {
       .sort((a, b) => a.start - b.start)
       .slice(0, 4);
 
+    const detectedArchetype: VideoArchetype =
+      archetypeHint === "auto" ? blueprint.detectedArchetype ?? "talking_head" : archetypeHint;
+    const detectedFormat: VideoFormat = maxDur > 120 ? "long" : "short";
+    const recommendedCaptionStyle: CaptionTemplateId =
+      blueprint.recommendedCaptionStyle ??
+      (detectedArchetype === "podcast_interview" ? "podcast_broadcast" : "raj_editorial");
+    const recommendedMotionTheme: MotionThemeId =
+      blueprint.recommendedMotionTheme ?? "paper_ink";
+    const emphasisWords = sanitizeEmphasisWords(blueprint.emphasisWords);
+    const motionGraphics = sanitizeMotionGraphics(blueprint.motionGraphics, {
+      maxDur,
+      format: detectedFormat,
+      defaultTheme: recommendedMotionTheme,
+      retakes: safeRetakes,
+      silenceGaps: telemetry?.silenceGaps ?? [],
+    });
+
     const normalizedBlueprint: AIBlueprint = {
       ...blueprint,
       keep_segments: blueprint.keep_segments
@@ -1899,6 +2289,13 @@ app.post("/api/ai/analyze", auth, async (c) => {
         .sort((a, b) => a.time - b.time),
       normalizedWords: safeNormalizedWords && safeNormalizedWords.length > 0 ? safeNormalizedWords : undefined,
       brollSuggestions: safeBrollSuggestions && safeBrollSuggestions.length > 0 ? safeBrollSuggestions : undefined,
+      detectedArchetype,
+      detectedFormat,
+      detectedAspect: videoAspect ?? blueprint.detectedAspect ?? "portrait",
+      recommendedCaptionStyle,
+      recommendedMotionTheme,
+      emphasisWords,
+      motionGraphics,
     };
 
     await logUsage(c.env, {
@@ -1948,7 +2345,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
     // Graceful deterministic fallback: if Whisper succeeded with words, return 200
     // with full transcript + energy-peak zooms/silence segments so the user is never blocked.
     if (currentStage === "llm" && lastWhisper && lastWhisper.words.length > 0) {
-      const fallbackBlueprint = buildDeterministicFallbackBlueprint(audioSec, telemetry);
+      const fallbackBlueprint = buildDeterministicFallbackBlueprint(audioSec, telemetry, videoAspect, archetypeHint);
       await logUsage(c.env, {
         user_id: userId,
         action: "ai_analyze",

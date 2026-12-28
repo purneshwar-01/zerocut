@@ -16,6 +16,7 @@ import type {
   ProjectMeta,
   Settings,
   TranscriptSegment,
+  VideoAspect,
 } from "@/lib/types";
 import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normalizeCaptionPos, uid } from "@/lib/types";
 import { getPresetVibe } from "@/lib/presets";
@@ -23,9 +24,9 @@ import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
 import { analyzeAudio, clampCrossfadeMs, decodeAudio, detectSilence, detectSilentBRoll } from "@/lib/audio";
 import { checkExportDurationGuard, detectDeviceProfile, type DeviceProfile } from "@/lib/deviceGuardrails";
 import { ensureDevanagariFont } from "@/lib/overlayRenderer";
-import { AudioExtractError, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
+import { AudioExtractError, extractAudioChunksForAI, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
 import { extractVideoTelemetry, type VideoTelemetryResult } from "@/lib/videoTelemetry";
-import { AIAnalyzeError, getProxiedBrollUrl, requestAIAnalyze, searchBrollStock } from "@/lib/aiClient";
+import { AIAnalyzeError, getProxiedBrollUrl, requestAIAnalyze, searchBrollStock, transcribeAudioChunk } from "@/lib/aiClient";
 import { hasActiveByok } from "@/lib/byok";
 import { useAuth } from "@/lib/auth";
 import {
@@ -1742,22 +1743,76 @@ export default function StudioApp() {
           throw new Error("Your session expired. Please sign in with Google again.");
         }
 
-        const extracted = await extractAudioForAI(file, () => undefined);
-        setStep(1, { status: "active", detail: "Sending audio & storyboard to AI Director…" });
+        const videoAspect = await probeVideoAspect(file);
+        const telemetryPayload = tel
+          ? {
+              duration: tel.duration,
+              energyPeaks: tel.energyPeaks,
+              silenceGaps: tel.silenceGaps,
+              motionResets: tel.motionResets,
+            }
+          : undefined;
+        const estDuration = tel?.duration || s.duration || 0;
+        const SINGLE_SHOT_MAX_BYTES = 4 * 1024 * 1024;
+        const SINGLE_SHOT_MAX_SEC = 150;
 
-        const result = await requestAIAnalyze(extracted, token, undefined, {
-          captionLanguage: cfg.captionLanguage,
-          vibe: cfg.vibe,
-          telemetry: tel
-            ? {
-                duration: tel.duration,
-                energyPeaks: tel.energyPeaks,
-                silenceGaps: tel.silenceGaps,
-                motionResets: tel.motionResets,
-              }
-            : undefined,
-          contactSheetBase64: tel?.contactSheetBase64 || undefined,
-        });
+        let result;
+        let useChunked = estDuration > SINGLE_SHOT_MAX_SEC;
+
+        if (!useChunked) {
+          const extracted = await extractAudioForAI(file, () => undefined);
+          if (extracted.durationSec > SINGLE_SHOT_MAX_SEC || extracted.sizeBytes > SINGLE_SHOT_MAX_BYTES) {
+            useChunked = true;
+          } else {
+            setStep(1, { status: "active", detail: "Sending audio & storyboard to AI Director…" });
+            result = await requestAIAnalyze(extracted, token, undefined, {
+              captionLanguage: cfg.captionLanguage,
+              vibe: cfg.vibe,
+              videoAspect,
+              telemetry: telemetryPayload,
+              contactSheetBase64: tel?.contactSheetBase64 || undefined,
+            });
+          }
+        }
+
+        if (useChunked || !result) {
+          const { chunks, durationSec } = await extractAudioChunksForAI(file, 120, (_pct, stage) => {
+            setStep(1, { status: "active", detail: stage });
+          });
+          const mergedWords: AIWordTimestamp[] = [];
+          const textParts: string[] = [];
+          let detectedLang: string | undefined;
+
+          for (let i = 0; i < chunks.length; i++) {
+            setStep(1, {
+              status: "active",
+              detail: `Transcribing audio (chunk ${i + 1}/${chunks.length})…`,
+            });
+            const chunkRes = await transcribeAudioChunk(chunks[i], token, {
+              captionLanguage: cfg.captionLanguage,
+            });
+            if (chunkRes.text.trim()) textParts.push(chunkRes.text.trim());
+            if (!detectedLang && chunkRes.language && chunkRes.language !== "auto") {
+              detectedLang = chunkRes.language;
+            }
+            mergedWords.push(...chunkRes.words);
+          }
+
+          setStep(1, { status: "active", detail: "Directing full edit blueprint…" });
+          result = await requestAIAnalyze(null, token, undefined, {
+            captionLanguage: cfg.captionLanguage,
+            vibe: cfg.vibe,
+            videoAspect,
+            durationSec,
+            precomputedTranscript: {
+              text: textParts.join(" ").trim(),
+              language: detectedLang,
+              words: mergedWords,
+            },
+            telemetry: telemetryPayload,
+            contactSheetBase64: tel?.contactSheetBase64 || undefined,
+          });
+        }
 
         blueprint = result.blueprint;
         transcriptSegs = result.transcript.segments;
@@ -2490,6 +2545,36 @@ function downloadBlob(blob: Blob, name: string): void {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function probeVideoAspect(file: File): Promise<VideoAspect> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    const done = (a: VideoAspect) => {
+      v.removeAttribute("src");
+      v.load();
+      URL.revokeObjectURL(url);
+      resolve(a);
+    };
+    const timer = setTimeout(() => done("portrait"), 2500);
+    v.onloadedmetadata = () => {
+      clearTimeout(timer);
+      if (v.videoWidth > 0 && v.videoHeight > 0) {
+        const r = v.videoWidth / v.videoHeight;
+        if (r > 1.15) return done("landscape");
+        if (r < 0.85) return done("portrait");
+        return done("square");
+      }
+      done("portrait");
+    };
+    v.onerror = () => {
+      clearTimeout(timer);
+      done("portrait");
+    };
+    v.src = url;
+  });
 }
 
 function probeVideoOrientation(file: File): Promise<"portrait" | "landscape"> {

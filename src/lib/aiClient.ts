@@ -9,8 +9,10 @@ import type {
   CaptionLanguage,
   DirectorVibe,
   TranscriptSegment,
+  VideoArchetype,
+  VideoAspect,
 } from "./types";
-import type { ExtractedAudio } from "./audioExtract";
+import type { AudioChunk, ExtractedAudio } from "./audioExtract";
 import type { VideoTelemetryResult } from "./videoTelemetry";
 import { hasActiveByok, readByokKeys } from "./byok";
 import { getSupabase } from "./supabase";
@@ -20,9 +22,19 @@ export type AIRequestTelemetry = Omit<
   "thumbnailDataUrl" | "contactSheetBase64"
 >;
 
+export interface PrecomputedTranscript {
+  text: string;
+  language?: string;
+  words: AIWordTimestamp[];
+}
+
 export interface AIAnalyzeOptions {
   captionLanguage?: CaptionLanguage;
   vibe?: DirectorVibe;
+  archetypeHint?: "auto" | VideoArchetype;
+  videoAspect?: VideoAspect;
+  durationSec?: number;
+  precomputedTranscript?: PrecomputedTranscript;
   telemetry?: AIRequestTelemetry;
   contactSheetBase64?: string;
 }
@@ -70,8 +82,80 @@ export class AIAnalyzeError extends Error {
   }
 }
 
+export async function transcribeAudioChunk(
+  chunk: AudioChunk,
+  accessToken: string,
+  options?: { captionLanguage?: CaptionLanguage; language?: string }
+): Promise<{ text: string; language?: string; words: AIWordTimestamp[]; sttProvider: string }> {
+  const base = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
+  if (!base) {
+    throw new AIAnalyzeError("not_configured", "AI API URL is not configured yet.", 0);
+  }
+
+  const form = new FormData();
+  form.append("audio", chunk.blob, chunk.fileName);
+  form.append("offsetSeconds", String(chunk.offsetSeconds));
+  if (options?.captionLanguage) {
+    form.append("captionLanguage", options.captionLanguage);
+  }
+  if (options?.language && options.language !== "auto") {
+    form.append("language", options.language);
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+  };
+  const byok = readByokKeys();
+  if (hasActiveByok(byok)) {
+    headers["X-User-Groq-Key"] = byok.groqKey;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${base}/api/transcribe-chunk`, {
+      method: "POST",
+      headers,
+      body: form,
+    });
+  } catch {
+    throw new AIAnalyzeError("network_error", "Could not reach chunk transcription service.", 0);
+  }
+
+  let payload: {
+    ok?: boolean;
+    text?: string;
+    language?: string;
+    words?: AIWordTimestamp[];
+    sttProvider?: string;
+    message?: string;
+  } = {};
+  try {
+    payload = (await res.json()) as typeof payload;
+  } catch {
+    /* non-JSON body */
+  }
+
+  if (res.status === 401) {
+    throw new AIAnalyzeError("unauthorized", "Your session expired. Please sign in again.", 401);
+  }
+  if (!res.ok || payload.ok !== true) {
+    throw new AIAnalyzeError(
+      "ai_unavailable",
+      payload.message || `Chunk transcription failed (HTTP ${res.status}).`,
+      res.status
+    );
+  }
+
+  return {
+    text: payload.text ?? "",
+    language: payload.language,
+    words: Array.isArray(payload.words) ? payload.words : [],
+    sttProvider: payload.sttProvider ?? "stt",
+  };
+}
+
 export async function requestAIAnalyze(
-  audio: ExtractedAudio,
+  audio: ExtractedAudio | null,
   accessToken: string | null,
   language?: string,
   options?: AIAnalyzeOptions
@@ -93,8 +177,16 @@ export async function requestAIAnalyze(
   }
 
   const form = new FormData();
-  form.append("audio", audio.blob, audio.fileName);
-  form.append("duration_sec", String(Math.round(audio.durationSec * 100) / 100));
+  if (options?.precomputedTranscript && options.precomputedTranscript.words.length > 0) {
+    form.append("precomputedTranscript", JSON.stringify(options.precomputedTranscript));
+    const dur = options.durationSec ?? audio?.durationSec ?? options.telemetry?.duration ?? 0;
+    form.append("duration_sec", String(Math.round(dur * 100) / 100));
+  } else if (audio) {
+    form.append("audio", audio.blob, audio.fileName);
+    form.append("duration_sec", String(Math.round(audio.durationSec * 100) / 100));
+  } else {
+    throw new AIAnalyzeError("ai_unavailable", "Missing audio or precomputed transcript.", 400);
+  }
   if (language && language !== "auto") {
     form.append("language", language);
   }
@@ -103,6 +195,12 @@ export async function requestAIAnalyze(
   }
   if (options?.vibe) {
     form.append("vibe", options.vibe);
+  }
+  if (options?.archetypeHint) {
+    form.append("archetypeHint", options.archetypeHint);
+  }
+  if (options?.videoAspect) {
+    form.append("videoAspect", options.videoAspect);
   }
   if (options?.telemetry) {
     form.append("telemetry", JSON.stringify(options.telemetry));

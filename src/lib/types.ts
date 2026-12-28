@@ -50,6 +50,54 @@ export interface AICopyPack {
 
 export type CaptionLanguage = "auto" | "en" | "hinglish" | "hi";
 export type DirectorVibe = "snappy" | "clean" | "cinematic" | "calm";
+export type VideoArchetype = "talking_head" | "podcast_interview";
+export type VideoFormat = "short" | "long";
+export type VideoAspect = "portrait" | "landscape" | "square";
+
+export type CaptionTemplateId =
+  | "raj_editorial"
+  | "podcast_broadcast"
+  | "hormozi_punch"
+  | "hinglish_bold"
+  | "studio_serif"
+  | "neon_pop"
+  | "docu_lower"
+  | "kinetic_split"
+  | "whisper_minimal"
+  | "news_contrast";
+
+export type MotionThemeId =
+  | "paper_ink"
+  | "dark_glass"
+  | "broadcast_white"
+  | "vibrant_creator";
+
+export type MotionGraphicKind =
+  | "dot_grid"
+  | "stat_counter"
+  | "quote_card"
+  | "numbered_steps"
+  | "lower_third"
+  | "chapter_slate"
+  | "split_compare"
+  | "callout_pill";
+
+export interface MotionGraphicItem {
+  id: string;
+  kind: MotionGraphicKind;
+  theme: MotionThemeId;
+  start: number;
+  end: number;
+  title: string;
+  subtitle?: string;
+  value?: number;
+  fromValue?: number;
+  unit?: string;
+  items?: Array<{ label: string; value?: string }>;
+  position?: "top" | "center" | "bottom" | "overlay";
+  x?: number; // optional normalized 0..1 drag override
+  y?: number; // optional normalized 0..1 drag override
+}
 
 export interface NormalizedWordEntry {
   index: number;
@@ -99,6 +147,13 @@ export interface AIBlueprint {
   copy_pack: AICopyPack;
   normalizedWords?: NormalizedWordEntry[];
   brollSuggestions?: BrollSuggestion[];
+  detectedArchetype?: VideoArchetype;
+  detectedFormat?: VideoFormat;
+  detectedAspect?: VideoAspect;
+  recommendedCaptionStyle?: CaptionTemplateId;
+  recommendedMotionTheme?: MotionThemeId;
+  emphasisWords?: string[];
+  motionGraphics?: MotionGraphicItem[];
 }
 
 export type PacingPresetId = "chill" | "balanced" | "aggressive";
