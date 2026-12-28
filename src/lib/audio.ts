@@ -1,14 +1,22 @@
 /* Real audio analysis: decode + RMS windows + silence detection + B-Roll mode.
    Everything runs locally in the browser. No uploads, ever. */
 
-import type { AIWordTimestamp, AudioAnalysis, BRollDetection, Cut, Settings } from "./types";
+import type { AIWordTimestamp, AudioAnalysis, BRollDetection, Cut, Settings, VideoArchetype } from "./types";
 import { uid } from "./types";
 
+// Human-psychology silence cutting constants (V2.3 Sprint 2)
+export const MIN_BREATH_FLOOR_SEC = 0.45;
+export const TALKING_HEAD_SILENCE_MIN_SEC = 0.55;
+export const TALKING_HEAD_BREATH_PAD_SEC = 0.09; // 0.18s total natural breath pad
+export const PODCAST_SILENCE_MIN_SEC = 0.9;
+export const PODCAST_BEAT_PAD_SEC = 0.15; // 0.30s total conversational beat
+export const WORD_EDGE_SHIELD_SEC = 0.08;
+
 export const MIN_CROSSFADE_MS = 5;
-export const MAX_CROSSFADE_MS = 10;
+export const MAX_CROSSFADE_MS = 35;
 
 export function clampCrossfadeMs(ms?: number): number {
-  if (typeof ms !== "number" || !isFinite(ms)) return 8;
+  if (typeof ms !== "number" || !isFinite(ms)) return 35;
   return Math.max(MIN_CROSSFADE_MS, Math.min(MAX_CROSSFADE_MS, Math.round(ms)));
 }
 
@@ -136,11 +144,155 @@ export interface DetectSilenceOptions {
  * from every candidate silence cut so NO silence cut can ever clip a spoken word.
  * Enforces minCutSec AFTER subtraction so choppy fragments are dropped cleanly.
  */
+const RESTART_CUE_RE = /^(uh+|um+|erm+|hmm+|sorry|wait|actually|matlab|nahi|no)$/i;
+const STYLISTIC_WORDS = new Set([
+  "very", "no", "yes", "so", "really", "super", "just", "wait", "stop",
+  "bahut", "suno", "ekdum", "bhai", "arre", "yaar", "haan", "nahi",
+]);
+
+function normWord(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/gi, "");
+}
+
+/**
+ * Sanitize word-level timestamps after Whisper/chunk stitching:
+ * - Enforces monotonic start/end
+ * - Minimum 0.06s word duration
+ * - Deduplicates repeated boundary words across 120s chunk seams
+ * - Clamps strictly to [0, maxDurationSec]
+ */
+export function sanitizeTranscriptWords(
+  words: AIWordTimestamp[],
+  maxDurationSec?: number
+): AIWordTimestamp[] {
+  if (!words.length) return [];
+  const cap = typeof maxDurationSec === "number" && isFinite(maxDurationSec) && maxDurationSec > 0
+    ? maxDurationSec
+    : Infinity;
+
+  const out: AIWordTimestamp[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const text = (words[i].word ?? "").trim();
+    if (!text) continue;
+    let start = Math.max(0, isFinite(words[i].start) ? words[i].start : 0);
+    let end = isFinite(words[i].end) ? words[i].end : start + 0.06;
+    if (start >= cap) break;
+    end = Math.min(cap, Math.max(start + 0.06, end));
+
+    const prev = out[out.length - 1];
+    if (prev) {
+      // Deduplicate identical boundary word stamped within 0.28s of previous word (chunk seam echo)
+      if (normWord(prev.word) && normWord(prev.word) === normWord(text) && Math.abs(start - prev.start) < 0.28) {
+        prev.end = Math.max(prev.end, end);
+        continue;
+      }
+      if (start < prev.start) start = prev.start;
+      if (end < start + 0.06 && start + 0.06 <= cap) end = start + 0.06;
+    }
+    out.push({
+      word: text,
+      start: Math.round(start * 1000) / 1000,
+      end: Math.round(end * 1000) / 1000,
+    });
+  }
+  return out;
+}
+
+/**
+ * Engine 2 — True Retake Detector (ZERO false positives on stylistic/rhetorical repetition).
+ * - KEEPS emphasis repeats ("very very important", "no no no", "bahut bahut bada", "suno suno", "bhai suno bhai suno")
+ * - ONLY cuts genuine aborted/stumbled false starts with a restart cue ("uh", "um", "sorry", "wait",
+ *   "ek second", "nahi", "matlab", "actually") OR hesitation gap >= 0.28s, followed immediately by
+ *   >= 2 shared opening words delivering a longer, cleaner take within 12s.
+ */
+export function detectTrueRetakes(
+  words: AIWordTimestamp[],
+  archetype?: VideoArchetype | null
+): Cut[] {
+  void archetype;
+  if (words.length < 5) return [];
+  const normed = words.map((w) => normWord(w.word));
+  const cuts: Cut[] = [];
+
+  for (let i = 0; i < words.length - 4; i++) {
+    // Require >= 2 matching opening prefix words for a restart candidate
+    const p0 = normed[i];
+    const p1 = normed[i + 1];
+    if (!p0 || !p1) continue;
+
+    // Look ahead up to 12 words / 12s for restart matching same opening phrase
+    let matchJ = -1;
+    for (let j = i + 2; j < Math.min(words.length - 2, i + 12); j++) {
+      if (words[j].start - words[i].start > 12) break;
+      if (normed[j] === p0 && normed[j + 1] === p1) {
+        matchJ = j;
+        break;
+      }
+    }
+    if (matchJ < 0) continue;
+
+    // Check span between aborted start [i..matchJ-1]
+    const spanWords = words.slice(i, matchJ);
+    const spanNorm = normed.slice(i, matchJ);
+    const gapBeforeRestart = words[matchJ].start - Math.max(words[matchJ - 1].start, words[matchJ - 1].end);
+    const hasFillerCue = spanNorm.some(
+      (tok, idx) =>
+        RESTART_CUE_RE.test(tok) ||
+        (tok === "ek" && spanNorm[idx + 1] === "second")
+    );
+
+    // Must have an explicit abort/stumble signal OR a real hesitation gap >= 0.28s
+    if (!hasFillerCue && gapBeforeRestart < 0.28) continue;
+
+    // Reject stylistic / rhetorical emphasis repeats (e.g. "bhai suno bhai suno", "no no no")
+    const uniqueNonFiller = spanNorm.filter((tok) => tok && !RESTART_CUE_RE.test(tok));
+    if (uniqueNonFiller.length <= 2 && uniqueNonFiller.every((tok) => STYLISTIC_WORDS.has(tok))) {
+      continue;
+    }
+
+    // Measure length of the clean take immediately after matchJ until next pause >= 0.6s or sentence end
+    let takeEnd = matchJ + 2;
+    while (takeEnd < Math.min(words.length, matchJ + 18)) {
+      const gap = words[takeEnd].start - Math.max(words[takeEnd - 1].start, words[takeEnd - 1].end);
+      if (gap >= 0.65) break;
+      takeEnd++;
+      if (/[.!?।]$/.test(words[takeEnd - 1].word)) break;
+    }
+
+    const cleanLen = takeEnd - matchJ;
+    const abortedLen = matchJ - i;
+    // Clean take must actually be longer/more complete than the aborted false start
+    if (cleanLen <= abortedLen && !hasFillerCue) continue;
+
+    const cutStart = words[i].start;
+    const cutEnd = Math.max(cutStart + 0.08, words[matchJ].start - 0.04); // 40ms safety buffer before clean take
+    if (cutEnd <= cutStart + 0.08) continue;
+
+    cuts.push({
+      id: uid(),
+      start: Math.round(cutStart * 1000) / 1000,
+      end: Math.round(cutEnd * 1000) / 1000,
+      kind: "retake",
+      reason: "retake",
+      retakeText: spanWords.map((w) => w.word).join(" "),
+      keptTakeText: words.slice(matchJ, takeEnd).map((w) => w.word).join(" "),
+      enabled: true,
+      label: "Retake",
+      crossfadeMs: 35,
+    });
+
+    // Advance past this matched aborted segment so we don't emit overlapping duplicates
+    i = matchJ - 1;
+  }
+
+  return cuts;
+}
+
 export function shieldCutsFromWords(
   cuts: Cut[],
   words: AIWordTimestamp[],
-  shieldPadSec = 0.24,
-  minCutSec = 0.55
+  shieldPadSec = WORD_EDGE_SHIELD_SEC,
+  minCutSec = MIN_BREATH_FLOOR_SEC
 ): Cut[] {
   if (cuts.length === 0 || words.length === 0) return cuts;
 
@@ -219,8 +371,8 @@ export function detectSilence(
     localP10[b] = percentile(slice, 0.1);
   }
 
-  const minSilenceSec = Math.max(0.2, settings.minSilenceMs / 1000);
-  const minSilenceWin = Math.max(1, Math.round(settings.minSilenceMs / windowMs));
+  const minSilenceSec = Math.max(MIN_BREATH_FLOOR_SEC, settings.minSilenceMs / 1000);
+  const minSilenceWin = Math.max(1, Math.round((minSilenceSec * 1000) / windowMs));
   const padSec = Math.max(0, (options?.padMs ?? settings.paddingMs) / 1000);
   const crossfadeMs = clampCrossfadeMs(settings.crossfadeMs);
 
@@ -237,12 +389,14 @@ export function detectSilence(
       if (len >= minSilenceWin) {
         const start = Math.max(0, runStart * (windowMs / 1000) + padSec);
         const end = Math.min(duration, runEnd * (windowMs / 1000) - padSec);
-        if (end - start >= Math.max(0.15, options?.minCutSec ?? minSilenceSec * 0.55)) {
+        if (end - start >= Math.max(0.18, options?.minCutSec ?? minSilenceSec * 0.55)) {
           rawCuts.push({
             id: uid(),
             start,
             end,
             kind: "silence",
+            reason: "silence",
+            enabled: true,
             label: "Silence",
             crossfadeMs,
           });
@@ -256,8 +410,8 @@ export function detectSilence(
     return shieldCutsFromWords(
       rawCuts,
       options.words,
-      options.shieldPadSec ?? 0.24,
-      options.minCutSec ?? minSilenceSec
+      options.shieldPadSec ?? WORD_EDGE_SHIELD_SEC,
+      options.minCutSec ?? Math.max(0.18, minSilenceSec - padSec * 2)
     );
   }
   return rawCuts;

@@ -155,15 +155,25 @@ export default function Timeline() {
     for (const c of activeCuts) {
       const x0 = (c.start / dur) * W;
       const x1 = (c.end / dur) * W;
-      if (c.kind === "broll" || c.kind === "filler") {
+      const segW = Math.max(2, x1 - x0);
+      const isRetake = c.kind === "retake" || c.reason === "retake";
+      if (isRetake) {
+        ctx.fillStyle = "rgba(255, 90, 31, 0.42)";
+        ctx.strokeStyle = "rgba(255, 90, 31, 0.95)";
+      } else if (c.kind === "broll" || c.kind === "filler") {
         ctx.fillStyle = "rgba(232, 163, 61, 0.28)";
         ctx.strokeStyle = "rgba(232, 163, 61, 0.85)";
       } else {
         ctx.fillStyle = "rgba(229, 72, 77, 0.34)";
         ctx.strokeStyle = "rgba(229, 72, 77, 0.85)";
       }
-      ctx.fillRect(x0, 0, Math.max(2, x1 - x0), H);
-      ctx.strokeRect(x0 + 0.5, 0.5, Math.max(1, x1 - x0 - 1), H - 1);
+      ctx.fillRect(x0, 0, segW, H);
+      ctx.strokeRect(x0 + 0.5, 0.5, Math.max(1, segW - 1), H - 1);
+      if (segW >= 34) {
+        ctx.fillStyle = isRetake ? "#fff7ed" : "#faf7ee";
+        ctx.font = "bold 8px ui-monospace, monospace";
+        ctx.fillText(isRetake ? "RETAKE" : c.kind === "silence" ? "SILENCE" : c.kind.toUpperCase(), x0 + 3, 10);
+      }
     }
   }, [activeCuts, dur, keeps, s.analysis?.peaks, s.duration]);
 

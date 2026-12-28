@@ -433,7 +433,7 @@ export default function StudioPlayer() {
 
       // 2) 12-Template Semantic Kinetic Captions (with animations + Behind-Speaker depth cutout)
       if (s.captionsOn) {
-        const cap = resolveActiveCaption(t, s.captions);
+        const cap = resolveActiveCaption(t, s.captions, effectiveRatio);
         if (cap) {
           renderCaptionTemplateOnCanvas(ctx, W, H, {
             words: cap.words,

@@ -264,9 +264,12 @@ export interface ActiveCaptionState {
 
 export function resolveActiveCaption(
   sourceTime: number,
-  cues: CaptionCue[]
+  cues: CaptionCue[],
+  ratio?: Settings["ratio"]
 ): ActiveCaptionState | null {
-  const cue = cues.find((c) => sourceTime >= c.start && sourceTime < c.end);
+  // Perceptual -0.03s lookahead so kinetic word pop lands right on the spoken beat
+  const probeTime = sourceTime + 0.03;
+  const cue = cues.find((c) => probeTime >= c.start && probeTime < c.end);
   if (!cue || !cue.text.trim()) return null;
 
   let words: AIWordTimestamp[];
@@ -286,12 +289,12 @@ export function resolveActiveCaption(
 
   let activeWordIndex = 0;
   for (let i = 0; i < words.length; i++) {
-    if (sourceTime >= words[i].start) activeWordIndex = i;
+    if (probeTime >= words[i].start) activeWordIndex = i;
     else break;
   }
 
-  // Keep kinetic captions crisp: max 4 words visible per chunk around the active word.
-  const MAX_CHUNK = 4;
+  // Crisp balanced chunking: 4 words in 9:16, 6 words in 16:9
+  const MAX_CHUNK = ratio === "9:16" ? 4 : 6;
   if (words.length > MAX_CHUNK) {
     const chunkIdx = Math.floor(activeWordIndex / MAX_CHUNK);
     const startIdx = chunkIdx * MAX_CHUNK;
@@ -532,7 +535,7 @@ export function renderVideoFrame(
   }
 
   // 3) 12-Template Kinetic Word-by-Word Caption with Semantic Power-Word Emphasis & Depth Cutout
-  const cap = resolveActiveCaption(sourceTime, cues);
+  const cap = resolveActiveCaption(sourceTime, cues, settings.ratio);
   if (cap) {
     const tplId: CaptionTemplateId =
       params.captionTemplateId ?? settings.captionTemplateId ?? "raj_editorial";

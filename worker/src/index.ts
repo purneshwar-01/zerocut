@@ -1026,7 +1026,9 @@ DIRECTOR CLASSIFICATION & STYLING RULES:
 
 EDITING RULES:
 1. Fillers: Detect BOTH English fillers ("um", "uh", "erm", "hmm", "like", "you know", "I mean") AND Hinglish fillers ("matlab", "toh na", "basically", "arre", "yaar", "woh"). Mark filler spans in "removed_fillers".
-2. Retakes: When a sentence or phrase is repeated or restarted, KEEP ONLY the LAST confident take and place every earlier failed/repeated take inside "removed_retakes" with a short reason.
+2. Retakes (TRUE FALSE STARTS ONLY — ZERO false positives on stylistic repetition):
+   - NEVER cut single-word or 2-word emphasis repeats ("very, very important", "no, no, no", "bahut, bahut bada", "suno, suno", "ekdum, ekdum", "bhai suno bhai suno") or fluent parallel clauses.
+   - ONLY mark genuine aborted/stumbled false starts in "removed_retakes": speaker starts a clause (>= 2 words), aborts/stumbles (restart cue like "uh", "um", "sorry", "wait", "ek second", "nahi", "matlab", "actually" OR hesitation gap >= 0.28s), AND immediately restarts with >= 2 shared opening words delivering a cleaner, more complete take. Keep ONLY the final clean take. Never cut across speaker turns or > 12s gaps.
 3. keep_segments: Return sorted, non-overlapping [start, end] spans inside [0, ${opts.durationSec.toFixed(2)}] that remain after removing retakes and fillers. Cross-check silenceGaps and motionResets so cuts land cleanly.
 4. captions: Short punchy creator captions covering the kept speech, with accurate word-level timestamps copied from the transcript and strictly obeying the CAPTION LANGUAGE LOCK above.
 5. zoom_points: 2-6 punch-in zoom moments aligned to energyPeaks, visual framing cues, hooks, numbers, or emphasis words.

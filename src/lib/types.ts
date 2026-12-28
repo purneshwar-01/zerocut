@@ -7,10 +7,16 @@ export interface Cut {
   start: number; // seconds
   end: number; // seconds
   kind: CutKind;
+  reason?: "silence" | "retake" | "filler";
+  retakeText?: string;
+  keptTakeText?: string;
+  enabled?: boolean; // default true
   label?: string;
   disabled?: boolean; // user can toggle a cut off without deleting it
-  crossfadeMs?: number; // 5..10ms micro-crossfade metadata to prevent audio clicks/pops
+  crossfadeMs?: number; // micro-crossfade metadata to prevent audio clicks/pops
 }
+
+export type CutSegment = Cut;
 
 export interface AIWordTimestamp {
   word: string;
@@ -421,6 +427,8 @@ export interface ProjectMeta {
   transcribeDone: boolean;
   aiDone?: boolean;
   aiBlueprint?: AIBlueprint | null;
+  silenceCutsEnabled?: boolean;
+  retakeCutsEnabled?: boolean;
   brollClips?: BrollClip[];
   motionGraphics?: MotionGraphicItem[];
   motionAccentColor?: string;

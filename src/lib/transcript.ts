@@ -104,13 +104,13 @@ export async function transcribe(
 const MAX_WORDS = 5;
 
 /**
- * Build continuous 2-4 word caption cues across ALL non-cut words in transcript.words
- * so every spoken second has synced kinetic captions with zero gaps.
+ * Build continuous crisp caption cues across ALL non-cut words in transcript.words:
+ * 3-5 words per cue in 9:16, 5-7 words per cue in 16:9.
  */
 export function cuesFromWords(
   words: AIWordTimestamp[],
   cuts: { start: number; end: number; disabled?: boolean }[] = [],
-  maxWords = 3
+  maxWords = 4
 ): CaptionCue[] {
   if (!words.length) return [];
   const activeCuts = cuts.filter((c) => !c.disabled && c.end > c.start);
@@ -123,7 +123,7 @@ export function cuesFromWords(
   const source = kept.length > 0 ? kept : words.filter((w) => w.word.trim().length > 0);
   if (!source.length) return [];
 
-  const target = Math.max(2, Math.min(4, maxWords));
+  const target = Math.max(3, Math.min(7, maxWords));
   const cues: CaptionCue[] = [];
   let chunk: AIWordTimestamp[] = [];
 

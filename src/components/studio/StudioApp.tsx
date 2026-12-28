@@ -34,7 +34,20 @@ import { getMotionCatalogEntry } from "@/lib/motionGraphics";
 import { analyzeVirtualCameras } from "@/lib/virtualCam";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
-import { analyzeAudio, clampCrossfadeMs, decodeAudio, detectSilence, detectSilentBRoll } from "@/lib/audio";
+import {
+  PODCAST_BEAT_PAD_SEC,
+  PODCAST_SILENCE_MIN_SEC,
+  TALKING_HEAD_BREATH_PAD_SEC,
+  TALKING_HEAD_SILENCE_MIN_SEC,
+  WORD_EDGE_SHIELD_SEC,
+  analyzeAudio,
+  clampCrossfadeMs,
+  decodeAudio,
+  detectSilence,
+  detectSilentBRoll,
+  detectTrueRetakes,
+  sanitizeTranscriptWords,
+} from "@/lib/audio";
 import { checkExportDurationGuard, detectDeviceProfile, type DeviceProfile } from "@/lib/deviceGuardrails";
 import { ensureDevanagariFont } from "@/lib/overlayRenderer";
 import { AudioExtractError, extractAudioChunksForAI, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
@@ -139,6 +152,8 @@ export interface StudioState {
   name: string;
   duration: number;
   cuts: Cut[];
+  silenceCutsEnabled: boolean;
+  retakeCutsEnabled: boolean;
   canUndo: boolean;
   transcript: TranscriptSegment[];
   transcriptWords: AIWordTimestamp[];
@@ -244,6 +259,8 @@ interface StudioApi {
   deleteCameraSegment: (id: string) => void;
   rescanVirtualCameras: () => Promise<void>;
   setRemoveDeadAir: (enabled: boolean) => void;
+  setSilenceCutsEnabled: (enabled: boolean) => void;
+  setRetakeCutsEnabled: (enabled: boolean) => void;
   setDirectorConfig: (patch: Partial<DirectorConfig>) => void;
   runDirectorAutoEdit: () => Promise<void>;
   skipDirectorToStudio: () => void;
@@ -354,6 +371,8 @@ export default function StudioApp() {
     name: "Untitled project",
     duration: 0,
     cuts: [],
+    silenceCutsEnabled: true,
+    retakeCutsEnabled: true,
     canUndo: false,
     transcript: [],
     transcriptWords: [],
@@ -630,7 +649,7 @@ export default function StudioApp() {
           words: shieldWords,
           padMs: opts?.padMs,
           minCutSec: opts?.minCutSec,
-          shieldPadSec: opts?.padMs ? opts.padMs / 1000 : 0.24,
+          shieldPadSec: WORD_EDGE_SHIELD_SEC,
         }
       );
       rmsRef.current = res.rms;
@@ -848,14 +867,20 @@ export default function StudioApp() {
 
       // Analyze-First: run speech-shielded surgical silence pass AFTER transcript & archetype arrive
       const arch = result.blueprint.detectedArchetype;
-      const nicheId: PresetVibeId =
-        arch === "podcast_interview" ? "podcast_natural" : "talking_head_crisp";
+      const isPodcast = arch === "podcast_interview";
+      const nicheId: PresetVibeId = isPodcast ? "podcast_natural" : "talking_head_crisp";
       const nichePreset = getPresetVibe(nicheId);
-      const padMs = arch === "podcast_interview" ? 240 : 160;
-      const minCutSec = (nichePreset.patch.minSilenceMs ?? 750) / 1000;
+      const padMs = Math.round((isPodcast ? PODCAST_BEAT_PAD_SEC : TALKING_HEAD_BREATH_PAD_SEC) * 1000);
+      const minCutSec = isPodcast ? PODCAST_SILENCE_MIN_SEC : TALKING_HEAD_SILENCE_MIN_SEC;
       void analyze({
-        words: result.transcript.words,
-        settingsOverride: { ...s.settings, ...nichePreset.patch, paddingMs: padMs },
+        words: sanitizeTranscriptWords(result.transcript.words),
+        settingsOverride: {
+          ...s.settings,
+          ...nichePreset.patch,
+          minSilenceMs: Math.round(minCutSec * 1000),
+          paddingMs: padMs,
+          crossfadeMs: 35,
+        },
         padMs,
         minCutSec,
       });
@@ -1361,6 +1386,8 @@ export default function StudioApp() {
       transcribeDone: s.transcript.length > 0,
       aiDone: !!s.aiBlueprint,
       aiBlueprint: s.aiBlueprint,
+      silenceCutsEnabled: s.silenceCutsEnabled,
+      retakeCutsEnabled: s.retakeCutsEnabled,
       brollClips: s.brollClips.filter((b) => b.source !== "local"),
       motionGraphics: s.motionGraphics,
       motionAccentColor: s.motionAccentColor || undefined,
@@ -1455,6 +1482,8 @@ export default function StudioApp() {
         videoUrl: url,
         duration: p.duration,
         cuts: p.cuts,
+        silenceCutsEnabled: p.silenceCutsEnabled ?? true,
+        retakeCutsEnabled: p.retakeCutsEnabled ?? true,
         transcript: p.transcript,
         transcriptWords: aiWords,
         captions: p.captions,
@@ -1981,10 +2010,32 @@ export default function StudioApp() {
       hasUserEditRef.current = true;
       setS((prev) => ({
         ...prev,
+        silenceCutsEnabled: enabled,
         settings: { ...prev.settings, removeDeadAir: enabled },
-        cuts: prev.cuts.map((c) => (c.kind === "silence" ? { ...c, disabled: !enabled } : c)),
+        cuts: prev.cuts.map((c) =>
+          c.kind === "silence" ? { ...c, disabled: !enabled, enabled } : c
+        ),
       }));
-      showToast(enabled ? "Dead-air cuts enabled" : "Natural pauses preserved (silence cuts off)");
+      showToast(enabled ? "Silence cuts enabled" : "Natural pauses preserved (silence cuts off)");
+    },
+    [showToast]
+  );
+
+  const setSilenceCutsEnabled = setRemoveDeadAir;
+
+  const setRetakeCutsEnabled = useCallback(
+    (enabled: boolean) => {
+      hasUserEditRef.current = true;
+      setS((prev) => ({
+        ...prev,
+        retakeCutsEnabled: enabled,
+        cuts: prev.cuts.map((c) =>
+          c.kind === "retake" || c.reason === "retake"
+            ? { ...c, disabled: !enabled, enabled }
+            : c
+        ),
+      }));
+      showToast(enabled ? "Retake cuts enabled" : "All retakes restored");
     },
     [showToast]
   );
@@ -2323,15 +2374,37 @@ export default function StudioApp() {
       }
     }
     setStep(3, { status: "active", detail: "Applying selected layers…" });
-    const cf = clampCrossfadeMs(s.settings.crossfadeMs ?? 8);
+    // Sanitize word-level timestamps (monotonic, min 0.06s, dedupe chunk echoes, clamp to video duration)
+    const cleanWords = sanitizeTranscriptWords(
+      words,
+      videoDurationRef.current || tel?.duration || s.duration || undefined
+    );
+    const localRetakes = detectTrueRetakes(cleanWords, blueprint.detectedArchetype);
+    const cf = clampCrossfadeMs(35);
     const aiCuts: Cut[] = [];
     if (cfg.autoApply.cuts) {
+      // Combine deterministic false-start detector with non-overlapping AI retakes (zero stylistic false positives)
+      for (const lr of localRetakes) {
+        aiCuts.push(lr);
+      }
       for (const r of blueprint.removed_retakes) {
+        const overlapsLocal = localRetakes.some((lr) => r.start < lr.end + 0.2 && r.end > lr.start - 0.2);
+        if (overlapsLocal) continue;
+        // Skip tiny single-word emphasis repeats if AI mistakenly flagged them
+        if (r.end - r.start < 0.35) continue;
+        const snippet = cleanWords
+          .filter((w) => w.start >= r.start - 0.1 && w.end <= r.end + 0.1)
+          .map((w) => w.word)
+          .join(" ");
         aiCuts.push({
           id: uid(),
           start: r.start,
           end: r.end,
           kind: "retake",
+          reason: "retake",
+          retakeText: snippet || r.reason || "Aborted false start",
+          keptTakeText: "Clean take kept",
+          enabled: true,
           label: r.reason ? `Retake: ${r.reason.slice(0, 40)}` : "Retake",
           crossfadeMs: cf,
         });
@@ -2342,6 +2415,8 @@ export default function StudioApp() {
           start: f.start,
           end: f.end,
           kind: "filler",
+          reason: "filler",
+          enabled: true,
           label: `Filler: "${f.text.slice(0, 24)}"`,
           crossfadeMs: cf,
         });
@@ -2349,8 +2424,8 @@ export default function StudioApp() {
     }
 
     const aiCaptions: CaptionCue[] = cfg.autoApply.captions
-      ? words.length > 0
-        ? cuesFromWords(words, aiCuts)
+      ? cleanWords.length > 0
+        ? cuesFromWords(cleanWords, aiCuts, s.settings.ratio === "9:16" ? 4 : 6)
         : blueprint.captions.map((c) => ({
             id: uid(),
             start: c.start,
@@ -2360,16 +2435,15 @@ export default function StudioApp() {
           }))
       : [];
 
-    // Auto-select 2-niche pure cut preset from detected archetype (Podcast Natural vs Talking-Head Crisp)
+    // Human-psychology silence cut defaults per archetype
     const arch = blueprint.detectedArchetype;
-    const nichePresetId: PresetVibeId =
-      arch === "podcast_interview" ? "podcast_natural" : "talking_head_crisp";
+    const isPodcast = arch === "podcast_interview";
+    const nichePresetId: PresetVibeId = isPodcast ? "podcast_natural" : "talking_head_crisp";
     const nichePreset = getPresetVibe(nichePresetId);
-    const nichePadMs = arch === "podcast_interview" ? 240 : 160;
-    const nicheMinSilenceMs =
-      arch === "podcast_interview"
-        ? cfg.vibe === "snappy" ? 1100 : 1400
-        : cfg.vibe === "snappy" ? 550 : 750;
+    const nichePadMs = Math.round((isPodcast ? PODCAST_BEAT_PAD_SEC : TALKING_HEAD_BREATH_PAD_SEC) * 1000);
+    const nicheMinSilenceMs = Math.round(
+      (isPodcast ? PODCAST_SILENCE_MIN_SEC : TALKING_HEAD_SILENCE_MIN_SEC) * 1000
+    );
     const nextDirectorSettings: Settings = {
       ...s.settings,
       ...nichePreset.patch,
@@ -2377,7 +2451,7 @@ export default function StudioApp() {
       motionThemeId: blueprint.recommendedMotionTheme ?? s.motionThemeId,
       minSilenceMs: nicheMinSilenceMs,
       paddingMs: nichePadMs,
-      crossfadeMs: nichePreset.patch.crossfadeMs ?? 10,
+      crossfadeMs: 35,
       captionPos: { ...DEFAULT_CAPTION_POS },
       autoZoomEnabled: cfg.autoApply.zooms,
       voicePolish: cfg.autoApply.audio,
@@ -2523,6 +2597,8 @@ export default function StudioApp() {
       deleteCameraSegment,
       rescanVirtualCameras,
       setRemoveDeadAir,
+      setSilenceCutsEnabled,
+      setRetakeCutsEnabled,
       setDirectorConfig,
       runDirectorAutoEdit,
       skipDirectorToStudio,
@@ -2545,7 +2621,14 @@ export default function StudioApp() {
         mutateCuts(kind ? s.cuts.filter((c) => c.kind !== kind) : []);
         showToast(kind ? `Cleared ${kind} cuts` : "Cleared all cuts");
       },
-      toggleCut: (id) => mutateCuts(s.cuts.map((c) => (c.id === id ? { ...c, disabled: !c.disabled } : c))),
+      toggleCut: (id) =>
+        mutateCuts(
+          s.cuts.map((c) => {
+            if (c.id !== id) return c;
+            const nextDisabled = !c.disabled;
+            return { ...c, disabled: nextDisabled, enabled: !nextDisabled };
+          })
+        ),
       removeCut: (id) => mutateCuts(s.cuts.filter((c) => c.id !== id)),
       addRegionCut: (start, end) => {
         mutateCuts((cur) => toggleRegion(cur, start, end));
@@ -2602,7 +2685,7 @@ export default function StudioApp() {
       addMotionGraphicAt, updateMotionGraphic, removeMotionGraphic,
       setVirtualCamEnabled, setCameraTransitionAll, setSelectedCameraId,
       addCameraSegment, updateCameraSegment, deleteCameraSegment, rescanVirtualCameras,
-      setRemoveDeadAir,
+      setRemoveDeadAir, setSilenceCutsEnabled, setRetakeCutsEnabled,
       setDirectorConfig, runDirectorAutoEdit, skipDirectorToStudio, changeVideoToUpload,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
       batchAdd, batchAnalyzeAll, showToast, keptTimeAt, patch, openUpgrade,

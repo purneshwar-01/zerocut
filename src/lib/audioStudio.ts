@@ -229,16 +229,17 @@ export function computeNormalizeGain(buffer: AudioBuffer): number {
   return Math.max(0.5, Math.min(2.6, gain));
 }
 
-/* ---------- Cut-Slicing with 5–10ms Micro-Crossfades ---------- */
+/* ---------- Cut-Slicing with 35ms Smooth Cosine Crossfades (zero clicks/pops) ---------- */
 
 export function sliceWithMicroCrossfades(
   src: AudioBuffer,
   keeps: KeepSegment[],
-  crossfadeMs: number
+  crossfadeMs = 35
 ): AudioBuffer {
   const sr = src.sampleRate;
   const channels = Math.min(2, src.numberOfChannels);
-  const cfSamples = Math.max(1, Math.round((clampCrossfadeMs(crossfadeMs) / 1000) * sr));
+  const safeMs = Math.max(35, clampCrossfadeMs(crossfadeMs));
+  const cfSamples = Math.max(1, Math.round((safeMs / 1000) * sr));
 
   let totalSamples = 0;
   for (const k of keeps) {
@@ -262,8 +263,11 @@ export function sliceWithMicroCrossfades(
       const dstData = out.getChannelData(ch);
       for (let i = 0; i < segLen && writePos + i < totalSamples; i++) {
         let g = 1;
-        if (i < fade) g = i / fade;
-        else if (i >= segLen - fade) g = (segLen - 1 - i) / fade;
+        if (fade > 1 && i < fade) {
+          g = 0.5 * (1 - Math.cos((Math.PI * i) / fade));
+        } else if (fade > 1 && i >= segLen - fade) {
+          g = 0.5 * (1 - Math.cos((Math.PI * (segLen - 1 - i)) / fade));
+        }
         dstData[writePos + i] = srcData[s0 + i] * g;
       }
     }
@@ -284,8 +288,7 @@ export async function renderMixedAudio(
   customMusicBuffer: AudioBuffer | null,
   targetSampleRate = 48000
 ): Promise<AudioBuffer> {
-  const crossfadeMs = clampCrossfadeMs(settings.crossfadeMs);
-  const cutVoice = sliceWithMicroCrossfades(srcBuffer, keeps, crossfadeMs);
+  const cutVoice = sliceWithMicroCrossfades(srcBuffer, keeps, 35);
   const outDur = Math.max(0.1, cutVoice.duration);
   const channels = 2;
   const totalLen = Math.max(1, Math.ceil(outDur * targetSampleRate));

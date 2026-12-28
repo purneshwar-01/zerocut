@@ -85,7 +85,8 @@ function StepCut() {
     applyPreset,
     applyPresetVibe,
     applyBRollCuts,
-    setRemoveDeadAir,
+    setSilenceCutsEnabled,
+    setRetakeCutsEnabled,
     setSettings,
     recomputeSilence,
     clearCuts,
@@ -98,9 +99,14 @@ function StepCut() {
   const [cutListOpen, setCutListOpen] = useState(false);
 
   const active = s.cuts.filter((c) => !c.disabled);
+  const silenceCuts = s.cuts.filter((c) => c.kind === "silence" || c.reason === "silence");
+  const retakeCuts = s.cuts.filter((c) => c.kind === "retake" || c.reason === "retake");
+  const activeSilenceSec = silenceCuts.filter((c) => !c.disabled).reduce((a, c) => a + (c.end - c.start), 0);
+  const activeRetakeSec = retakeCuts.filter((c) => !c.disabled).reduce((a, c) => a + (c.end - c.start), 0);
+  const isPodcast = s.detectedArchetype === "podcast_interview";
+  const psychBadge = isPodcast ? "≥0.90s → 0.30s beat" : "≥0.55s → 0.18s pad";
   const totalCut = active.reduce((a, c) => a + (c.end - c.start), 0);
   const keptTotal = Math.max(0, s.duration - totalCut);
-  const deadAirOn = s.settings.removeDeadAir !== false;
 
   return (
     <div>
@@ -190,22 +196,100 @@ function StepCut() {
         </div>
       </Section>
 
-      {/* Explicit Dead Air Toggle */}
-      <Section title="Silence & natural pauses">
-        <label className="flex items-start gap-2.5 rounded-xl border border-line bg-panel2 p-3 mb-3 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={deadAirOn}
-            onChange={(e) => setRemoveDeadAir(e.target.checked)}
-            className="mt-0.5"
-          />
-          <div>
-            <div className="text-xs font-bold text-cream">Remove dead air &amp; long pauses</div>
-            <div className="text-[11px] text-dune-400 mt-0.5">
-              Natural-pause-safe defaults preserve brief breathing gaps.
+      {/* Engine 1: Silence Cut (Human Pacing) */}
+      <Section
+        title="Engine 1 · Silence Cut"
+        right={
+          <span className="px-1.5 py-0.5 rounded bg-panel2 border border-line text-[9px] font-mono text-keep">
+            {psychBadge}
+          </span>
+        }
+      >
+        <div className="rounded-xl border border-line bg-panel2 p-3 mb-3 space-y-2">
+          <label className="flex items-start justify-between gap-2 cursor-pointer">
+            <span className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                checked={s.silenceCutsEnabled}
+                onChange={(e) => setSilenceCutsEnabled(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="text-xs font-bold text-cream block">Human-psychology silence cut</span>
+                <span className="text-[10px] text-dune-400">
+                  Pauses &lt;0.45s never cut · 0.08s speech-shield · 35ms fade
+                </span>
+              </span>
+            </span>
+            <span className="font-mono text-[10px] text-keep shrink-0 tabular-nums">
+              {silenceCuts.filter((c) => !c.disabled).length} · {fmtTime(activeSilenceSec)}
+            </span>
+          </label>
+        </div>
+
+        {/* Engine 2: Retake Cut (False Starts Only) */}
+        <div className="rounded-xl border border-line bg-panel2 p-3 mb-3 space-y-2">
+          <label className="flex items-start justify-between gap-2 cursor-pointer">
+            <span className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                checked={s.retakeCutsEnabled}
+                onChange={(e) => setRetakeCutsEnabled(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="text-xs font-bold text-cream block">Engine 2 · Retake Cut (false starts)</span>
+                <span className="text-[10px] text-dune-400">
+                  Keeps stylistic repetition · removes stumbled restarts only
+                </span>
+              </span>
+            </span>
+            <span className="font-mono text-[10px] text-accent shrink-0 tabular-nums">
+              {retakeCuts.filter((c) => !c.disabled).length} · {fmtTime(activeRetakeSec)}
+            </span>
+          </label>
+
+          {retakeCuts.length > 0 && (
+            <div className="pt-2 border-t border-line/70 space-y-1.5 max-h-[190px] overflow-y-auto">
+              {retakeCuts.map((rc) => (
+                <div
+                  key={rc.id}
+                  className={`rounded-lg p-2 text-[10px] border bg-ink ${
+                    rc.disabled ? "opacity-50 border-line" : "border-accent/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5 mb-1">
+                    <button
+                      type="button"
+                      onClick={() => seek(Math.max(0, rc.start - 0.5))}
+                      className="font-mono font-bold text-accent hover:underline tabular-nums"
+                      title="Audition 0.5s before retake"
+                    >
+                      ▶ {fmtTime(rc.start, true)}–{fmtTime(rc.end, true)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleCut(rc.id)}
+                      className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold border ${
+                        rc.disabled
+                          ? "bg-accent/20 text-accent border-accent/40"
+                          : "bg-panel2 text-dune-300 border-line hover:text-cream"
+                      }`}
+                    >
+                      {rc.disabled ? "Re-enable" : "Undo"}
+                    </button>
+                  </div>
+                  {rc.retakeText && (
+                    <div className="line-through text-cut/85 truncate">{rc.retakeText}</div>
+                  )}
+                  {rc.keptTakeText && (
+                    <div className="text-keep truncate">→ {rc.keptTakeText}</div>
+                  )}
+                </div>
+              ))}
             </div>
-          </div>
-        </label>
+          )}
+        </div>
 
         <div className="grid grid-cols-3 gap-2 mb-3">
           {(["chill", "balanced", "aggressive"] as PacingPresetId[]).map((id) => {
