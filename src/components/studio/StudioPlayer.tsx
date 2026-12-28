@@ -416,7 +416,16 @@ export default function StudioPlayer() {
 
       // 1) Motion Graphics Layer (preview passes selectedMotionId + person cutout for Spotlight)
       if (s.previewCuts && s.motionGraphics.length > 0) {
-        renderMotionGraphicsOnCanvas(ctx, W, H, t, s.motionGraphics, s.selectedMotionId, activeCutout);
+        renderMotionGraphicsOnCanvas(
+          ctx,
+          W,
+          H,
+          t,
+          s.motionGraphics,
+          s.selectedMotionId,
+          activeCutout,
+          s.motionAccentColor
+        );
       }
 
       // 2) 12-Template Semantic Kinetic Captions (with animations + Behind-Speaker depth cutout)
@@ -447,6 +456,7 @@ export default function StudioPlayer() {
       s.currentTime,
       s.previewCuts,
       s.motionGraphics,
+      s.motionAccentColor,
       s.selectedMotionId,
       s.faceProfile,
       s.virtualCamEnabled,

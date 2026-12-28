@@ -53,7 +53,11 @@ export function staggerProgress(
   return easeOutBack(local / Math.max(0.06, itemDuration), 1.18);
 }
 
-/** Format an animated numeric stat smoothly without width jitter. */
+/**
+ * Format an animated numeric stat smoothly without width jitter.
+ * Keeps currency/tight scale symbols attached ("13M", "$50K", "99%", "10x"),
+ * while ALWAYS adding a space before word suffixes ("15 Years", "100 People").
+ */
 export function formatAnimatedStat(
   fromValue: number,
   toValue: number,
@@ -71,6 +75,14 @@ export function formatAnimatedStat(
   if (!u) return numStr;
   if (u === "₹" || u === "$" || u === "€" || u === "£") {
     return `${u}${numStr}`;
+  }
+  // Single-letter multipliers (K, M, B, x) & punctuation symbols (%, +, °) stay tight
+  if (/^[%°+]$/.test(u) || /^[kmbx]$/i.test(u)) {
+    return `${numStr}${u}`;
+  }
+  // Word suffixes starting with a letter ALWAYS get a clean space ("15 Years", "100 People")
+  if (/^[a-zA-Z]/.test(u)) {
+    return `${numStr} ${u}`;
   }
   return `${numStr}${u}`;
 }

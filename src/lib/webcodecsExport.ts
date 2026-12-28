@@ -53,6 +53,7 @@ export interface WebCodecsExportOptions {
   aiHookText?: string;
   brollClips?: BrollClip[];
   motionGraphics?: MotionGraphicItem[];
+  motionAccentColor?: string;
   captionTemplateId?: CaptionTemplateId;
   captionAnimationStyle?: CaptionAnimationStyle;
   emphasisWords?: string[];
@@ -559,6 +560,7 @@ export async function exportWithWebCodecs(
         showWatermark: opts.showWatermark,
         activeBroll,
         motionGraphics: opts.motionGraphics,
+        motionAccentColor: opts.motionAccentColor,
         captionTemplateId: opts.captionTemplateId,
         captionAnimationStyle: opts.captionAnimationStyle ?? opts.settings.captionAnimationStyle ?? "spring_pop",
         emphasisWords: opts.emphasisWords,

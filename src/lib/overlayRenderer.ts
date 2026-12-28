@@ -329,6 +329,7 @@ export interface RenderFrameParams {
   showWatermark: boolean;
   activeBroll?: ActiveBrollFrame | null;
   motionGraphics?: MotionGraphicItem[];
+  motionAccentColor?: string;
   captionTemplateId?: CaptionTemplateId;
   captionAnimationStyle?: CaptionAnimationStyle;
   emphasisWords?: string[];
@@ -483,7 +484,8 @@ export function renderVideoFrame(
       sourceTime,
       params.motionGraphics,
       params.selectedMotionId,
-      params.personCutoutCanvas
+      params.personCutoutCanvas,
+      params.motionAccentColor
     );
   }
 

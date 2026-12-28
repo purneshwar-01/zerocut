@@ -660,28 +660,48 @@ const CaptionTemplateIdSchema = z.enum([
 type CaptionTemplateId = z.infer<typeof CaptionTemplateIdSchema>;
 
 const MotionThemeIdSchema = z.enum([
+  "editorial_cream",
+  "studio_white",
+  "midnight_slate",
+  "cinema_noir",
+  // Legacy IDs accepted for backwards compatibility
   "paper_ink",
   "dark_glass",
   "broadcast_white",
   "vibrant_creator",
+  "minimal_slate",
+  "studio_gold",
+  "neon_editorial",
 ]);
 type MotionThemeId = z.infer<typeof MotionThemeIdSchema>;
 
 const MotionGraphicKindSchema = z.enum([
   "dot_grid",
+  "dot_matrix",
   "stat_counter",
   "quote_card",
   "numbered_steps",
+  "timeline_step",
   "lower_third",
+  "speaker_intro",
   "chapter_slate",
   "split_compare",
+  "before_after",
+  "line_chart",
+  "bar_chart",
   "callout_pill",
 ]);
+
+const MotionChartPointSchema = z.object({
+  label: z.string(),
+  value: z.coerce.number().finite(),
+  highlight: z.boolean().nullable().optional().transform((v) => v ?? undefined),
+});
 
 const MotionGraphicItemSchema = z.object({
   id: z.string().optional(),
   kind: MotionGraphicKindSchema.catch("callout_pill"),
-  theme: MotionThemeIdSchema.catch("paper_ink"),
+  theme: MotionThemeIdSchema.catch("editorial_cream"),
   start: NonNegNum,
   end: NonNegNum,
   title: z.string(),
@@ -699,6 +719,18 @@ const MotionGraphicItemSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => (v && v.length > 0 ? v : undefined)),
+  steps: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
+  chartData: z
+    .array(MotionChartPointSchema)
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
+  beforeText: z.string().nullable().optional().transform((v) => v ?? undefined),
+  afterText: z.string().nullable().optional().transform((v) => v ?? undefined),
   position: z
     .enum(["top", "center", "bottom", "overlay"])
     .nullable()
@@ -830,7 +862,7 @@ const AIBlueprintSchema = z.object({
   detectedFormat: VideoFormatSchema.optional(),
   detectedAspect: VideoAspectSchema.optional(),
   recommendedCaptionStyle: CaptionTemplateIdSchema.catch("raj_editorial").optional(),
-  recommendedMotionTheme: MotionThemeIdSchema.catch("paper_ink").optional(),
+  recommendedMotionTheme: MotionThemeIdSchema.catch("editorial_cream").optional(),
   emphasisWords: z
     .array(z.string())
     .nullable()
@@ -988,8 +1020,8 @@ DIRECTOR CLASSIFICATION & STYLING RULES:
 - ${archetypeInstruction}
 - "recommendedCaptionStyle": Pick the SINGLE best template ID from:
   "raj_editorial" | "podcast_broadcast" | "hormozi_punch" | "hinglish_bold" | "studio_serif" | "neon_pop" | "docu_lower" | "kinetic_split" | "whisper_minimal" | "news_contrast" | "depth_behind" | "kinetic_stage"
-- "recommendedMotionTheme": Pick the SINGLE best theme ID from:
-  "paper_ink" | "dark_glass" | "broadcast_white" | "vibrant_creator"
+- "recommendedMotionTheme": Pick the SINGLE best clean editorial theme ID from (default "editorial_cream", never dark orange):
+  "editorial_cream" | "studio_white" | "midnight_slate" | "cinema_noir"
 - "emphasisWords": Return 8-25 lowercase high-impact power words, stats, numbers, or emotional hook words VERBATIM from the transcript (~15-20% of key words). ZERO filler words.
 
 EDITING RULES:
@@ -1002,14 +1034,16 @@ EDITING RULES:
 7. copy_pack: 3 viral titles, 1 tight social caption, and 5-8 relevant hashtags (no duplicates).
 8. normalizedWords (optional): Only include words that need script normalization or typo fixes, referencing their exact 0-based [#index] from the transcript. Omit or return [] if none needed.
 9. brollSuggestions: Suggest 2-4 well-spaced B-roll cutaway slots (2.5-4.5s each, NEVER in the first 2s, NEVER overlapping removed_retakes or silenceGaps). Use crisp 2-4 word ENGLISH visual search queries even when spoken audio is Hindi/Hinglish, and default "layout" to "full".
-10. motionGraphics: Generate up to ${maxMotion} motion graphic overlays STRICTLY grounded in spoken transcript facts (ZERO invented stats, numbers, or names!). Duration 2.2-6.5s each, start >= 1.5s, NO overlap with removed_retakes, silenceGaps, or each other:
-   - Percentages / ratios / retention -> "dot_grid" (value: 1..100, unit: "%")
-   - Big numbers / money / growth -> "stat_counter" (value, optional fromValue, unit)
-   - Punchy quotable lines -> "quote_card"
-   - Numbered points / steps -> "numbered_steps" (items: 2-4 { label, value? })
-   - Speaker / podcast intro (especially podcast_interview or long) -> "lower_third"
+10. motionGraphics: Generate ${opts.videoFormat === "long" ? "4-8 well-spaced, high-impact" : `up to ${maxMotion}`} editorial motion graphics STRICTLY grounded in spoken transcript facts (ZERO invented stats, numbers, or names!). Duration 2.6-6.5s each, start >= 1.5s, space cutaways at least 12s apart on long videos, NO overlap with removed_retakes or silenceGaps:
+   - Career path / story progression / steps -> "timeline_step" with steps: ["Developer", "Tech Architect", "Founder"]
+   - Contrast / myth vs reality / old vs new -> "before_after" with beforeText + afterText
+   - Multi-point growth / trajectory mentioned -> "line_chart" with chartData: [{ label, value, highlight? }]
+   - Comparing 2-5 spoken numbers -> "bar_chart" with chartData: [{ label, value, highlight? }]
+   - Single big number / milestone / money -> "stat_counter" (value, optional fromValue, unit — ALWAYS include a space for word units like "Years", "People", e.g., value: 15, unit: "Years", never "15Years")
+   - Percentages / ratios / retention -> "dot_matrix" (value: 1..100, unit: "%")
+   - Punchy quotable line -> "quote_card"
+   - Speaker / podcast intro (1st card when appropriate) -> "speaker_intro" (title: name, subtitle: role)
    - Major topic transitions in long videos -> "chapter_slate"
-   - Contrasts / debates ("X vs Y", "before vs after") -> "split_compare" (items: 2 { label, value? })
    - Short contextual entity callouts -> "callout_pill"
 
 Return STRICT JSON ONLY matching this exact schema (no markdown fences, no commentary):
@@ -1028,7 +1062,7 @@ Return STRICT JSON ONLY matching this exact schema (no markdown fences, no comme
   "copy_pack": { "titles": [string], "caption": string, "hashtags": [string] },
   "normalizedWords": [{ "index": number, "text": string }],
   "brollSuggestions": [{ "start": number, "end": number, "query": string, "reason": string, "layout": "full" }],
-  "motionGraphics": [{ "id": string, "kind": string, "theme": string, "start": number, "end": number, "title": string, "subtitle": string, "value": number, "fromValue": number, "unit": string, "items": [{ "label": string, "value": string }], "position": "top" | "center" | "bottom" | "overlay" }]
+  "motionGraphics": [{ "id": string, "kind": string, "theme": string, "start": number, "end": number, "title": string, "subtitle": string, "value": number, "fromValue": number, "unit": string, "steps": [string], "chartData": [{ "label": string, "value": number, "highlight": boolean }], "beforeText": string, "afterText": string, "items": [{ "label": string, "value": string }], "position": "top" | "center" | "bottom" | "overlay" }]
 }
 
 TRANSCRIPT:
@@ -1609,9 +1643,21 @@ function sanitizeMotionGraphics(
         .filter((it) => it.label.length > 0)
         .slice(0, 4);
       const safeValue =
-        m.kind === "dot_grid" && typeof m.value === "number"
+        (m.kind === "dot_grid" || m.kind === "dot_matrix") && typeof m.value === "number"
           ? Math.max(1, Math.min(100, Math.round(m.value)))
           : m.value;
+      const safeSteps = m.steps
+        ?.map((s) => s.trim().slice(0, 40))
+        .filter((s) => s.length > 0)
+        .slice(0, 5);
+      const safeChartData = m.chartData
+        ?.map((pt) => ({
+          label: pt.label.trim().slice(0, 16),
+          value: Math.max(0, pt.value),
+          highlight: pt.highlight,
+        }))
+        .filter((pt) => pt.label.length > 0)
+        .slice(0, 7);
 
       return {
         id: m.id?.trim() || `mg-${idx + 1}`,
@@ -1623,7 +1669,11 @@ function sanitizeMotionGraphics(
         subtitle: m.subtitle?.trim().slice(0, 90) || undefined,
         value: safeValue,
         fromValue: m.fromValue,
-        unit: m.unit?.trim().slice(0, 8) || undefined,
+        unit: m.unit?.trim().slice(0, 16) || undefined,
+        steps: safeSteps && safeSteps.length >= 2 ? safeSteps : undefined,
+        chartData: safeChartData && safeChartData.length >= 2 ? safeChartData : undefined,
+        beforeText: m.beforeText?.trim().slice(0, 64) || undefined,
+        afterText: m.afterText?.trim().slice(0, 64) || undefined,
         items: safeItems && safeItems.length > 0 ? safeItems : undefined,
         position: m.position,
         x: m.x,
@@ -1634,11 +1684,23 @@ function sanitizeMotionGraphics(
     .sort((a, b) => a.start - b.start);
 
   const kept: MotionGraphicItem[] = [];
+  const minGapSec = opts.format === "long" ? 12 : 0.2;
   for (const item of sorted) {
     if (kept.length >= cap) break;
-    // Skip items overlapping retakes, silence gaps, or another kept motion graphic
+    // Skip items overlapping retakes, silence gaps, or spaced too tightly on long videos
     if (blocked.some((b) => item.start < b.end && item.end > b.start)) continue;
-    if (kept.some((k) => item.start < k.end + 0.15 && item.end > k.start - 0.15)) continue;
+    const isFullCutaway =
+      item.kind !== "callout_pill" && item.kind !== "speaker_intro" && item.kind !== "lower_third";
+    if (
+      kept.some((k) => {
+        const kFull =
+          k.kind !== "callout_pill" && k.kind !== "speaker_intro" && k.kind !== "lower_third";
+        const pad = isFullCutaway && kFull ? minGapSec : 0.15;
+        return item.start < k.end + pad && item.end > k.start - pad;
+      })
+    ) {
+      continue;
+    }
     kept.push(item);
   }
   return kept;
@@ -1697,7 +1759,7 @@ function buildDeterministicFallbackBlueprint(
     detectedFormat,
     detectedAspect: videoAspect ?? "portrait",
     recommendedCaptionStyle: detectedArchetype === "podcast_interview" ? "podcast_broadcast" : "raj_editorial",
-    recommendedMotionTheme: "paper_ink",
+    recommendedMotionTheme: "editorial_cream",
     emphasisWords: [],
     motionGraphics: [],
   };
@@ -2356,7 +2418,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       blueprint.recommendedCaptionStyle ??
       (detectedArchetype === "podcast_interview" ? "podcast_broadcast" : "raj_editorial");
     const recommendedMotionTheme: MotionThemeId =
-      blueprint.recommendedMotionTheme ?? "paper_ink";
+      blueprint.recommendedMotionTheme ?? "editorial_cream";
     const emphasisWords = sanitizeEmphasisWords(blueprint.emphasisWords);
     const motionGraphics = sanitizeMotionGraphics(blueprint.motionGraphics, {
       maxDur,

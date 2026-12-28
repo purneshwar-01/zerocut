@@ -23,6 +23,8 @@ import type {
 } from "@/lib/types";
 import { CAPTION_TEMPLATES } from "@/lib/captionTemplates";
 import {
+  EDITORIAL_THEME_IDS,
+  MOTION_ACCENT_SWATCHES,
   MOTION_GRAPHIC_CATALOG,
   MOTION_THEMES,
   getMotionCatalogEntry,
@@ -724,17 +726,13 @@ function StepCaptions() {
 
 /* ---------------- Step 3: Motion Graphics Studio ---------------- */
 
-const THEME_LIST: MotionThemeId[] = [
-  "paper_ink",
-  "dark_glass",
-  "broadcast_white",
-  "vibrant_creator",
-];
+const THEME_LIST: MotionThemeId[] = EDITORIAL_THEME_IDS;
 
 function StepMotion() {
   const {
     s,
     setMotionThemeId,
+    setMotionAccentColor,
     applyMotionThemeToAll,
     setSelectedMotionId,
     addMotionGraphicAt,
@@ -799,6 +797,38 @@ function StepMotion() {
               </button>
             );
           })}
+        </div>
+
+        {/* Custom Video Motion Accent Color Override */}
+        <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
+          <span className="text-[9px] font-mono uppercase tracking-wider text-dune-400 mr-1">
+            Accent
+          </span>
+          {MOTION_ACCENT_SWATCHES.map((sw) => {
+            const active = (s.motionAccentColor || "").toLowerCase() === sw.hex.toLowerCase();
+            return (
+              <button
+                key={sw.label}
+                type="button"
+                title={sw.label}
+                aria-label={`Motion accent: ${sw.label}`}
+                onClick={() => setMotionAccentColor(sw.hex)}
+                className={`h-5 rounded-full border transition-transform ${
+                  sw.hex === "" ? "px-2 text-[9px] font-mono font-bold bg-ink text-dune-300" : "w-5"
+                } ${active ? "border-cream scale-110 ring-1 ring-accent" : "border-line hover:border-dune-400"}`}
+                style={sw.hex ? { background: sw.hex } : undefined}
+              >
+                {sw.hex === "" ? "Auto" : null}
+              </button>
+            );
+          })}
+          <input
+            type="color"
+            value={s.motionAccentColor || MOTION_THEMES[s.motionThemeId]?.accent || "#F4E84A"}
+            onChange={(e) => setMotionAccentColor(e.target.value)}
+            aria-label="Custom motion graphic accent color"
+            className="w-6 h-5 bg-transparent border border-line rounded cursor-pointer"
+          />
         </div>
       </Section>
 
@@ -952,7 +982,7 @@ function StepMotion() {
                         />
                       </label>
 
-                      {(m.kind === "dot_grid" || m.kind === "stat_counter") && (
+                      {(m.kind === "dot_grid" || m.kind === "dot_matrix" || m.kind === "stat_counter" || m.kind === "line_chart" || m.kind === "bar_chart") && (
                         <div className="grid grid-cols-3 gap-1.5">
                           {m.kind === "stat_counter" && (
                             <label className="text-[9px] font-mono text-dune-400 uppercase block">
@@ -985,6 +1015,46 @@ function StepMotion() {
                             />
                           </label>
                         </div>
+                      )}
+
+                      {(m.kind === "before_after" || m.kind === "split_compare") && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                            Before
+                            <input
+                              type="text"
+                              value={m.beforeText ?? m.items?.[0]?.value ?? m.items?.[0]?.label ?? ""}
+                              onChange={(e) => updateMotionGraphic(m.id, { beforeText: e.target.value })}
+                              className="mt-0.5 w-full bg-ink border border-line rounded px-1.5 py-1 text-[10px] text-cream normal-case font-sans"
+                            />
+                          </label>
+                          <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                            After
+                            <input
+                              type="text"
+                              value={m.afterText ?? m.items?.[1]?.value ?? m.items?.[1]?.label ?? ""}
+                              onChange={(e) => updateMotionGraphic(m.id, { afterText: e.target.value })}
+                              className="mt-0.5 w-full bg-ink border border-line rounded px-1.5 py-1 text-[10px] text-cream normal-case font-sans"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {m.kind === "timeline_step" && (
+                        <label className="text-[9px] font-mono text-dune-400 uppercase block">
+                          Milestones (comma-separated)
+                          <input
+                            type="text"
+                            value={(m.steps ?? []).join(", ")}
+                            onChange={(e) =>
+                              updateMotionGraphic(m.id, {
+                                steps: e.target.value.split(",").map((v) => v.trim()).filter(Boolean),
+                              })
+                            }
+                            placeholder="Developer, Tech Architect, Founder"
+                            className="mt-0.5 w-full bg-ink border border-line rounded px-1.5 py-1 text-[10px] text-cream normal-case font-sans"
+                          />
+                        </label>
                       )}
 
                       {(m.kind === "numbered_steps" || m.kind === "split_compare") && (
@@ -1080,6 +1150,7 @@ function StepMotion() {
               mode="motion"
               kind={entry.kind}
               themeId={s.motionThemeId}
+              customAccent={s.motionAccentColor}
               label={entry.name}
               tagline={entry.tagline}
               onClick={() => addMotionGraphicAt(entry.kind, s.currentTime)}

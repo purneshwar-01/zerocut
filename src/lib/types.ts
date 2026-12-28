@@ -77,20 +77,40 @@ export type CaptionAnimationStyle =
 export type MotionDisplayMode = "cutaway" | "spotlight" | "overlay";
 
 export type MotionThemeId =
+  | "editorial_cream"
+  | "studio_white"
+  | "midnight_slate"
+  | "cinema_noir"
+  // Legacy IDs preserved for backwards compatibility with saved projects
   | "paper_ink"
   | "dark_glass"
   | "broadcast_white"
-  | "vibrant_creator";
+  | "vibrant_creator"
+  | "minimal_slate"
+  | "studio_gold"
+  | "neon_editorial";
 
 export type MotionGraphicKind =
   | "dot_grid"
+  | "dot_matrix"
   | "stat_counter"
   | "quote_card"
   | "numbered_steps"
+  | "timeline_step"
   | "lower_third"
+  | "speaker_intro"
   | "chapter_slate"
   | "split_compare"
+  | "before_after"
+  | "line_chart"
+  | "bar_chart"
   | "callout_pill";
+
+export interface MotionChartPoint {
+  label: string;
+  value: number;
+  highlight?: boolean;
+}
 
 export interface MotionGraphicItem {
   id: string;
@@ -104,6 +124,10 @@ export interface MotionGraphicItem {
   fromValue?: number;
   unit?: string;
   items?: Array<{ label: string; value?: string }>;
+  steps?: string[];
+  chartData?: MotionChartPoint[];
+  beforeText?: string;
+  afterText?: string;
   position?: "top" | "center" | "bottom" | "overlay";
   displayMode?: MotionDisplayMode;
   focusSide?: "left" | "right" | "center";
@@ -392,6 +416,7 @@ export interface ProjectMeta {
   aiBlueprint?: AIBlueprint | null;
   brollClips?: BrollClip[];
   motionGraphics?: MotionGraphicItem[];
+  motionAccentColor?: string;
   emphasisWords?: string[];
   cameraSegments?: CameraSegment[];
   faceProfile?: FaceProfile | null;

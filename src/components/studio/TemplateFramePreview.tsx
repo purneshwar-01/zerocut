@@ -34,6 +34,7 @@ export type TemplateFramePreviewProps =
       mode: "motion";
       kind: MotionGraphicKind;
       themeId: MotionThemeId;
+      customAccent?: string;
     });
 
 const CANVAS_W = 280;
@@ -145,7 +146,16 @@ export default function TemplateFramePreview(props: TemplateFramePreviewProps) {
           ctx.translate(CANVAS_W / 2, CANVAS_H / 2);
           ctx.scale(1.18, 1.18);
           ctx.translate(-CANVAS_W / 2, -CANVAS_H / 2);
-          renderMotionGraphicsOnCanvas(ctx, CANVAS_W, CANVAS_H, t, [sampleItem], null, null);
+          renderMotionGraphicsOnCanvas(
+            ctx,
+            CANVAS_W,
+            CANVAS_H,
+            t,
+            [sampleItem],
+            null,
+            null,
+            props.customAccent
+          );
           ctx.restore();
         } else {
           renderMotionGraphicsOnCanvas(
@@ -155,7 +165,8 @@ export default function TemplateFramePreview(props: TemplateFramePreviewProps) {
             t,
             [sampleItem],
             null,
-            displayMode === "spotlight" ? getPreviewSilhouette() : null
+            displayMode === "spotlight" ? getPreviewSilhouette() : null,
+            props.customAccent
           );
         }
       }
@@ -164,7 +175,7 @@ export default function TemplateFramePreview(props: TemplateFramePreviewProps) {
       props.mode,
       props.mode === "caption" ? props.templateId : props.kind,
       props.mode === "caption" ? props.accent : props.themeId,
-      props.mode === "caption" ? props.animationStyle : undefined,
+      props.mode === "caption" ? props.animationStyle : props.customAccent,
     ]
   );
 

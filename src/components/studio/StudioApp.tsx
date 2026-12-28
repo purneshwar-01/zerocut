@@ -150,6 +150,7 @@ export interface StudioState {
   captionTemplateId: CaptionTemplateId;
   aiRecommendedCaptionStyle: CaptionTemplateId | null;
   motionThemeId: MotionThemeId;
+  motionAccentColor: string;
   aiRecommendedMotionTheme: MotionThemeId | null;
   emphasisWords: string[];
   motionGraphics: MotionGraphicItem[];
@@ -221,6 +222,7 @@ interface StudioApi {
   addLocalBrollFile: (file: File, atTime: number) => void;
   setCaptionTemplateId: (id: CaptionTemplateId) => void;
   setMotionThemeId: (id: MotionThemeId) => void;
+  setMotionAccentColor: (hex: string) => void;
   applyMotionThemeToAll: (id: MotionThemeId) => void;
   setSelectedMotionId: (id: string | null) => void;
   addMotionGraphicAt: (kind: MotionGraphicKind, atTime: number) => void;
@@ -356,7 +358,8 @@ export default function StudioApp() {
     selectedBrollId: null,
     captionTemplateId: "raj_editorial",
     aiRecommendedCaptionStyle: null,
-    motionThemeId: "paper_ink",
+    motionThemeId: "editorial_cream",
+    motionAccentColor: "",
     aiRecommendedMotionTheme: null,
     emphasisWords: [],
     motionGraphics: [],
@@ -1211,6 +1214,7 @@ export default function StudioApp() {
               aiHookText: s.aiBlueprint?.hook_text,
               brollClips: s.brollClips,
               motionGraphics: s.motionGraphics,
+              motionAccentColor: s.motionAccentColor,
               captionTemplateId: s.captionTemplateId,
               captionAnimationStyle: s.settings.captionAnimationStyle ?? "spring_pop",
               emphasisWords: s.emphasisWords,
@@ -1291,7 +1295,7 @@ export default function StudioApp() {
     } finally {
       exportAbortRef.current = null;
     }
-  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.brollClips, s.zoomPoints, s.motionGraphics, s.captionTemplateId, s.emphasisWords, s.cameraSegments, s.virtualCamEnabled, s.deviceProfile, patch, showToast]);
+  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.brollClips, s.zoomPoints, s.motionGraphics, s.motionAccentColor, s.captionTemplateId, s.emphasisWords, s.cameraSegments, s.virtualCamEnabled, s.deviceProfile, patch, showToast]);
 
   const cancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -1348,6 +1352,7 @@ export default function StudioApp() {
       aiBlueprint: s.aiBlueprint,
       brollClips: s.brollClips.filter((b) => b.source !== "local"),
       motionGraphics: s.motionGraphics,
+      motionAccentColor: s.motionAccentColor || undefined,
       emphasisWords: s.emphasisWords,
       cameraSegments: s.cameraSegments,
       faceProfile: s.faceProfile,
@@ -1371,7 +1376,7 @@ export default function StudioApp() {
       setS((prev) => ({ ...prev, autosaveStatus: "unsaved" }));
       showToast("Could not save project locally");
     }
-  }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, s.brollClips, s.motionGraphics, s.emphasisWords, s.cameraSegments, s.faceProfile, s.virtualCamEnabled, s.cameraTransition, refreshProjects, showToast]);
+  }, [s.projectId, s.name, s.file, s.duration, s.cuts, s.transcript, s.captions, s.settings, s.analysis, s.aiBlueprint, s.brollClips, s.motionGraphics, s.motionAccentColor, s.emphasisWords, s.cameraSegments, s.faceProfile, s.virtualCamEnabled, s.cameraTransition, refreshProjects, showToast]);
 
   // debounced autosave (ONLY after user actually edits a real non-sample project)
   useEffect(() => {
@@ -1387,7 +1392,7 @@ export default function StudioApp() {
     return () => {
       if (saveTimer) clearTimeout(saveTimer);
     };
-  }, [s.cuts, s.transcript, s.captions, s.brollClips, s.motionGraphics, s.emphasisWords, s.cameraSegments, s.virtualCamEnabled, s.cameraTransition, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
+  }, [s.cuts, s.transcript, s.captions, s.brollClips, s.motionGraphics, s.motionAccentColor, s.emphasisWords, s.cameraSegments, s.virtualCamEnabled, s.cameraTransition, s.settings, s.name, s.aiBlueprint, s.file, s.projectId, saveNow]);
 
   const openProject = useCallback(
     async (id: string) => {
@@ -1450,7 +1455,8 @@ export default function StudioApp() {
         selectedBrollId: null,
         captionTemplateId: p.settings?.captionTemplateId ?? aiBlueprint?.recommendedCaptionStyle ?? "raj_editorial",
         aiRecommendedCaptionStyle: aiBlueprint?.recommendedCaptionStyle ?? null,
-        motionThemeId: p.settings?.motionThemeId ?? aiBlueprint?.recommendedMotionTheme ?? "paper_ink",
+        motionThemeId: p.settings?.motionThemeId ?? aiBlueprint?.recommendedMotionTheme ?? "editorial_cream",
+        motionAccentColor: p.motionAccentColor ?? "",
         aiRecommendedMotionTheme: aiBlueprint?.recommendedMotionTheme ?? null,
         emphasisWords: p.emphasisWords ?? aiBlueprint?.emphasisWords ?? [],
         motionGraphics: p.motionGraphics ?? aiBlueprint?.motionGraphics ?? [],
@@ -1774,6 +1780,11 @@ export default function StudioApp() {
       motionThemeId: id,
       settings: { ...prev.settings, motionThemeId: id },
     }));
+  }, []);
+
+  const setMotionAccentColor = useCallback((hex: string) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({ ...prev, motionAccentColor: hex }));
   }, []);
 
   const applyMotionThemeToAll = useCallback((id: MotionThemeId) => {
@@ -2462,6 +2473,7 @@ export default function StudioApp() {
       addLocalBrollFile,
       setCaptionTemplateId,
       setMotionThemeId,
+      setMotionAccentColor,
       applyMotionThemeToAll,
       setSelectedMotionId,
       addMotionGraphicAt,
@@ -2550,7 +2562,7 @@ export default function StudioApp() {
       setActiveStep, setTimelineTool, setTimelineZoom, setSelectedCueId, setSelectedZoomIdx,
       addZoomAt, updateZoomTime, removeZoom,
       setSelectedBrollId, addBrollClip, updateBrollClip, removeBrollClip, addLocalBrollFile,
-      setCaptionTemplateId, setMotionThemeId, applyMotionThemeToAll, setSelectedMotionId,
+      setCaptionTemplateId, setMotionThemeId, setMotionAccentColor, applyMotionThemeToAll, setSelectedMotionId,
       addMotionGraphicAt, updateMotionGraphic, removeMotionGraphic,
       setVirtualCamEnabled, setCameraTransitionAll, setSelectedCameraId,
       addCameraSegment, updateCameraSegment, deleteCameraSegment, rescanVirtualCameras,
