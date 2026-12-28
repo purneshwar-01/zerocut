@@ -141,6 +141,7 @@ export interface NormalizedWordEntry {
 }
 
 export type BrollLayout = "full" | "card";
+export type BrollDisplayMode = "fullscreen" | "split" | "pip";
 
 export type CameraAngle = "wide" | "speaker_left" | "speaker_right";
 
@@ -178,7 +179,10 @@ export interface BrollSuggestion {
 
 export interface BrollStockItem {
   id: string;
+  keyword?: string;
+  provider?: "pexels" | "pixabay";
   thumbnail: string;
+  thumbnailUrl?: string;
   videoUrl: string;
   width: number;
   height: number;
@@ -190,12 +194,15 @@ export interface BrollClip {
   id: string;
   start: number;
   end: number;
-  source: "pexels" | "local";
+  source: "pexels" | "pixabay" | "local";
+  provider?: "pexels" | "pixabay";
+  keyword?: string;
   mediaType: "video" | "image";
   url: string;
   thumbnail?: string;
   query?: string;
   layout: BrollLayout;
+  displayMode?: BrollDisplayMode;
   author?: string;
 }
 

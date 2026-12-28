@@ -11,6 +11,8 @@ import { keepSegments } from "@/lib/cuts";
 import { DEFAULT_CAPTION_POS, PACING_PRESETS, fmtBytes, fmtTime, normalizeCaptionPos } from "@/lib/types";
 import type {
   BrandFontWeight,
+  BrollDisplayMode,
+  BrollStockItem,
   CameraAngle,
   CaptionAnimationStyle,
   Cut,
@@ -33,7 +35,9 @@ import {
 import TemplateFramePreview from "./TemplateFramePreview";
 import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
+import { getProxiedBrollUrl, searchBrollStock } from "@/lib/aiClient";
 import { checkExportDurationGuard } from "@/lib/deviceGuardrails";
+import { uid } from "@/lib/types";
 import { MUSIC_TRACKS, playPreviewMusicNote, playPreviewSfx, stopPreviewMusic } from "@/lib/audioStudio";
 
 export default function SidePanel() {
@@ -41,11 +45,12 @@ export default function SidePanel() {
 
   const stepMeta: Record<typeof s.activeStep, { title: string; subtitle: string }> = {
     cut: { title: "1. Smart Cut", subtitle: "AI Magic Cut, presets & dead-air pacing" },
-    captions: { title: "2. Captions & Words", subtitle: "10 live templates & click-to-cut editor" },
-    motion: { title: "3. Motion", subtitle: "8 animated cards × 4 visual themes" },
+    captions: { title: "2. Captions & Words", subtitle: "12 live templates & click-to-cut editor" },
+    motion: { title: "3. Motion", subtitle: "Editorial charts, timelines & spotlight" },
     zoom: { title: "4. Zoom & Cam", subtitle: "Virtual 3-cam angles, zooms & reframe" },
-    audio: { title: "5. Audio & SFX", subtitle: "Voice polish, mood music & ducking" },
-    export: { title: "6. Export", subtitle: "Hardware MP4, Brand Kit & Copy Pack" },
+    broll: { title: "5. B-Roll", subtitle: "Stock videos, split-screen & PiP overlays" },
+    audio: { title: "6. Audio & SFX", subtitle: "Voice polish, mood music & ducking" },
+    export: { title: "7. Export", subtitle: "Hardware MP4, Brand Kit & Copy Pack" },
   };
 
   return (
@@ -62,6 +67,7 @@ export default function SidePanel() {
         {s.activeStep === "captions" && <StepCaptions />}
         {s.activeStep === "motion" && <StepMotion />}
         {s.activeStep === "zoom" && <StepZoom />}
+        {s.activeStep === "broll" && <StepBroll />}
         {s.activeStep === "audio" && <StepAudio />}
         {s.activeStep === "export" && <StepExport />}
       </div>
@@ -1503,7 +1509,344 @@ function StepZoom() {
   );
 }
 
-/* ---------------- Step 5: Audio & SFX ---------------- */
+/* ---------------- Step 5: Dedicated B-Roll Tab (Pexels + Pixabay + 3 Display Modes) ---------------- */
+
+const BROLL_QUICK_CHIPS = [
+  "office laptop",
+  "startup team",
+  "city skyline",
+  "coffee desk",
+  "podcast mic",
+  "money chart",
+];
+
+function StepBroll() {
+  const {
+    s,
+    seek,
+    setBrollEnabled,
+    setDefaultBrollMode,
+    setSelectedBrollId,
+    addBrollClip,
+    updateBrollClip,
+    removeBrollClip,
+    showToast,
+  } = useStudio();
+
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [configured, setConfigured] = useState(true);
+  const [error, setError] = useState("");
+  const [items, setItems] = useState<BrollStockItem[]>([]);
+  const [swappingId, setSwappingId] = useState<string | null>(null);
+  const orientation = s.settings.ratio === "16:9" ? "landscape" : "portrait";
+
+  const runSearch = async (rawQ: string) => {
+    const q = rawQ.trim();
+    if (!q) return;
+    setQuery(q);
+    setLoading(true);
+    setError("");
+    try {
+      const res = await searchBrollStock(q, orientation, 6);
+      setConfigured(res.configured);
+      setItems(res.items);
+      if (res.configured && res.items.length === 0) {
+        setError("No stock clips matched that keyword.");
+      }
+    } catch (e) {
+      setError((e as Error).message || "Stock search failed.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePickStock = (item: BrollStockItem) => {
+    const videoUrl = getProxiedBrollUrl(item.videoUrl);
+    const thumb = item.thumbnailUrl || item.thumbnail;
+    const provider = item.provider ?? (item.id.startsWith("pxb-") ? "pixabay" : "pexels");
+    const targetSwap = swappingId ?? s.selectedBrollId;
+    if (targetSwap && s.brollClips.some((b) => b.id === targetSwap)) {
+      updateBrollClip(targetSwap, {
+        source: provider,
+        provider,
+        mediaType: "video",
+        url: videoUrl,
+        thumbnail: thumb,
+        query: query.trim() || item.keyword || "B-roll",
+        keyword: query.trim() || item.keyword || "B-roll",
+        author: item.author,
+      });
+      setSwappingId(null);
+      showToast(`Swapped B-roll (${provider})`);
+      return;
+    }
+
+    const start = Math.max(0, Math.round(s.currentTime * 100) / 100);
+    const maxEnd = s.duration > start + 0.5 ? Math.min(s.duration, start + 3.5) : start + 3.5;
+    addBrollClip({
+      id: uid(),
+      start,
+      end: Math.round(Math.max(start + 0.5, maxEnd) * 100) / 100,
+      source: provider,
+      provider,
+      mediaType: "video",
+      url: videoUrl,
+      thumbnail: thumb,
+      query: query.trim() || item.keyword || "B-roll",
+      keyword: query.trim() || item.keyword || "B-roll",
+      layout: s.defaultBrollMode === "pip" ? "card" : "full",
+      displayMode: s.defaultBrollMode,
+      author: item.author,
+    });
+  };
+
+  return (
+    <div>
+      {/* Global Auto B-Roll Toggle & Default Mode */}
+      <Section title="B-Roll settings">
+        <div className="rounded-xl border border-line bg-panel2 p-3 space-y-2.5">
+          <label className="flex items-center gap-2 text-xs font-bold text-cream cursor-pointer">
+            <input
+              type="checkbox"
+              checked={s.brollEnabled}
+              onChange={(e) => setBrollEnabled(e.target.checked)}
+            />
+            Show B-Roll overlays in preview &amp; export
+          </label>
+          <div>
+            <span className="text-[9px] font-mono uppercase tracking-wider text-dune-400 block mb-1">
+              Default Display Mode
+            </span>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  ["fullscreen", "Full Screen"],
+                  ["split", "Split Screen"],
+                  ["pip", "PiP Card"],
+                ] as Array<[BrollDisplayMode, string]>
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setDefaultBrollMode(mode)}
+                  className={`rounded py-1.5 text-[10px] font-mono font-bold border transition-colors ${
+                    s.defaultBrollMode === mode
+                      ? "bg-gold text-ink border-gold"
+                      : "bg-ink border-line text-dune-300 hover:border-gold"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </Section>
+
+      {/* Placed B-Roll Clips List */}
+      <Section title={`Timeline clips (${s.brollClips.length})`}>
+        {s.brollClips.length === 0 ? (
+          <p className="text-xs text-dune-500">
+            No B-roll clips placed yet. Search Pexels &amp; Pixabay below to insert a 3.5s clip at the playhead.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5">
+            {s.brollClips.map((b) => {
+              const selected = s.selectedBrollId === b.id;
+              const status = s.brollMediaStatus[b.id];
+              const curMode: BrollDisplayMode = b.displayMode ?? (b.layout === "card" ? "pip" : "fullscreen");
+              return (
+                <div
+                  key={b.id}
+                  onClick={() => {
+                    setSelectedBrollId(b.id);
+                    seek(b.start);
+                  }}
+                  className={`rounded-xl border p-2 cursor-pointer transition-colors ${
+                    selected ? "bg-panel2 border-gold" : "bg-ink/60 border-line hover:border-dune-500"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 mb-1.5">
+                    {b.thumbnail ? (
+                      <img
+                        src={b.thumbnail}
+                        alt={b.keyword || b.query || "B-roll"}
+                        className="w-12 h-8 rounded object-cover border border-line shrink-0"
+                      />
+                    ) : (
+                      <div className="w-12 h-8 rounded bg-panel2 border border-line grid place-items-center text-[9px] font-mono text-gold shrink-0">
+                        CLIP
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-bold text-cream truncate">
+                        {b.keyword || b.query || "B-roll clip"}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[9px] font-mono text-dune-400">
+                        <span className="tabular-nums">
+                          {fmtTime(b.start, true)}–{fmtTime(b.end, true)}
+                        </span>
+                        <span
+                          className={`px-1 rounded text-[8px] uppercase font-bold ${
+                            status === "ready"
+                              ? "bg-keep/20 text-keep"
+                              : status === "error"
+                                ? "bg-cut/20 text-cut"
+                                : "bg-panel2 text-dune-400"
+                          }`}
+                        >
+                          {status === "ready" ? "Ready" : status === "error" ? "Error" : b.provider ?? b.source}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        ["fullscreen", "Full"],
+                        ["split", "Split"],
+                        ["pip", "PiP"],
+                      ] as Array<[BrollDisplayMode, string]>
+                    ).map(([m, lbl]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateBrollClip(b.id, {
+                            displayMode: m,
+                            layout: m === "pip" ? "card" : "full",
+                          });
+                        }}
+                        className={`px-2 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                          curMode === m
+                            ? "bg-gold text-ink border-gold"
+                            : "bg-ink border-line text-dune-400 hover:text-cream"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                    <div className="flex-1" />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSwappingId(b.id);
+                        setSelectedBrollId(b.id);
+                        void runSearch(b.keyword || b.query || "office");
+                      }}
+                      className="text-[10px] font-mono font-bold text-gold hover:underline px-1"
+                    >
+                      Swap
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeBrollClip(b.id);
+                      }}
+                      className="text-[10px] font-bold text-cut hover:underline px-1"
+                    >
+                      Del
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Section>
+
+      {/* Live Stock Search (Pexels + Pixabay) */}
+      <Section
+        title={swappingId ? "Swap selected clip" : "Stock search (Pexels & Pixabay)"}
+        right={
+          swappingId ? (
+            <button
+              type="button"
+              onClick={() => setSwappingId(null)}
+              className="text-[10px] text-dune-400 hover:text-cream"
+            >
+              Cancel swap
+            </button>
+          ) : undefined
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void runSearch(query);
+          }}
+          className="flex gap-1.5 mb-2"
+        >
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search stock videos…"
+            className="flex-1 bg-ink border border-line rounded-lg px-2.5 py-1.5 text-xs text-cream focus:outline-none focus:border-gold"
+          />
+          <button
+            type="submit"
+            disabled={loading || !query.trim()}
+            className="btn-accent rounded-lg px-3 py-1.5 text-xs disabled:opacity-40"
+          >
+            {loading ? "…" : "Go"}
+          </button>
+        </form>
+
+        <div className="flex flex-wrap gap-1 mb-2.5">
+          {BROLL_QUICK_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => void runSearch(chip)}
+              className="chip rounded-full px-2 py-0.5 text-[9px] font-mono hover:border-gold"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+
+        {!configured && (
+          <p className="text-[11px] text-gold bg-gold/10 border border-gold/40 rounded-lg p-2">
+            Stock B-Roll API keys are not configured on the server yet.
+          </p>
+        )}
+        {error && <p className="text-[11px] text-cut mb-2">{error}</p>}
+
+        {items.length > 0 && (
+          <div className="grid grid-cols-2 gap-2">
+            {items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handlePickStock(item)}
+                className="group relative aspect-video rounded-lg overflow-hidden border-2 border-line hover:border-gold bg-ink text-left"
+              >
+                <img
+                  src={item.thumbnailUrl || item.thumbnail}
+                  alt={item.author}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                />
+                <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-ink/85 text-[8px] font-mono uppercase text-gold">
+                  {item.provider ?? (item.id.startsWith("pxb-") ? "pixabay" : "pexels")}
+                </span>
+                <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-ink/85 text-[8px] font-mono text-cream">
+                  {Math.round(item.duration)}s
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </Section>
+    </div>
+  );
+}
+
+/* ---------------- Step 6: Audio & SFX ---------------- */
 
 function StepAudio() {
   const { s, setSettings, uploadCustomMusic, clearCustomMusic } = useStudio();
@@ -1696,7 +2039,7 @@ function StepAudio() {
   );
 }
 
-/* ---------------- Step 6: Export + Applied Layers Summary + Brand Kit + Copy Pack ---------------- */
+/* ---------------- Step 7: Export + Applied Layers Summary + Brand Kit + Copy Pack ---------------- */
 
 function StepExport() {
   const { s, setSettings, updateBrandKit, exportNow, cancelExport, openUpgrade, downloadSrt, downloadVtt, showToast } = useStudio();

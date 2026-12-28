@@ -31,7 +31,7 @@ interface AuthApi {
   loading: boolean;
   user: AuthUser | null;
   plan: PlanInfo | null;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: (redirectPath?: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshPlan: () => Promise<void>;
   getAccessToken: () => Promise<string | null>;
@@ -143,13 +143,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithGoogle = useCallback(async (redirectPath?: string) => {
     const sb = getSupabase();
     if (!sb) return;
+    const nextPath = redirectPath && redirectPath.startsWith("/") ? redirectPath : window.location.pathname;
     await sb.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: window.location.origin + window.location.pathname,
+        redirectTo: window.location.origin + nextPath,
       },
     });
   }, []);

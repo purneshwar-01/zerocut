@@ -1,12 +1,14 @@
 /* ZeroCut Studio — central state + actions. Everything client-side. */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import type {
   AIBlueprint,
   AIWordTimestamp,
   AIZoomPoint,
   BRollDetection,
   BrollClip,
+  BrollDisplayMode,
   CameraAngle,
   CameraSegment,
   CaptionCue,
@@ -77,7 +79,7 @@ interface AnalysisStore {
   bRoll?: BRollDetection;
 }
 
-export type StudioStep = "cut" | "captions" | "motion" | "zoom" | "audio" | "export";
+export type StudioStep = "cut" | "captions" | "motion" | "zoom" | "broll" | "audio" | "export";
 export type TimelineTool = "scrub" | "cut";
 export type StudioStage = "upload" | "brief" | "directing" | "studio";
 
@@ -146,6 +148,9 @@ export interface StudioState {
   zoomPoints: AIZoomPoint[];
   selectedZoomIdx: number | null;
   brollClips: BrollClip[];
+  brollEnabled: boolean;
+  defaultBrollMode: BrollDisplayMode;
+  brollMediaStatus: Record<string, "loading" | "ready" | "error">;
   selectedBrollId: string | null;
   captionTemplateId: CaptionTemplateId;
   aiRecommendedCaptionStyle: CaptionTemplateId | null;
@@ -216,6 +221,9 @@ interface StudioApi {
   updateZoomTime: (idx: number, newTime: number) => void;
   removeZoom: (idx: number) => void;
   setSelectedBrollId: (id: string | null) => void;
+  setBrollEnabled: (v: boolean) => void;
+  setDefaultBrollMode: (mode: BrollDisplayMode) => void;
+  setBrollMediaStatus: (id: string, status: "loading" | "ready" | "error") => void;
   addBrollClip: (clip: BrollClip) => void;
   updateBrollClip: (id: string, patch: Partial<BrollClip>) => void;
   removeBrollClip: (id: string) => void;
@@ -355,6 +363,9 @@ export default function StudioApp() {
     zoomPoints: [],
     selectedZoomIdx: null,
     brollClips: [],
+    brollEnabled: true,
+    defaultBrollMode: "fullscreen",
+    brollMediaStatus: {},
     selectedBrollId: null,
     captionTemplateId: "raj_editorial",
     aiRecommendedCaptionStyle: null,
@@ -1212,7 +1223,7 @@ export default function StudioApp() {
               cues: s.captionsOn ? s.captions : [],
               aiZoomPoints: s.zoomPoints,
               aiHookText: s.aiBlueprint?.hook_text,
-              brollClips: s.brollClips,
+              brollClips: s.brollEnabled ? s.brollClips : [],
               motionGraphics: s.motionGraphics,
               motionAccentColor: s.motionAccentColor,
               captionTemplateId: s.captionTemplateId,
@@ -1295,7 +1306,7 @@ export default function StudioApp() {
     } finally {
       exportAbortRef.current = null;
     }
-  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.brollClips, s.zoomPoints, s.motionGraphics, s.motionAccentColor, s.captionTemplateId, s.emphasisWords, s.cameraSegments, s.virtualCamEnabled, s.deviceProfile, patch, showToast]);
+  }, [s.file, s.cuts, s.duration, s.captions, s.captionsOn, s.settings, s.name, s.webcodecsSupported, s.isPro, s.aiBlueprint, s.brollClips, s.brollEnabled, s.zoomPoints, s.motionGraphics, s.motionAccentColor, s.captionTemplateId, s.emphasisWords, s.cameraSegments, s.virtualCamEnabled, s.deviceProfile, patch, showToast]);
 
   const cancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -1713,6 +1724,24 @@ export default function StudioApp() {
 
   const setSelectedBrollId = useCallback((id: string | null) => {
     setS((prev) => ({ ...prev, selectedBrollId: id }));
+  }, []);
+
+  const setBrollEnabled = useCallback((v: boolean) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({ ...prev, brollEnabled: v }));
+  }, []);
+
+  const setDefaultBrollMode = useCallback((mode: BrollDisplayMode) => {
+    hasUserEditRef.current = true;
+    setS((prev) => ({ ...prev, defaultBrollMode: mode }));
+  }, []);
+
+  const setBrollMediaStatus = useCallback((id: string, status: "loading" | "ready" | "error") => {
+    setS((prev) =>
+      prev.brollMediaStatus[id] === status
+        ? prev
+        : { ...prev, brollMediaStatus: { ...prev.brollMediaStatus, [id]: status } }
+    );
   }, []);
 
   const addBrollClip = useCallback((clip: BrollClip) => {
@@ -2242,16 +2271,20 @@ export default function StudioApp() {
             const res = await searchBrollStock(sug.query, orientation, 4);
             const first = res.configured ? res.items[0] : undefined;
             if (!first?.videoUrl) return null;
+            const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
             const clip: BrollClip = {
               id: uid(),
               start: sug.start,
               end: sug.end,
-              source: "pexels",
+              source: provider,
+              provider,
               mediaType: "video",
               url: getProxiedBrollUrl(first.videoUrl),
-              thumbnail: first.thumbnail,
+              thumbnail: first.thumbnailUrl || first.thumbnail,
               query: sug.query,
+              keyword: sug.query,
               layout: sug.layout === "card" ? "card" : "full",
+              displayMode: sug.layout === "card" ? "pip" : s.defaultBrollMode,
               author: first.author,
             };
             return clip;
@@ -2467,6 +2500,9 @@ export default function StudioApp() {
       updateZoomTime,
       removeZoom,
       setSelectedBrollId,
+      setBrollEnabled,
+      setDefaultBrollMode,
+      setBrollMediaStatus,
       addBrollClip,
       updateBrollClip,
       removeBrollClip,
@@ -2561,7 +2597,7 @@ export default function StudioApp() {
       seek, togglePlay, togglePreviewCuts, setCaptionsOn, setCurrentTime, setPlaying, exportNow, cancelExport,
       setActiveStep, setTimelineTool, setTimelineZoom, setSelectedCueId, setSelectedZoomIdx,
       addZoomAt, updateZoomTime, removeZoom,
-      setSelectedBrollId, addBrollClip, updateBrollClip, removeBrollClip, addLocalBrollFile,
+      setSelectedBrollId, setBrollEnabled, setDefaultBrollMode, setBrollMediaStatus, addBrollClip, updateBrollClip, removeBrollClip, addLocalBrollFile,
       setCaptionTemplateId, setMotionThemeId, setMotionAccentColor, applyMotionThemeToAll, setSelectedMotionId,
       addMotionGraphicAt, updateMotionGraphic, removeMotionGraphic,
       setVirtualCamEnabled, setCameraTransitionAll, setSelectedCameraId,
@@ -2776,8 +2812,9 @@ const RAIL_STEPS: Array<{ id: StudioStep; num: string; label: string }> = [
   { id: "captions", num: "2", label: "Captions" },
   { id: "motion", num: "3", label: "Motion" },
   { id: "zoom", num: "4", label: "Zoom" },
-  { id: "audio", num: "5", label: "Audio" },
-  { id: "export", num: "6", label: "Export" },
+  { id: "broll", num: "5", label: "B-Roll" },
+  { id: "audio", num: "6", label: "Audio" },
+  { id: "export", num: "7", label: "Export" },
 ];
 
 function ToolRail() {
@@ -2787,7 +2824,8 @@ function ToolRail() {
     if (id === "cut") return Boolean(s.aiBlueprint || s.analysis || s.cuts.some((c) => !c.disabled));
     if (id === "captions") return s.captions.length > 0;
     if (id === "motion") return s.motionGraphics.length > 0;
-    if (id === "zoom") return s.zoomPoints.length > 0 || (s.settings.hookEnabled && Boolean(s.settings.hookText || s.aiBlueprint?.hook_text));
+    if (id === "zoom") return s.zoomPoints.length > 0 || s.cameraSegments.length > 0;
+    if (id === "broll") return s.brollClips.length > 0;
     if (id === "audio") return s.settings.voicePolish || s.settings.musicTrackId !== "none" || s.settings.sfxEnabled;
     return Boolean(s.exportResult);
   };
@@ -2817,6 +2855,12 @@ function ToolRail() {
         return (
           <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3M11 8v6M8 11h6" />
+          </svg>
+        );
+      case "broll":
+        return (
+          <svg viewBox="0 0 24 24" className="w-4.5 h-4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="16" rx="2" /><path d="m10 9 5 3-5 3V9z" />
           </svg>
         );
       case "audio":
@@ -2894,12 +2938,12 @@ function StudioHeader({ onOpenSettings }: { onOpenSettings: () => void }) {
   return (
     <header className="glass h-12 shrink-0 flex items-center gap-2.5 px-3 z-40">
       {/* Left: Logo + editable title + compact Raw -> Final badge */}
-      <a href="/" className="flex items-center gap-2 shrink-0" title="Back to home">
+      <Link to="/" className="flex items-center gap-2 shrink-0" title="Back to home">
         <img src="/icon.svg" alt="ZeroCut" className="w-6 h-6" />
         <span className="font-display font-bold text-sm hidden sm:inline">
           Zero<span className="text-accent">Cut</span>
         </span>
-      </a>
+      </Link>
       <div className="h-5 w-px bg-line shrink-0" />
       <input
         value={s.name}

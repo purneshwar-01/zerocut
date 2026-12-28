@@ -42,6 +42,7 @@ export default function StudioPlayer() {
     togglePlay,
     togglePreviewCuts,
     setSettings,
+    setBrollMediaStatus,
     setSelectedMotionId,
     updateMotionGraphic,
     setActiveStep,
@@ -271,12 +272,14 @@ export default function StudioPlayer() {
     [s.previewCuts, outputTime, s.settings, s.aiBlueprint?.hook_text]
   );
 
-  const activeBroll = useMemo(
+  const nearbyBrolls = useMemo(
     () =>
-      s.previewCuts
-        ? s.brollClips.find((b) => s.currentTime >= b.start && s.currentTime <= b.end) ?? null
-        : null,
-    [s.previewCuts, s.brollClips, s.currentTime]
+      s.previewCuts && s.brollEnabled
+        ? s.brollClips.filter(
+            (b) => s.currentTime >= b.start - 4.0 && s.currentTime <= b.end + 0.5
+          )
+        : [],
+    [s.previewCuts, s.brollEnabled, s.brollClips, s.currentTime]
   );
 
   const jump = (dir: 1 | -1) => {
@@ -614,14 +617,17 @@ export default function StudioPlayer() {
             playsInline
           />
 
-          {/* Active B-Roll Cutaway / Floating Card (muted, captions sit ON TOP) */}
-          {activeBroll && (
+          {/* Preloaded B-Roll Video Pool (active + upcoming within 4s; captions sit ON TOP) */}
+          {nearbyBrolls.map((clip) => (
             <BrollPreviewLayer
-              clip={activeBroll}
+              key={clip.id}
+              clip={clip}
               currentTime={s.currentTime}
               playing={s.playing}
+              isVertical={effectiveRatio === "9:16"}
+              onStatus={(status) => setBrollMediaStatus(clip.id, status)}
             />
-          )}
+          ))}
 
           {/* Flashing skip feedback pill */}
           {skipFlashLabel && (
@@ -822,45 +828,57 @@ function BrollPreviewLayer({
   clip,
   currentTime,
   playing,
+  isVertical,
+  onStatus,
 }: {
   clip: BrollClip;
   currentTime: number;
   playing: boolean;
+  isVertical: boolean;
+  onStatus: (status: "loading" | "ready" | "error") => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const isActive = currentTime >= clip.start && currentTime <= clip.end;
   const localTime = Math.max(0, currentTime - clip.start);
   const dur = Math.max(0.5, clip.end - clip.start);
-  const imgScale = 1 + Math.min(1, localTime / dur) * 0.07;
+  const progress = Math.max(0, Math.min(1, localTime / dur));
+  const kenBurns = 1 + progress * 0.06;
+  const fadeIn = Math.min(1, localTime / 0.25);
+  const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.25);
+  const alpha = isActive ? Math.max(0, Math.min(1, fadeIn * fadeOut)) : 0;
+  const mode = clip.displayMode ?? (clip.layout === "card" ? "pip" : "fullscreen");
 
   useEffect(() => {
     const v = ref.current;
     if (!v || clip.mediaType !== "video") return;
     const sync = () => {
       const vDur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
-      const target = vDur > 0 ? localTime % vDur : localTime;
-      if (Math.abs(v.currentTime - target) > (playing ? 0.22 : 0.04)) {
+      const target = isActive ? (vDur > 0 ? localTime % vDur : localTime) : 0;
+      if (Math.abs(v.currentTime - target) > (playing && isActive ? 0.25 : 0.05)) {
         try {
           v.currentTime = target;
         } catch {
           /* ignore seek error before metadata */
         }
       }
-      if (playing && v.paused) void v.play().catch(() => undefined);
-      if (!playing && !v.paused) v.pause();
+      if (playing && isActive && v.paused) void v.play().catch(() => undefined);
+      if ((!playing || !isActive) && !v.paused) v.pause();
     };
     if (v.readyState >= 1) sync();
     else v.addEventListener("loadedmetadata", sync, { once: true });
     return () => v.removeEventListener("loadedmetadata", sync);
-  }, [clip.id, clip.mediaType, localTime, playing]);
+  }, [clip.id, clip.mediaType, localTime, isActive, playing]);
 
   const inner =
     clip.mediaType === "image" ? (
       <img
         crossOrigin="anonymous"
         src={clip.url}
-        alt={clip.query || "B-roll"}
+        alt={clip.keyword || clip.query || "B-roll"}
+        onLoad={() => onStatus("ready")}
+        onError={() => onStatus("error")}
         className="w-full h-full object-cover pointer-events-none"
-        style={{ transform: `scale(${imgScale})` }}
+        style={{ transform: `scale(${kenBurns})` }}
       />
     ) : (
       <video
@@ -870,22 +888,57 @@ function BrollPreviewLayer({
         muted
         playsInline
         loop
+        preload="auto"
+        onLoadedData={() => onStatus("ready")}
+        onError={() => onStatus("error")}
         className="w-full h-full object-cover pointer-events-none"
+        style={{ transform: `scale(${kenBurns})` }}
       />
     );
 
-  if (clip.layout === "card") {
+  // Keep upcoming clips mounted & preloading silently with opacity 0
+  if (!isActive) {
     return (
+      <div className="absolute inset-0 pointer-events-none opacity-0 overflow-hidden" aria-hidden="true">
+        {inner}
+      </div>
+    );
+  }
+
+  if (mode === "split") {
+    return isVertical ? (
       <div
-        className="absolute left-1/2 -translate-x-1/2 w-[74%] max-h-[42%] aspect-video rounded-xl overflow-hidden border-2 border-ink pointer-events-none"
-        style={{ top: "10%", boxShadow: "4px 4px 0 0 #171410" }}
+        className="absolute inset-x-0 top-0 h-1/2 overflow-hidden border-b-2 border-cream pointer-events-none"
+        style={{ opacity: alpha }}
+      >
+        {inner}
+      </div>
+    ) : (
+      <div
+        className="absolute inset-y-0 right-0 w-1/2 overflow-hidden border-l-2 border-cream pointer-events-none"
+        style={{ opacity: alpha }}
       >
         {inner}
       </div>
     );
   }
 
-  return <div className="absolute inset-0 overflow-hidden pointer-events-none">{inner}</div>;
+  if (mode === "pip") {
+    return (
+      <div
+        className="absolute right-[3.5%] top-[4%] w-[38%] max-h-[34%] aspect-video rounded-xl overflow-hidden border-2 border-cream pointer-events-none"
+        style={{ opacity: alpha, boxShadow: "0 8px 24px rgba(0,0,0,0.5)" }}
+      >
+        {inner}
+      </div>
+    );
+  }
+
+  return (
+    <div className="absolute inset-0 overflow-hidden pointer-events-none" style={{ opacity: alpha }}>
+      {inner}
+    </div>
+  );
 }
 
 function SafeZoneOverlay({ ratio }: { ratio: "original" | "9:16" | "1:1" | "16:9" }) {

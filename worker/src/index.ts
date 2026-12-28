@@ -3010,7 +3010,10 @@ app.get("/api/broll/search", auth, async (c) => {
 
   type StockOut = {
     id: string;
+    keyword: string;
+    provider: "pexels" | "pixabay";
     thumbnail: string;
+    thumbnailUrl: string;
     videoUrl: string;
     width: number;
     height: number;
@@ -3019,7 +3022,9 @@ app.get("/api/broll/search", auth, async (c) => {
   };
 
   let items: StockOut[] = [];
-  let source = "pexels";
+  let source: "pexels" | "pixabay" = "pexels";
+  const reqOrigin = new URL(c.req.url).origin;
+  const wrapMedia = (rawUrl: string) => `${reqOrigin}/api/broll/media?url=${encodeURIComponent(rawUrl)}`;
 
   // Tier 1: Pexels
   if (pexelsKey) {
@@ -3031,13 +3036,16 @@ app.get("/api/broll/search", auth, async (c) => {
       if (res.ok) {
         const data = (await res.json()) as { videos?: PexelsVideoEntry[] };
         items = (data.videos ?? [])
-          .map((v) => {
+          .map((v): StockOut | null => {
             const best = pickBestPexelsMp4(v.video_files);
             if (!best?.link || !v.image) return null;
             return {
               id: String(v.id ?? best.id ?? ""),
+              keyword: qRaw,
+              provider: "pexels",
               thumbnail: v.image,
-              videoUrl: best.link,
+              thumbnailUrl: v.image,
+              videoUrl: wrapMedia(best.link),
               width: best.width ?? v.width ?? 0,
               height: best.height ?? v.height ?? 0,
               duration: typeof v.duration === "number" ? v.duration : 0,
@@ -3063,20 +3071,24 @@ app.get("/api/broll/search", auth, async (c) => {
       if (res.ok) {
         const data = (await res.json()) as { hits?: PixabayVideoHit[] };
         items = (data.hits ?? [])
-          .map((h) => {
+          .map((h): StockOut | null => {
             const variant = h.videos?.medium?.url ? h.videos.medium : h.videos?.small?.url ? h.videos.small : h.videos?.tiny;
-            if (!variant?.url || !h.id) return null;
+            if (!variant?.url || !h.id || !variant.url.startsWith("https://")) return null;
+            const thumb = variant.thumbnail || h.videos?.small?.thumbnail || "";
             return {
               id: `pxb-${h.id}`,
-              thumbnail: variant.thumbnail || h.videos?.small?.thumbnail || "",
-              videoUrl: variant.url,
+              keyword: qRaw,
+              provider: "pixabay",
+              thumbnail: thumb,
+              thumbnailUrl: thumb,
+              videoUrl: wrapMedia(variant.url),
               width: variant.width ?? 0,
               height: variant.height ?? 0,
               duration: typeof h.duration === "number" ? h.duration : 0,
               author: h.user?.trim() || "Pixabay creator",
             };
           })
-          .filter((item): item is StockOut => item !== null && item.videoUrl.startsWith("https://"));
+          .filter((item): item is StockOut => item !== null && item.id.length > 0);
       } else {
         const detail = await readSafeErrorBody(res);
         console.warn(JSON.stringify({ event: "provider_error", provider: "pixabay", status: res.status, detail }));
@@ -3107,7 +3119,21 @@ app.get("/api/broll/search", auth, async (c) => {
   });
 });
 
-/* ---------- GET /api/broll/media — CORS-safe Pexels/Vimeo/Pixabay media streaming proxy ---------- */
+/* ---------- GET /api/broll/media — CORS-safe Pexels/Vimeo/Pixabay Range streaming proxy ---------- */
+app.options("/api/broll/media", () => {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Headers": "Range, Content-Type",
+      "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+      "Access-Control-Max-Age": "86400",
+    },
+  });
+});
+
 app.get("/api/broll/media", async (c) => {
   const raw = (c.req.query("url") ?? "").trim();
   if (!raw || raw.length > 2048) {
@@ -3137,7 +3163,7 @@ app.get("/api/broll/media", async (c) => {
 
   let res: Response;
   try {
-    res = await fetch(target.toString(), { headers: upstreamHeaders });
+    res = await fetch(target.toString(), { headers: upstreamHeaders, redirect: "follow" });
   } catch {
     return c.json({ ok: false, error: "upstream_error", message: "Could not fetch B-roll media." }, 502);
   }
@@ -3153,10 +3179,13 @@ app.get("/api/broll/media", async (c) => {
   const contentLength = res.headers.get("Content-Length");
   if (contentLength) outHeaders.set("Content-Length", contentLength);
   outHeaders.set("Accept-Ranges", res.headers.get("Accept-Ranges") || "bytes");
+  outHeaders.set("Access-Control-Allow-Origin", "*");
+  outHeaders.set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges");
+  outHeaders.set("Cross-Origin-Resource-Policy", "cross-origin");
   outHeaders.set("Cache-Control", "public, max-age=86400");
 
   return new Response(res.body, {
-    status: res.status,
+    status: res.status === 206 ? 206 : 200,
     headers: outHeaders,
   });
 });

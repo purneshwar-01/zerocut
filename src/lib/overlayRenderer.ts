@@ -376,6 +376,11 @@ function drawMediaCover(
   ctx.restore();
 }
 
+function resolveBrollDisplayMode(clip: BrollClip): "fullscreen" | "split" | "pip" {
+  if (clip.displayMode) return clip.displayMode;
+  return clip.layout === "card" ? "pip" : "fullscreen";
+}
+
 function drawBrollOverlay(
   ctx: CanvasRenderingContext2D,
   outW: number,
@@ -385,43 +390,74 @@ function drawBrollOverlay(
   const { clip, media, localTime } = active;
   const dur = Math.max(0.5, clip.end - clip.start);
   const progress = Math.max(0, Math.min(1, localTime / dur));
-  const imgZoom = clip.mediaType === "image" ? 1 + progress * 0.07 : 1;
+  const mode = resolveBrollDisplayMode(clip);
+  const fadeIn = Math.min(1, localTime / 0.25);
+  const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.25);
+  const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
+  const kenBurns = 1 + progress * 0.06;
 
-  if (clip.layout === "card") {
-    let cardW = Math.round(outW * 0.74);
+  if (mode === "split") {
+    const isVertical = outH > outW;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (isVertical) {
+      // Top half B-roll / bottom half speaker with crisp 2px divider
+      const splitH = Math.round(outH / 2);
+      drawMediaCover(ctx, media, 0, 0, outW, splitH, kenBurns);
+      ctx.fillStyle = "#faf7ee";
+      ctx.fillRect(0, splitH - 1, outW, 2);
+    } else {
+      // Left half speaker / right half B-roll with crisp 2px divider
+      const splitW = Math.round(outW / 2);
+      drawMediaCover(ctx, media, splitW, 0, outW - splitW, outH, kenBurns);
+      ctx.fillStyle = "#faf7ee";
+      ctx.fillRect(splitW - 1, 0, 2, outH);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (mode === "pip") {
+    let cardW = Math.round(outW * 0.38);
     let cardH = Math.round((cardW * 9) / 16);
-    const maxCardH = Math.round(outH * 0.42);
+    const maxCardH = Math.round(outH * 0.34);
     if (cardH > maxCardH) {
       cardH = maxCardH;
       cardW = Math.round((cardH * 16) / 9);
     }
-    const cardX = Math.round((outW - cardW) / 2);
-    const cardY = Math.round(outH * 0.1);
-    const radius = Math.max(10, Math.round(Math.min(cardW, cardH) * 0.06));
+    const margin = Math.max(12, Math.round(Math.min(outW, outH) * 0.035));
+    const cardX = outW - cardW - margin;
+    const cardY = margin;
+    const radius = Math.max(8, Math.round(Math.min(cardW, cardH) * 0.08));
 
     ctx.save();
-    // Hard Paper & Ink offset shadow
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = "rgba(0, 0, 0, 0.5)";
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
     ctx.fillStyle = "#171410";
-    roundRectPath(ctx, cardX + 4, cardY + 4, cardW, cardH, radius);
+    roundRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.fill();
+    ctx.shadowBlur = 0;
 
     ctx.save();
     roundRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.clip();
-    drawMediaCover(ctx, media, cardX, cardY, cardW, cardH, imgZoom);
+    drawMediaCover(ctx, media, cardX, cardY, cardW, cardH, kenBurns);
     ctx.restore();
 
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = "#171410";
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#faf7ee";
     roundRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.stroke();
     ctx.restore();
     return;
   }
 
-  // Full-screen B-roll cutaway
+  // Full-screen B-roll cutaway with subtle Ken Burns slow zoom + 0.25s fade-in/out
   ctx.save();
-  drawMediaCover(ctx, media, 0, 0, outW, outH, imgZoom);
+  ctx.globalAlpha = alpha;
+  drawMediaCover(ctx, media, 0, 0, outW, outH, kenBurns);
   ctx.restore();
 }
 

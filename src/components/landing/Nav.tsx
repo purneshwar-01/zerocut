@@ -4,7 +4,7 @@ import AuthButton from "@/components/AuthButton";
 import { useAuth } from "@/lib/auth";
 
 export default function Nav() {
-  const { user } = useAuth();
+  const { user, configured, signInWithGoogle } = useAuth();
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
     const fn = () => setScrolled(window.scrollY > 12);
@@ -33,9 +33,19 @@ export default function Nav() {
           <a href="#faq" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">FAQ</a>
         </div>
         <div className="flex items-center gap-3">
-          <Link to="/studio" className="btn btn-primary text-sm px-5 py-2.5">
-            Open Studio
-          </Link>
+          {user || !configured ? (
+            <Link to="/studio" className="btn btn-primary text-sm px-5 py-2.5">
+              Open Studio →
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle("/studio")}
+              className="btn btn-primary text-sm px-5 py-2.5"
+            >
+              Open Studio →
+            </button>
+          )}
           {/* Signed-in circular avatar sits cleanly to the RIGHT of Open Studio */}
           {user && <AuthButton variant="light" />}
         </div>

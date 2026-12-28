@@ -3,7 +3,7 @@
    STRICTLY bypasses /api/*, *.supabase.co, and non-GET requests so Auth & AI
    never receive stale or broken responses. */
 
-const CACHE_NAME = "zerocut-shell-v1";
+const CACHE_NAME = "zerocut-shell-v2";
 const CORE_SHELL = ["/", "/studio", "/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
