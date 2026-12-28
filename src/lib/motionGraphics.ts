@@ -282,8 +282,11 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxW: number, max
   return lines;
 }
 
-/** Compute responsive placement box for any motion graphic in 9:16 or 16:9. */
-export function getMotionGraphicRect(
+/**
+ * Single source-of-truth placement box for any motion graphic in 9:16 or 16:9.
+ * Used identically by BOTH the Canvas renderer AND StudioPlayer pointer hit-testing.
+ */
+export function getMotionGraphicBounds(
   item: MotionGraphicItem,
   outW: number,
   outH: number
@@ -722,6 +725,9 @@ function drawMotionItem(
   ctx.restore();
 }
 
+/** Backwards-compatible alias for getMotionGraphicBounds. */
+export const getMotionGraphicRect = getMotionGraphicBounds;
+
 /**
  * Single shared Canvas entry point for BOTH live preview (StudioPlayer + gallery)
  * and WebCodecs MP4 export. Pass `selectedId` ONLY in interactive preview.
@@ -738,7 +744,7 @@ export function renderMotionGraphicsOnCanvas(
   for (let i = 0; i < motionGraphics.length; i++) {
     const item = motionGraphics[i];
     if (currentTime < item.start || currentTime > item.end) continue;
-    const rect = getMotionGraphicRect(item, width, height);
+    const rect = getMotionGraphicBounds(item, width, height);
     drawMotionItem(
       ctx,
       item,

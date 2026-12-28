@@ -1,7 +1,7 @@
 /* Real audio analysis: decode + RMS windows + silence detection + B-Roll mode.
    Everything runs locally in the browser. No uploads, ever. */
 
-import type { AudioAnalysis, BRollDetection, Cut, Settings } from "./types";
+import type { AIWordTimestamp, AudioAnalysis, BRollDetection, Cut, Settings } from "./types";
 import { uid } from "./types";
 
 export const MIN_CROSSFADE_MS = 5;
@@ -60,7 +60,8 @@ export interface AnalyzeResult extends AudioAnalysis {
 export async function analyzeAudio(
   file: Blob,
   settings: Settings,
-  onProgress?: (pct: number, stage: string) => void
+  onProgress?: (pct: number, stage: string) => void,
+  options?: DetectSilenceOptions
 ): Promise<AnalyzeResult> {
   onProgress?.(5, "Reading file…");
   const buffer = await decodeAudio(file);
@@ -102,7 +103,7 @@ export async function analyzeAudio(
   }
 
   onProgress?.(95, "Detecting silences…");
-  const rawCuts = detectSilence(rms, windowMs, duration, settings);
+  const rawCuts = detectSilence(rms, windowMs, duration, settings, options);
   const bRoll = detectSilentBRoll(rms, windowMs, duration, rawCuts, settings);
 
   // If Silent / B-Roll mode triggers, avoid auto-deleting the entire clip.
@@ -122,37 +123,112 @@ export async function analyzeAudio(
   };
 }
 
+export interface DetectSilenceOptions {
+  words?: AIWordTimestamp[];
+  padMs?: number;
+  shieldPadSec?: number;
+  minCutSec?: number;
+}
+
 /**
- * Detect silence ranges from an RMS series. Recomputed live when sliders move.
- * FIXED sensitivity polarity:
- *   - sensitivity = 10 -> HIGHEST threshold (0.28 * speechP90) -> MOST aggressive cutting
- *   - sensitivity = 1  -> LOWEST threshold  (0.03 * speechP90) -> LEAST aggressive cutting
- * Applies exact millisecond audio padding and attaches 5–10ms micro-crossfade metadata.
+ * Hard Transcript Speech-Shield:
+ * Subtracts merged protected speech intervals [word.start - shieldPadSec, word.end + shieldPadSec]
+ * from every candidate silence cut so NO silence cut can ever clip a spoken word.
+ * Enforces minCutSec AFTER subtraction so choppy fragments are dropped cleanly.
+ */
+export function shieldCutsFromWords(
+  cuts: Cut[],
+  words: AIWordTimestamp[],
+  shieldPadSec = 0.24,
+  minCutSec = 0.55
+): Cut[] {
+  if (cuts.length === 0 || words.length === 0) return cuts;
+
+  // Build merged protected speech intervals
+  const rawSpans = words
+    .map((w) => ({
+      start: Math.max(0, w.start - shieldPadSec),
+      end: Math.max(w.start, w.end) + shieldPadSec,
+    }))
+    .sort((a, b) => a.start - b.start);
+
+  const shielded: Array<{ start: number; end: number }> = [];
+  for (const sp of rawSpans) {
+    const prev = shielded[shielded.length - 1];
+    if (prev && sp.start <= prev.end) {
+      prev.end = Math.max(prev.end, sp.end);
+    } else {
+      shielded.push({ start: sp.start, end: sp.end });
+    }
+  }
+
+  const out: Cut[] = [];
+  for (const cut of cuts) {
+    let cursor = cut.start;
+    for (const sp of shielded) {
+      if (sp.end <= cursor) continue;
+      if (sp.start >= cut.end) break;
+      if (sp.start > cursor) {
+        const segEnd = sp.start;
+        if (segEnd - cursor >= minCutSec) {
+          out.push({ ...cut, id: uid(), start: cursor, end: segEnd });
+        }
+      }
+      cursor = Math.max(cursor, sp.end);
+      if (cursor >= cut.end) break;
+    }
+    if (cut.end - cursor >= minCutSec) {
+      out.push({ ...cut, id: uid(), start: cursor, end: cut.end });
+    }
+  }
+  return out;
+}
+
+/**
+ * Detect silence ranges from an RMS series using a rolling 10th-percentile local
+ * noise-floor estimator so noisy hall/event interviews stay surgical instead of choppy.
+ * Sensitivity polarity:
+ *   - sensitivity = 10 -> HIGHEST threshold -> MOST aggressive cutting
+ *   - sensitivity = 1  -> LOWEST threshold  -> LEAST aggressive cutting
  */
 export function detectSilence(
   rms: Float32Array,
   windowMs: number,
   duration: number,
-  settings: Settings
+  settings: Settings,
+  options?: DetectSilenceOptions
 ): Cut[] {
   if (rms.length === 0 || duration <= 0) return [];
   const sorted = Float32Array.from(rms).sort();
   const speechP90 = percentile(sorted, 0.9);
-  const noiseFloor = percentile(sorted, 0.1);
 
   // Higher sensitivity => higher threshold => more windows classified as silence (more aggressive).
   const clampedSens = Math.max(1, Math.min(10, settings.sensitivity));
   const factor = 0.03 + (clampedSens - 1) * (0.25 / 9);
-  const thr = Math.max(speechP90 * factor, noiseFloor * 1.8, 1e-4);
+  const globalThr = speechP90 * factor;
 
   const n = rms.length;
+  // Rolling local 10th-percentile noise floor (±12s) in 1s coarse blocks
+  const blockWins = Math.max(1, Math.round(1000 / Math.max(1, windowMs)));
+  const nBlocks = Math.ceil(n / blockWins);
+  const localP10 = new Float32Array(nBlocks);
+  for (let b = 0; b < nBlocks; b++) {
+    const s = Math.max(0, (b - 12) * blockWins);
+    const e = Math.min(n, (b + 13) * blockWins);
+    const slice = Float32Array.from(rms.subarray(s, e)).sort();
+    localP10[b] = percentile(slice, 0.1);
+  }
+
+  const minSilenceSec = Math.max(0.2, settings.minSilenceMs / 1000);
   const minSilenceWin = Math.max(1, Math.round(settings.minSilenceMs / windowMs));
-  const padSec = Math.max(0, settings.paddingMs / 1000);
+  const padSec = Math.max(0, (options?.padMs ?? settings.paddingMs) / 1000);
   const crossfadeMs = clampCrossfadeMs(settings.crossfadeMs);
 
-  const cuts: Cut[] = [];
+  const rawCuts: Cut[] = [];
   let runStart = -1;
   for (let i = 0; i < n; i++) {
+    const blockFloor = localP10[Math.min(nBlocks - 1, Math.floor(i / blockWins))];
+    const thr = Math.max(globalThr, blockFloor * 1.45, 1e-4);
     const silent = rms[i] < thr;
     if (silent && runStart < 0) runStart = i;
     if ((!silent || i === n - 1) && runStart >= 0) {
@@ -161,8 +237,8 @@ export function detectSilence(
       if (len >= minSilenceWin) {
         const start = Math.max(0, runStart * (windowMs / 1000) + padSec);
         const end = Math.min(duration, runEnd * (windowMs / 1000) - padSec);
-        if (end - start > 0.08) {
-          cuts.push({
+        if (end - start >= Math.max(0.15, options?.minCutSec ?? minSilenceSec * 0.55)) {
+          rawCuts.push({
             id: uid(),
             start,
             end,
@@ -175,7 +251,16 @@ export function detectSilence(
       runStart = -1;
     }
   }
-  return cuts;
+
+  if (options?.words && options.words.length > 0) {
+    return shieldCutsFromWords(
+      rawCuts,
+      options.words,
+      options.shieldPadSec ?? 0.24,
+      options.minCutSec ?? minSilenceSec
+    );
+  }
+  return rawCuts;
 }
 
 /**

@@ -259,30 +259,48 @@ async function extractAudioTelemetry(file: File): Promise<{
     }
     pickedPeaks.sort((a, b) => a.time - b.time);
 
-    // 2) Silence gaps over 50ms RMS windows (>= 0.45s below adaptive threshold)
+    // 2) Silence gaps over 50ms speech-band RMS windows (>= 0.45s below rolling noise floor)
+    // Light 1st-order 150 Hz high-pass suppresses hall/AC rumble so noise-floor stays accurate.
     const silWinSec = 0.05;
     const silWinSamples = Math.max(1, Math.round(sr * silWinSec));
     const nSilWins = Math.ceil(len / silWinSamples);
     const silRms = new Float32Array(nSilWins);
+    const hpRc = 1 / (2 * Math.PI * 150);
+    const hpAlpha = hpRc / (hpRc + 1 / sr);
+    let hpPrevX = mono[0] ?? 0;
+    let hpPrevY = 0;
     for (let w = 0; w < nSilWins; w++) {
       const s = w * silWinSamples;
       const e = Math.min(len, s + silWinSamples);
       let sum = 0;
       for (let i = s; i < e; i++) {
-        const v = mono[i];
-        sum += v * v;
+        const x = mono[i];
+        const y = hpAlpha * (hpPrevY + x - hpPrevX);
+        hpPrevX = x;
+        hpPrevY = y;
+        sum += y * y;
       }
       silRms[w] = Math.sqrt(sum / Math.max(1, e - s));
     }
 
     const sortedSilRms = Float32Array.from(silRms).sort();
-    const p10 = percentile(sortedSilRms, 0.1);
     const p90 = percentile(sortedSilRms, 0.9);
-    const silenceThreshold = Math.max(0.008, p10 * 1.4, p90 * 0.14);
+    // Rolling 10th-percentile noise floor (±12s) computed on 1s blocks for O(n) speed
+    const blockWins = Math.max(1, Math.round(1 / silWinSec));
+    const nBlocks = Math.ceil(nSilWins / blockWins);
+    const localP10 = new Float32Array(nBlocks);
+    for (let b = 0; b < nBlocks; b++) {
+      const s = Math.max(0, (b - 12) * blockWins);
+      const e = Math.min(nSilWins, (b + 13) * blockWins);
+      const slice = Float32Array.from(silRms.subarray(s, e)).sort();
+      localP10[b] = percentile(slice, 0.1);
+    }
 
     const silenceGaps: TelemetrySilenceGap[] = [];
     let gapStart: number | null = null;
     for (let w = 0; w < nSilWins; w++) {
+      const blockFloor = localP10[Math.min(nBlocks - 1, Math.floor(w / blockWins))];
+      const silenceThreshold = Math.max(0.006, blockFloor * 1.45, p90 * 0.1);
       const quiet = silRms[w] < silenceThreshold;
       if (quiet && gapStart === null) {
         gapStart = w * silWinSec;

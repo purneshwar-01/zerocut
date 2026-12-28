@@ -68,7 +68,9 @@ export async function extractAudioForAI(
   }
 
   onProgress?.(45, "Resampling to 16 kHz mono…");
-  const samples = await resampleTo16kMono(decoded);
+  const rawSamples = await resampleTo16kMono(decoded);
+  onProgress?.(68, "Balancing quiet speech & cutting rumble…");
+  const samples = preprocessNoisySpeech(rawSamples, TARGET_SAMPLE_RATE);
 
   // Check if 16-bit PCM WAV fits under 15 MB (~7.8 min at 16 kHz mono).
   const wav16Size = 44 + samples.length * 2;
@@ -162,7 +164,9 @@ export async function extractAudioChunksForAI(
   }
 
   onProgress?.(40, "Resampling to 16 kHz mono…");
-  const samples = await resampleTo16kMono(decoded);
+  const rawSamples = await resampleTo16kMono(decoded);
+  onProgress?.(65, "Balancing quiet speech & cutting rumble…");
+  const samples = preprocessNoisySpeech(rawSamples, TARGET_SAMPLE_RATE);
   const safeChunkSec = Math.max(30, Math.min(150, chunkSeconds));
   const chunkLen = Math.round(safeChunkSec * TARGET_SAMPLE_RATE);
   const total = Math.max(1, Math.ceil(samples.length / chunkLen));
@@ -214,6 +218,88 @@ async function resampleTo16kMono(buffer: AudioBuffer): Promise<Float32Array> {
     for (let c = 0; c < chans; c++) sum += data[c][idx];
     out[i] = sum / chans;
   }
+  return out;
+}
+
+/**
+ * Noisy-audio pre-processing before STT:
+ * 1) 1st-order 80 Hz high-pass filter cuts hall rumble / wind
+ * 2) 400 ms RMS windowed soft-AGC (max +14 dB on quiet speech above noise floor)
+ * 3) Soft tanh limiter at 0.92 so sudden loud peaks never clip
+ */
+export function preprocessNoisySpeech(input: Float32Array, sampleRate: number): Float32Array {
+  const n = input.length;
+  if (n === 0 || sampleRate <= 0) return input;
+
+  // 1) 1st-order 80 Hz high-pass filter
+  const out = new Float32Array(n);
+  const rc = 1 / (2 * Math.PI * 80);
+  const dt = 1 / sampleRate;
+  const alpha = rc / (rc + dt);
+  let prevX = input[0];
+  let prevY = 0;
+  for (let i = 0; i < n; i++) {
+    const x = input[i];
+    const y = alpha * (prevY + x - prevX);
+    out[i] = y;
+    prevX = x;
+    prevY = y;
+  }
+
+  // 2) 400 ms RMS envelope for soft-AGC
+  const winLen = Math.max(1, Math.round(sampleRate * 0.4));
+  const nWins = Math.ceil(n / winLen);
+  const winRms = new Float32Array(nWins);
+  for (let w = 0; w < nWins; w++) {
+    const s = w * winLen;
+    const e = Math.min(n, s + winLen);
+    let sum = 0;
+    for (let i = s; i < e; i++) sum += out[i] * out[i];
+    winRms[w] = Math.sqrt(sum / Math.max(1, e - s));
+  }
+
+  const sorted = Float32Array.from(winRms).sort();
+  const noiseFloor = sorted[Math.floor((sorted.length - 1) * 0.1)] || 0;
+  const speechGate = Math.max(0.004, noiseFloor * 1.45);
+  const targetRms = 0.14;
+  const maxGain = Math.pow(10, 14 / 20); // +14 dB (~5.01x)
+
+  // Compute smoothed per-window target gain (fast attack, gentle release)
+  const targetGain = new Float32Array(nWins);
+  let curGain = 1;
+  for (let w = 0; w < nWins; w++) {
+    const rms = winRms[w];
+    let desired = 1;
+    if (rms > speechGate) {
+      desired = Math.min(maxGain, Math.max(0.75, targetRms / rms));
+    }
+    const coeff = desired < curGain ? 0.55 : 0.25;
+    curGain = curGain + (desired - curGain) * coeff;
+    targetGain[w] = curGain;
+  }
+
+  // Apply linearly interpolated window gain + soft limiter at 0.92
+  const knee = 0.7;
+  const limit = 0.92;
+  const headroom = limit - knee;
+  for (let w = 0; w < nWins; w++) {
+    const s = w * winLen;
+    const e = Math.min(n, s + winLen);
+    const g0 = w === 0 ? targetGain[0] : targetGain[w - 1];
+    const g1 = targetGain[w];
+    const span = Math.max(1, e - s);
+    for (let i = s; i < e; i++) {
+      const t = (i - s) / span;
+      let v = out[i] * (g0 + (g1 - g0) * t);
+      const av = Math.abs(v);
+      if (av > knee) {
+        const compressed = knee + headroom * Math.tanh((av - knee) / headroom);
+        v = v < 0 ? -compressed : compressed;
+      }
+      out[i] = v;
+    }
+  }
+
   return out;
 }
 

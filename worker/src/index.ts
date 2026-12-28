@@ -1832,6 +1832,80 @@ async function runMasterLLMChain(
   throw new Error(reasons.join(" | ") || "all_providers_failed");
 }
 
+const WHISPER_PHANTOM_PHRASES: string[][] = [
+  ["thank", "you", "for", "watching"],
+  ["thanks", "for", "watching"],
+  ["please", "subscribe"],
+  ["thank", "you"],
+  ["subtitles", "by"],
+  ["amara", "org"],
+  ["amaraorg"],
+  ["mbc"],
+];
+
+function normToken(w: string): string {
+  return w.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Strip phantom Whisper hallucinations ONLY at isolated chunk edges (<=2.5s start/end
+ * with >0.6s gap to neighbor speech) or completely inside a detected low-energy silence gap.
+ * Preserves real conversational "thank you" spoken mid-sentence.
+ */
+function stripWhisperHallucinations(
+  words: WhisperWord[],
+  silenceGaps: Array<{ start: number; end: number }>,
+  durationSec: number
+): WhisperWord[] {
+  if (words.length === 0) return words;
+  const normalized = words.map((w) => normToken(w.word));
+  const drop = new Uint8Array(words.length);
+  const safeDur = Math.max(durationSec, words[words.length - 1]?.end ?? 0);
+
+  for (let i = 0; i < words.length; i++) {
+    if (drop[i]) continue;
+    for (const phrase of WHISPER_PHANTOM_PHRASES) {
+      const len = phrase.length;
+      if (i + len > words.length) continue;
+      let match = true;
+      for (let k = 0; k < len; k++) {
+        if (normalized[i + k] !== phrase[k]) {
+          match = false;
+          break;
+        }
+      }
+      if (!match) continue;
+
+      const start = words[i].start;
+      const end = words[i + len - 1].end;
+      const prevEnd = i > 0 ? words[i - 1].end : -Infinity;
+      const nextStart = i + len < words.length ? words[i + len].start : Infinity;
+
+      const nearStartIsolated =
+        start <= 2.5 && (i === 0 || start - prevEnd > 0.6) && (nextStart - end > 0.6 || i + len === words.length);
+      const nearEndIsolated =
+        safeDur > 0 &&
+        end >= Math.max(0, safeDur - 2.5) &&
+        (i === 0 || start - prevEnd > 0.6) &&
+        (i + len === words.length || nextStart - end > 0.6);
+      const insideSilenceGap = silenceGaps.some(
+        (g) => g.start - 0.15 <= start && end <= g.end + 0.15
+      );
+
+      if (nearStartIsolated || nearEndIsolated || insideSilenceGap) {
+        for (let k = 0; k < len; k++) drop[i + k] = 1;
+        i += len - 1;
+        break;
+      }
+    }
+  }
+
+  let removed = 0;
+  for (let i = 0; i < drop.length; i++) if (drop[i]) removed++;
+  if (removed === 0) return words;
+  return words.filter((_, idx) => !drop[idx]);
+}
+
 const MAX_CHUNK_AUDIO_BYTES = 6 * 1024 * 1024; // 6 MB max per chunk
 
 /* ---------- POST /api/transcribe-chunk (protected, NO credit deduction) ---------- */
@@ -1905,17 +1979,23 @@ app.post("/api/transcribe-chunk", auth, async (c) => {
     });
 
     const round3 = (n: number) => Math.round((n + offsetSeconds) * 1000) / 1000;
-    const words = res.words.map((w) => ({
+    const chunkDur = res.duration || (res.words[res.words.length - 1]?.end ?? 0);
+    const localFiltered = stripWhisperHallucinations(res.words, [], chunkDur);
+    const filteredWords = localFiltered.map((w) => ({
       word: w.word,
       start: round3(w.start),
       end: round3(Math.max(w.start, w.end)),
     }));
+    const cleanText =
+      localFiltered.length === res.words.length
+        ? res.text
+        : filteredWords.map((w) => w.word).join(" ");
 
     return c.json({
       ok: true,
-      text: res.text,
+      text: cleanText,
       language: res.language ?? legacyLanguage ?? "auto",
-      words,
+      words: filteredWords,
       sttProvider: res.sttProvider,
       duration: res.duration,
     });
@@ -2174,8 +2254,21 @@ app.post("/api/ai/analyze", auth, async (c) => {
         legacyLanguage: captionLangRaw === null ? legacyLanguage : undefined,
       });
     }
-    lastWhisper = whisper;
     audioSec = whisper.duration || safeDurationHint || telemetry?.duration || 0;
+    const cleanWords = stripWhisperHallucinations(
+      whisper.words,
+      telemetry?.silenceGaps ?? [],
+      audioSec
+    );
+    if (cleanWords.length !== whisper.words.length) {
+      whisper = {
+        ...whisper,
+        words: cleanWords,
+        text: cleanWords.map((w) => w.word).join(" "),
+        segments: buildSegmentsFromWords(cleanWords),
+      };
+    }
+    lastWhisper = whisper;
     const videoFormat: VideoFormat = audioSec > 120 ? "long" : "short";
     currentStage = "llm";
     usedProvider = `${whisper.sttProvider}+llm`;

@@ -21,7 +21,7 @@ import {
   renderCaptionTemplateOnCanvas,
   resolveActiveCaption,
 } from "@/lib/overlayRenderer";
-import { getMotionGraphicRect, renderMotionGraphicsOnCanvas } from "@/lib/motionGraphics";
+import { getMotionGraphicBounds, renderMotionGraphicsOnCanvas } from "@/lib/motionGraphics";
 import { playPreviewSfx } from "@/lib/audioStudio";
 
 export default function StudioPlayer() {
@@ -45,8 +45,10 @@ export default function StudioPlayer() {
   const lastUpdate = useRef(0);
   const lastZoomIdxRef = useRef<number>(-1);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dragStateRef = useRef<{ type: "motion"; id: string } | { type: "caption" } | null>(null);
+  const dragStateRef = useRef<{ type: "motion"; id: string; moved: boolean } | { type: "caption"; moved: boolean } | null>(null);
+  const didDragRef = useRef(false);
   const [dragLabel, setDragLabel] = useState<string | null>(null);
+  const [hoverCursor, setHoverCursor] = useState<"default" | "grab" | "grabbing">("default");
   const [skipFlashLabel, setSkipFlashLabel] = useState<string | null>(null);
   const [naturalDims, setNaturalDims] = useState<{ w: number; h: number }>({ w: 16, h: 9 });
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 });
@@ -349,16 +351,63 @@ export default function StudioPlayer() {
     return () => cancelAnimationFrame(raf);
   }, [s.playing, drawOverlay, videoRef]);
 
+  // Convert client pointer position accurately into logical fitted-canvas coordinates
+  const toCanvasPoint = useCallback(
+    (clientX: number, clientY: number): { x: number; y: number } | null => {
+      const el = overlayCanvasRef.current ?? fittedBoxRef.current;
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return {
+        x: ((clientX - rect.left) / rect.width) * fittedBox.w,
+        y: ((clientY - rect.top) / rect.height) * fittedBox.h,
+      };
+    },
+    [fittedBox.w, fittedBox.h]
+  );
+
+  // Hit-test topmost active motion graphic first using single-source-of-truth bounds (+12px margin)
+  const hitTestOverlay = useCallback(
+    (px: number, py: number): { type: "motion"; id: string } | { type: "caption" } | null => {
+      const MARGIN = 12;
+      if (s.previewCuts) {
+        for (let i = s.motionGraphics.length - 1; i >= 0; i--) {
+          const m = s.motionGraphics[i];
+          if (s.currentTime < m.start || s.currentTime > m.end) continue;
+          const r = getMotionGraphicBounds(m, fittedBox.w, fittedBox.h);
+          if (
+            px >= r.x - MARGIN &&
+            px <= r.x + r.w + MARGIN &&
+            py >= r.y - MARGIN &&
+            py <= r.y + r.h + MARGIN
+          ) {
+            return { type: "motion", id: m.id };
+          }
+        }
+      }
+      if (s.captionsOn && activeCaption) {
+        const anchor = normalizeCaptionPos(s.settings.captionPos);
+        const cx = anchor.x * fittedBox.w;
+        const cy = anchor.y * fittedBox.h;
+        const halfW = fittedBox.w * 0.44;
+        const halfH = Math.max(38, fittedBox.h * 0.13);
+        if (Math.abs(px - cx) <= halfW && Math.abs(py - cy) <= halfH) {
+          return { type: "caption" };
+        }
+      }
+      return null;
+    },
+    [s.previewCuts, s.motionGraphics, s.currentTime, s.captionsOn, s.settings.captionPos, activeCaption, fittedBox.w, fittedBox.h]
+  );
+
   // Interactive pointer hit-testing for dragging BOTH Motion Graphics & Captions on the canvas
   const updateDragAt = useCallback(
     (clientX: number, clientY: number) => {
       const drag = dragStateRef.current;
-      const el = fittedBoxRef.current;
-      if (!drag || !el) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const nx = (clientX - rect.left) / rect.width;
-      const ny = (clientY - rect.top) / rect.height;
+      const pt = toCanvasPoint(clientX, clientY);
+      if (!drag || !pt || fittedBox.w <= 0 || fittedBox.h <= 0) return;
+      const nx = pt.x / fittedBox.w;
+      const ny = pt.y / fittedBox.h;
       if (drag.type === "motion") {
         const cx = Math.max(0.12, Math.min(0.88, nx));
         const cy = Math.max(0.12, Math.min(0.88, ny));
@@ -370,49 +419,28 @@ export default function StudioPlayer() {
         setDragLabel(`Caption ${Math.round(nextPos.x * 100)}% · ${Math.round(nextPos.y * 100)}%`);
       }
     },
-    [setSettings, updateMotionGraphic]
+    [toCanvasPoint, fittedBox.w, fittedBox.h, setSettings, updateMotionGraphic]
   );
 
   const onOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const el = fittedBoxRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    const pt = toCanvasPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    const hit = hitTestOverlay(pt.x, pt.y);
+    if (!hit) return;
 
-    // 1) Check active motion graphics (topmost first)
-    if (s.previewCuts) {
-      for (let i = s.motionGraphics.length - 1; i >= 0; i--) {
-        const m = s.motionGraphics[i];
-        if (s.currentTime < m.start || s.currentTime > m.end) continue;
-        const r = getMotionGraphicRect(m, fittedBox.w, fittedBox.h);
-        if (px >= r.x - 6 && px <= r.x + r.w + 6 && py >= r.y - 6 && py <= r.y + r.h + 6) {
-          e.stopPropagation();
-          e.currentTarget.setPointerCapture(e.pointerId);
-          dragStateRef.current = { type: "motion", id: m.id };
-          setSelectedMotionId(m.id);
-          setActiveStep("motion");
-          updateDragAt(e.clientX, e.clientY);
-          return;
-        }
-      }
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    didDragRef.current = true;
+    if (hit.type === "motion") {
+      dragStateRef.current = { type: "motion", id: hit.id, moved: false };
+      setSelectedMotionId(hit.id);
+      setActiveStep("motion");
+    } else {
+      dragStateRef.current = { type: "caption", moved: false };
     }
-
-    // 2) Check active caption band around captionPos
-    if (s.captionsOn && activeCaption) {
-      const anchor = normalizeCaptionPos(s.settings.captionPos);
-      const cx = anchor.x * fittedBox.w;
-      const cy = anchor.y * fittedBox.h;
-      const halfW = fittedBox.w * 0.44;
-      const halfH = Math.max(36, fittedBox.h * 0.12);
-      if (Math.abs(px - cx) <= halfW && Math.abs(py - cy) <= halfH) {
-        e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        dragStateRef.current = { type: "caption" };
-        updateDragAt(e.clientX, e.clientY);
-        return;
-      }
-    }
+    setHoverCursor("grabbing");
+    updateDragAt(e.clientX, e.clientY);
   };
 
   return (
@@ -497,30 +525,48 @@ export default function StudioPlayer() {
             <div
               onPointerDown={onOverlayPointerDown}
               onPointerMove={(e) => {
-                if (!dragStateRef.current) return;
-                e.stopPropagation();
-                updateDragAt(e.clientX, e.clientY);
+                if (dragStateRef.current) {
+                  e.stopPropagation();
+                  dragStateRef.current.moved = true;
+                  updateDragAt(e.clientX, e.clientY);
+                  return;
+                }
+                const pt = toCanvasPoint(e.clientX, e.clientY);
+                const hit = pt ? hitTestOverlay(pt.x, pt.y) : null;
+                setHoverCursor(hit ? "grab" : "default");
               }}
               onPointerUp={(e) => {
                 if (!dragStateRef.current) return;
                 e.stopPropagation();
-                e.currentTarget.releasePointerCapture(e.pointerId);
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
                 dragStateRef.current = null;
                 setDragLabel(null);
+                setHoverCursor("grab");
+                // Keep didDragRef set briefly so the trailing click never toggles play/pause
+                window.setTimeout(() => {
+                  didDragRef.current = false;
+                }, 0);
               }}
               onPointerCancel={() => {
                 dragStateRef.current = null;
+                didDragRef.current = false;
                 setDragLabel(null);
+                setHoverCursor("default");
+              }}
+              onPointerLeave={() => {
+                if (!dragStateRef.current) setHoverCursor("default");
               }}
               onClick={(e) => {
-                if (dragStateRef.current) {
+                if (didDragRef.current || dragStateRef.current) {
                   e.stopPropagation();
                   return;
                 }
                 togglePlay();
               }}
               className="absolute inset-0 touch-none"
-              style={{ cursor: dragLabel ? "grabbing" : "default" }}
+              style={{ cursor: hoverCursor }}
             />
           )}
 

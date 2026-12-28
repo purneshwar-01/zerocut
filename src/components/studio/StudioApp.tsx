@@ -185,7 +185,12 @@ interface StudioApi {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   loadFile: (f: File) => Promise<void>;
   relinkFile: (f: File) => void;
-  analyze: () => Promise<void>;
+  analyze: (opts?: {
+    words?: AIWordTimestamp[];
+    settingsOverride?: Settings;
+    padMs?: number;
+    minCutSec?: number;
+  }) => Promise<void>;
   runAIMagicCut: () => Promise<void>;
   applyPreset: (presetId: PacingPresetId) => void;
   applyPresetVibe: (vibeId: PresetVibeId) => void;
@@ -560,12 +565,28 @@ export default function StudioApp() {
 
   /* auto-detect duration when metadata loads (handled in player) */
 
-  const analyze = useCallback(async () => {
+  const analyze = useCallback(async (opts?: {
+    words?: AIWordTimestamp[];
+    settingsOverride?: Settings;
+    padMs?: number;
+    minCutSec?: number;
+  }) => {
     if (!s.file) return;
+    const useSettings = opts?.settingsOverride ?? s.settings;
+    const shieldWords = opts?.words ?? (s.transcriptWords.length ? s.transcriptWords : undefined);
     patch({ analyzing: { active: true, pct: 0, stage: "Starting…" } });
     try {
-      const res = await analyzeAudio(s.file, s.settings, (pct, stage) =>
-        setS((prev) => ({ ...prev, analyzing: { active: true, pct, stage } }))
+      const res = await analyzeAudio(
+        s.file,
+        useSettings,
+        (pct, stage) =>
+          setS((prev) => ({ ...prev, analyzing: { active: true, pct, stage } })),
+        {
+          words: shieldWords,
+          padMs: opts?.padMs,
+          minCutSec: opts?.minCutSec,
+          shieldPadSec: opts?.padMs ? opts.padMs / 1000 : 0.24,
+        }
       );
       rmsRef.current = res.rms;
       windowMsRef.current = res.windowMs;
@@ -589,14 +610,14 @@ export default function StudioApp() {
       if (res.bRoll.isSilentBRoll) {
         showToast("Silent / B-Roll clip detected — use Beat Pacing cuts instead of wiping audio");
       } else {
-        showToast(`Found ${res.cuts.length} silent stretches — ${fmtTime(res.deadTime)} of dead air`);
+        showToast(`Found ${res.cuts.length} surgical pause${res.cuts.length === 1 ? "" : "s"} — ${fmtTime(res.deadTime)} dead air`);
       }
       trackEvent("generated_preview", { mode: "local_silence", cuts: res.cuts.length });
     } catch (e) {
       patch({ analyzing: { active: false, pct: 0, stage: "" } });
       showToast(`Analysis failed: ${(e as Error).message}`);
     }
-  }, [s.file, s.settings, patch, showToast]);
+  }, [s.file, s.settings, s.transcriptWords, patch, showToast]);
 
   /* Apply a cached or freshly returned AI blueprint to studio state without extra API calls. */
   const applyAIBlueprint = useCallback(
@@ -771,10 +792,19 @@ export default function StudioApp() {
         s.settings.crossfadeMs ?? 8
       );
 
-      // Also run local silence pass if not done yet so dead air + retakes combine seamlessly
-      if (!s.analysis) {
-        void analyze();
-      }
+      // Analyze-First: run speech-shielded surgical silence pass AFTER transcript & archetype arrive
+      const arch = result.blueprint.detectedArchetype;
+      const nicheId: PresetVibeId =
+        arch === "podcast_interview" ? "podcast_natural" : "talking_head_crisp";
+      const nichePreset = getPresetVibe(nicheId);
+      const padMs = arch === "podcast_interview" ? 240 : 160;
+      const minCutSec = (nichePreset.patch.minSilenceMs ?? 750) / 1000;
+      void analyze({
+        words: result.transcript.words,
+        settingsOverride: { ...s.settings, ...nichePreset.patch, paddingMs: padMs },
+        padMs,
+        minCutSec,
+      });
       if (!result.byok && !isLifetime) {
         void refreshPlan();
       }
@@ -843,7 +873,11 @@ export default function StudioApp() {
         if (!prev.analysis || !prev.duration) {
           return { ...prev, settings: nextSettings };
         }
-        const silence = detectSilence(prev.analysis.rms, prev.analysis.windowMs, prev.duration, nextSettings);
+        const silence = detectSilence(prev.analysis.rms, prev.analysis.windowMs, prev.duration, nextSettings, {
+          words: prev.transcriptWords.length ? prev.transcriptWords : undefined,
+          padMs: nextSettings.paddingMs,
+          minCutSec: Math.max(0.4, nextSettings.minSilenceMs / 1000),
+        });
         const bRoll = detectSilentBRoll(prev.analysis.rms, prev.analysis.windowMs, prev.duration, silence, nextSettings);
         return {
           ...prev,
@@ -874,7 +908,11 @@ export default function StudioApp() {
         if (!prev.analysis || !prev.duration) {
           return { ...prev, settings: nextSettings };
         }
-        const silence = detectSilence(prev.analysis.rms, prev.analysis.windowMs, prev.duration, nextSettings);
+        const silence = detectSilence(prev.analysis.rms, prev.analysis.windowMs, prev.duration, nextSettings, {
+          words: prev.transcriptWords.length ? prev.transcriptWords : undefined,
+          padMs: nextSettings.paddingMs,
+          minCutSec: Math.max(0.4, nextSettings.minSilenceMs / 1000),
+        });
         const bRoll = detectSilentBRoll(prev.analysis.rms, prev.analysis.windowMs, prev.duration, silence, nextSettings);
         return {
           ...prev,
@@ -984,7 +1022,11 @@ export default function StudioApp() {
   const recomputeSilence = useCallback(() => {
     if (!s.analysis || !s.duration) return;
     setS((prev) => {
-      const silence = detectSilence(prev.analysis!.rms, prev.analysis!.windowMs, prev.duration, prev.settings);
+      const silence = detectSilence(prev.analysis!.rms, prev.analysis!.windowMs, prev.duration, prev.settings, {
+        words: prev.transcriptWords.length ? prev.transcriptWords : undefined,
+        padMs: prev.settings.paddingMs,
+        minCutSec: Math.max(0.4, prev.settings.minSilenceMs / 1000),
+      });
       const bRoll = detectSilentBRoll(prev.analysis!.rms, prev.analysis!.windowMs, prev.duration, silence, prev.settings);
       return {
         ...prev,
@@ -2097,9 +2139,30 @@ export default function StudioApp() {
           }))
       : [];
 
-    const vibePresetId: PacingPresetId =
-      cfg.vibe === "snappy" ? "aggressive" : cfg.vibe === "clean" ? "balanced" : "chill";
-    const vibePreset = PACING_PRESETS[vibePresetId];
+    // Auto-select 2-niche pure cut preset from detected archetype (Podcast Natural vs Talking-Head Crisp)
+    const arch = blueprint.detectedArchetype;
+    const nichePresetId: PresetVibeId =
+      arch === "podcast_interview" ? "podcast_natural" : "talking_head_crisp";
+    const nichePreset = getPresetVibe(nichePresetId);
+    const nichePadMs = arch === "podcast_interview" ? 240 : 160;
+    const nicheMinSilenceMs =
+      arch === "podcast_interview"
+        ? cfg.vibe === "snappy" ? 1100 : 1400
+        : cfg.vibe === "snappy" ? 550 : 750;
+    const nextDirectorSettings: Settings = {
+      ...s.settings,
+      ...nichePreset.patch,
+      captionTemplateId: blueprint.recommendedCaptionStyle ?? s.captionTemplateId,
+      motionThemeId: blueprint.recommendedMotionTheme ?? s.motionThemeId,
+      minSilenceMs: nicheMinSilenceMs,
+      paddingMs: nichePadMs,
+      crossfadeMs: nichePreset.patch.crossfadeMs ?? 10,
+      captionPos: { ...DEFAULT_CAPTION_POS },
+      autoZoomEnabled: cfg.autoApply.zooms,
+      voicePolish: cfg.autoApply.audio,
+      hookEnabled: false, // ALWAYS default Hook Banner OFF after Auto-Edit
+      hookText: blueprint.hook_text || s.settings.hookText,
+    };
 
     historyRef.current = [...historyRef.current.slice(-49), s.cuts];
     hasUserEditRef.current = true;
@@ -2129,25 +2192,18 @@ export default function StudioApp() {
       detectedFormat: blueprint.detectedFormat ?? null,
       aiBlueprint: blueprint,
       aiProvider: provider,
-      settings: {
-        ...prev.settings,
-        captionTemplateId: blueprint.recommendedCaptionStyle ?? prev.captionTemplateId,
-        motionThemeId: blueprint.recommendedMotionTheme ?? prev.motionThemeId,
-        pacingPreset: vibePreset.id,
-        sensitivity: vibePreset.sensitivity,
-        minSilenceMs: vibePreset.minSilenceMs,
-        paddingMs: vibePreset.paddingMs,
-        crossfadeMs: vibePreset.crossfadeMs,
-        captionPos: { ...DEFAULT_CAPTION_POS },
-        autoZoomEnabled: cfg.autoApply.zooms,
-        voicePolish: cfg.autoApply.audio,
-        hookEnabled: false, // ALWAYS default Hook Banner OFF after Auto-Edit
-        hookText: blueprint.hook_text || prev.settings.hookText,
-      },
+      settings: nextDirectorSettings,
     }));
 
-    if (cfg.autoApply.cuts && !s.analysis) {
-      void analyze();
+    // Analyze-First: run adaptive silence pass ONLY after transcript & archetype are locked in,
+    // shielded strictly against all transcribed words so NO spoken word can ever be cut.
+    if (cfg.autoApply.cuts) {
+      void analyze({
+        words,
+        settingsOverride: nextDirectorSettings,
+        padMs: nichePadMs,
+        minCutSec: nicheMinSilenceMs / 1000,
+      });
     }
     if (!fromCache && !usedByok && !isLifetime) {
       void refreshPlan();

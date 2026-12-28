@@ -232,7 +232,11 @@ export function normalizeCaptionPos(pos: unknown): CaptionCoords {
   if (pos === "center") return { x: 0.5, y: 0.5 };
   return { ...DEFAULT_CAPTION_POS };
 }
-export type PresetVibeId = "clean_creator" | "fast_hormozi" | "podcast_chill" | "ugc_ad";
+export type PresetVibeId =
+  | "podcast_natural"
+  | "interview_clean"
+  | "talking_head_crisp"
+  | "fast_reel_punch";
 export type BrandFontWeight = "normal" | "bold" | "black";
 export type MusicTrackId = "none" | "lofi" | "upbeat" | "podcast" | "ad_pulse" | "custom";
 
@@ -282,13 +286,13 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  presetVibe: "clean_creator",
+  presetVibe: "talking_head_crisp",
   pacingPreset: "balanced",
   removeDeadAir: true,
-  sensitivity: PACING_PRESETS.balanced.sensitivity,
-  minSilenceMs: PACING_PRESETS.balanced.minSilenceMs,
-  paddingMs: PACING_PRESETS.balanced.paddingMs,
-  crossfadeMs: PACING_PRESETS.balanced.crossfadeMs,
+  sensitivity: 6,
+  minSilenceMs: 750,
+  paddingMs: 170,
+  crossfadeMs: 8,
   fillerWords: [
     "um", "uh", "erm", "hmm", "mmm", "umm", "uhh", "you know", "like",
     "matlab", "toh na", "basically", "arre",
