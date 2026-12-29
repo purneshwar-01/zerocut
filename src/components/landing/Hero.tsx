@@ -1,6 +1,8 @@
+import { Suspense, lazy } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
-import BeforeAfterPreview from "./BeforeAfterPreview";
+
+const BeforeAfterPreview = lazy(() => import("./BeforeAfterPreview"));
 
 export default function Hero() {
   const { user, configured, signInWithGoogle } = useAuth();
@@ -43,9 +45,9 @@ export default function Hero() {
               Open Studio →
             </button>
           )}
-          <a href="#how" className="btn btn-ghost px-8 py-4 text-base">
-            See how it works
-          </a>
+          <Link to="/studio" className="btn btn-ghost px-8 py-4 text-base">
+            Try Sample Clip
+          </Link>
         </div>
 
         <div className="mt-14 grid sm:grid-cols-3 gap-4 max-w-3xl mx-auto">
@@ -63,7 +65,9 @@ export default function Hero() {
           ))}
         </div>
 
-        <BeforeAfterPreview />
+        <Suspense fallback={<div className="mt-14 max-w-5xl mx-auto h-64 rounded-2xl border-2 border-ink bg-sand/50" />}>
+          <BeforeAfterPreview />
+        </Suspense>
       </div>
     </section>
   );

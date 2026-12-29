@@ -2,9 +2,11 @@ import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import AuthButton from "@/components/AuthButton";
 import { useAuth } from "@/lib/auth";
+import { isNativeAndroid } from "@/lib/nativeBridge";
 
 export default function Nav() {
   const { user, configured, signInWithGoogle } = useAuth();
+  const androidNative = isNativeAndroid();
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
     const fn = () => setScrolled(window.scrollY > 12);
@@ -29,6 +31,9 @@ export default function Nav() {
         <div className="hidden md:flex items-center gap-8 text-[15px] font-medium text-dune-600">
           <a href="#how" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">How it works</a>
           <a href="#features" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">Features</a>
+          {!androidNative && (
+            <a href="#pricing" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">Pricing</a>
+          )}
           <a href="#compare" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">Compare</a>
           <a href="#faq" className="hover:text-ink transition-colors underline-offset-4 hover:underline decoration-2">FAQ</a>
         </div>

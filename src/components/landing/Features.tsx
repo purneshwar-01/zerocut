@@ -1,38 +1,62 @@
-const FEATURES = [
-  ["AI Magic Cut", "One click strips dead air, filler words, and earlier retakes — keeping only your sharpest, most confident take."],
-  ["Kinetic word captions", "Animated word-by-word multilingual captions in Clean, Karaoke, Pop & Minimal styles that keep viewers watching."],
-  ["Text-based editing", "Click any word to seek, Shift+select phrases to cut, or click struck-through words to restore in 1 click."],
-  ["One-click preset vibes", "Switch instantly between Clean Creator, Fast Hormozi, Podcast Chill, and UGC Ad to match any format."],
-  ["Auto zooms & 3s hook", "Smooth punch-in zooms, an editable 3-second top hook banner, and toggleable Reels/Shorts safe-zone guides."],
-  ["Studio Audio", "1-click voice polish, copyright-free mood music with smooth auto-ducking during speech, and synced SFX cues."],
-  ["Smart auto-reframe", "Instant Original, 9:16, 1:1, or 16:9 crop with manual horizontal focus offset and live preview."],
-  ["Copy Pack & Brand Kit", "Post-export growth pack with 3 viral titles, caption, and hashtags — plus custom accent colors and Pro watermark-off."],
-  ["Fast MP4 export", "Smooth 30fps MP4 exports with seamless audio crossfades across every cut and crisp subtitle overlays."],
-  ["Smart pacing & B-Roll mode", "Natural-pause-safe silence cutting plus automatic energy-based pacing for silent or B-Roll clips."],
-  ["SRT / VTT export", "Cut-aware subtitle sidecar files timed precisely to your edited video for YouTube, Instagram, or TikTok."],
-  ["Privacy-first by design", "Your raw video stays on your device — no bloated cloud uploads or waiting in slow render queues."],
+const CORE_PILLARS = [
+  [
+    "01",
+    "2-Engine Surgical Cuts",
+    "Human-psychology Silence pacing plus True Retake false-start detection — preserving natural breathing pauses and rhetorical emphasis.",
+  ],
+  [
+    "02",
+    "Virtual 3-Cam Active Speaker",
+    "Turn one wide camera into Wide, Left, and Right 1.95× angle switches automatically via browser-side active-speaker detection.",
+  ],
+  [
+    "03",
+    "Editorial Motion Graphics & 4 Palettes",
+    "Full-screen charts, milestone paths, before/after cards, Spotlight cutouts, side slide-ins, and behind-speaker waves in 4 non-orange palettes.",
+  ],
+  [
+    "04",
+    "15 Kinetic & Hierarchy Captions",
+    "English and Hinglish word-level captions including Small-Small-BIG editorial hierarchy templates with crisp spacing and live drag placement.",
+  ],
+  [
+    "05",
+    "Relevant Pexels / Pixabay B-Roll",
+    "Auto-matched stock B-Roll ranked by topic relevance and aspect ratio across Full, Split, and PiP layouts — with instant clip swapping.",
+  ],
+  [
+    "06",
+    "Client-Side WebCodecs MP4 Export",
+    "Hardware-accelerated MP4 rendering with resilient software fallback, 1080p / 4K @ 60fps controls, bitrate presets, and live file size estimates.",
+  ],
 ];
 
 export default function Features() {
   return (
-    <section id="features" className="py-28 px-5 bg-paper">
+    <section id="features" className="py-24 px-5 bg-paper">
       <div className="max-w-6xl mx-auto">
         <div className="text-center">
-          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">Features</div>
+          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">
+            Core Engine
+          </div>
           <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
-            Everything pro creators need
+            Six production engines
             <br />
-            <span className="text-dune-500">— without the monthly tax.</span>
+            <span className="text-dune-500">— zero bloat, zero fake fluff.</span>
           </h2>
         </div>
-        <div className="mt-16 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {FEATURES.map(([t, d]) => (
-            <div key={t} className="card-ink p-6">
-              <div className="flex items-center gap-3 mb-3">
-                <span className="w-3 h-3 bg-brand shrink-0 rounded-[3px]" aria-hidden="true" />
-                <h3 className="font-display font-bold text-lg">{t}</h3>
+
+        <div className="mt-14 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {CORE_PILLARS.map(([num, title, desc]) => (
+            <div key={num} className="card-ink p-6 bg-cream flex flex-col">
+              <div className="flex items-center justify-between mb-3">
+                <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-ink text-cream">
+                  {num}
+                </span>
+                <span className="w-2.5 h-2.5 rounded-[2px] bg-brand" aria-hidden="true" />
               </div>
-              <p className="text-dune-600 text-[15px] leading-relaxed">{d}</p>
+              <h3 className="font-display font-bold text-lg text-ink leading-snug">{title}</h3>
+              <p className="text-dune-600 text-[14px] leading-relaxed mt-2">{desc}</p>
             </div>
           ))}
         </div>
