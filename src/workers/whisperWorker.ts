@@ -53,6 +53,32 @@ async function detectWebGpuAvailable(): Promise<boolean> {
   }
 }
 
+function formatErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "On-device transcription failed.");
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "You appear to be offline. Connect once to download the Whisper model (~40 MB) to browser cache.";
+  }
+  if (/failed to fetch|networkerror|load failed/i.test(raw)) {
+    return `Could not download Whisper model (${raw}). Check internet/ad-blocker access to huggingface.co, *.hf.co, and cdn.jsdelivr.net.`;
+  }
+  return raw;
+}
+
+async function withRetry<T>(fn: () => Promise<T>, attempts = 2, delayMs = 900): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function getTranscriber(
   modelId: LocalWhisperModelId,
   requestId: string
@@ -69,14 +95,30 @@ async function getTranscriber(
   }
 
   let sawDownload = false;
-  const progress_callback = (ev: { status?: string; progress?: number; file?: string }) => {
+  let lastReportMs = 0;
+  const progress_callback = (ev: {
+    status?: string;
+    progress?: number;
+    file?: string;
+    loaded?: number;
+    total?: number;
+  }) => {
     if (ev.status === "progress" && typeof ev.progress === "number") {
       sawDownload = true;
+      const now = Date.now();
+      const pct = Math.max(0, Math.min(100, Math.round(ev.progress)));
+      if (pct < 100 && now - lastReportMs < 220) return;
+      lastReportMs = now;
+      const fileShort = (ev.file ?? "").split("/").pop() ?? "";
+      const loadedMB = typeof ev.loaded === "number" ? ev.loaded / (1024 * 1024) : undefined;
+      const totalMB = typeof ev.total === "number" && ev.total > 0 ? ev.total / (1024 * 1024) : undefined;
       self.postMessage({
         type: "download_progress",
         requestId,
-        pct: Math.max(0, Math.min(100, Math.round(ev.progress))),
-        file: ev.file ?? "",
+        pct,
+        file: fileShort,
+        loadedMB: loadedMB !== undefined ? Math.round(loadedMB * 10) / 10 : undefined,
+        totalMB: totalMB !== undefined ? Math.round(totalMB * 10) / 10 : undefined,
       });
     } else if (ev.status === "ready") {
       self.postMessage({
@@ -99,15 +141,19 @@ async function getTranscriber(
         stage: `Initializing ${modelId.replace("onnx-community/", "")} on WebGPU…`,
         backend: "webgpu",
       });
-      const transcriber = (await pipeline("automatic-speech-recognition", modelId, {
-        device: "webgpu",
-        dtype: { encoder_model: "fp32", decoder_model_merged: "q4" },
-        progress_callback,
-      })) as unknown as LoadedPipeline["transcriber"];
+      const transcriber = (await withRetry(
+        () =>
+          pipeline("automatic-speech-recognition", modelId, {
+            device: "webgpu",
+            dtype: { encoder_model: "fp32", decoder_model_merged: "q4" },
+            progress_callback,
+          }),
+        2,
+        800
+      )) as unknown as LoadedPipeline["transcriber"];
       active = { modelId, backend: "webgpu", transcriber };
       return active;
     } catch {
-      // Seamless automatic fallback to WASM CPU (q8)
       self.postMessage({
         type: "status",
         requestId,
@@ -124,11 +170,16 @@ async function getTranscriber(
     });
   }
 
-  const transcriber = (await pipeline("automatic-speech-recognition", modelId, {
-    device: "wasm",
-    dtype: "q8",
-    progress_callback,
-  })) as unknown as LoadedPipeline["transcriber"];
+  const transcriber = (await withRetry(
+    () =>
+      pipeline("automatic-speech-recognition", modelId, {
+        device: "wasm",
+        dtype: "q8",
+        progress_callback,
+      }),
+    2,
+    900
+  )) as unknown as LoadedPipeline["transcriber"];
   active = { modelId, backend: "wasm", transcriber };
   return active;
 }
@@ -225,7 +276,7 @@ self.addEventListener("message", async (event: MessageEvent<TranscribeInput>) =>
     self.postMessage({
       type: "error",
       requestId: msg.requestId,
-      message: err instanceof Error ? err.message : "On-device transcription failed.",
+      message: formatErrorMessage(err),
     });
   }
 });

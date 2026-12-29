@@ -20,6 +20,9 @@ export const LOCAL_WHISPER_MODELS: Array<{
 export interface LocalWhisperProgress {
   stage: string;
   downloadPct?: number;
+  file?: string;
+  loadedMB?: number;
+  totalMB?: number;
   backend?: "webgpu" | "wasm";
   fromCache?: boolean;
 }
@@ -94,14 +97,25 @@ export async function transcribeLocally(
   options: {
     modelId?: LocalWhisperModelId;
     captionLanguage?: CaptionLanguage;
+    predecodedPcm?: Float32Array;
+    durationSec?: number;
     onProgress?: (p: LocalWhisperProgress) => void;
   } = {}
 ): Promise<LocalWhisperResult> {
   const modelId: LocalWhisperModelId = options.modelId ?? "onnx-community/whisper-tiny";
-  options.onProgress?.({ stage: "Extracting 16 kHz local audio…" });
 
-  const { pcm, durationSec } = await extractPcm16kMono(file);
-  // Copy into a transferable ArrayBuffer so zero RAM is duplicated
+  let pcm: Float32Array;
+  let durationSec: number;
+  if (options.predecodedPcm && options.durationSec && options.durationSec > 0) {
+    pcm = options.predecodedPcm;
+    durationSec = options.durationSec;
+  } else {
+    options.onProgress?.({ stage: "Extracting 16 kHz local audio…" });
+    const decoded = await extractPcm16kMono(file);
+    pcm = decoded.pcm;
+    durationSec = decoded.durationSec;
+  }
+  // Clone into a transferable ArrayBuffer so zero RAM is duplicated and caller retains its buffer
   const transferBuf = new Float32Array(pcm);
 
   const worker = getWorker();
@@ -119,6 +133,9 @@ export async function transcribeLocally(
         type?: string;
         requestId?: string;
         pct?: number;
+        file?: string;
+        loadedMB?: number;
+        totalMB?: number;
         stage?: string;
         backend?: "webgpu" | "wasm";
         fromCache?: boolean;
@@ -129,9 +146,17 @@ export async function transcribeLocally(
       if (!data || data.requestId !== requestId) return;
 
       if (data.type === "download_progress") {
+        const sizeLabel =
+          data.loadedMB !== undefined && data.totalMB !== undefined
+            ? ` · ${data.loadedMB.toFixed(1)} / ${data.totalMB.toFixed(1)} MB`
+            : "";
+        const filePart = data.file ? ` ${data.file}` : "";
         options.onProgress?.({
-          stage: `Downloading local AI model (${data.pct ?? 0}%)…`,
+          stage: `Downloading${filePart} (${data.pct ?? 0}%${sizeLabel})`,
           downloadPct: data.pct ?? 0,
+          file: data.file,
+          loadedMB: data.loadedMB,
+          totalMB: data.totalMB,
         });
       } else if (data.type === "status") {
         options.onProgress?.({

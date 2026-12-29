@@ -557,3 +557,115 @@ export async function extractVideoTelemetry(
     motionResets: visualResult.motionResets,
   };
 }
+
+/**
+ * Fast (<200ms) pure-PCM telemetry extractor computed straight from our single-pass
+ * 16 kHz mono buffer — zero AudioContext re-decode, zero video storyboard seeks!
+ */
+export function computeTelemetryFromPcm16k(
+  mono: Float32Array,
+  durationSec: number,
+  sr = 16000
+): VideoTelemetryResult {
+  const len = mono.length;
+  const duration = isFinite(durationSec) && durationSec > 0 ? durationSec : len / Math.max(1, sr);
+  if (len === 0 || sr <= 0 || duration <= 0) {
+    return {
+      duration: 0,
+      thumbnailDataUrl: "",
+      contactSheetBase64: "",
+      energyPeaks: [],
+      silenceGaps: [],
+      motionResets: [],
+    };
+  }
+
+  // Strided 0.5s RMS windows for instant energy peaks (<= 8 samples/window stride for huge videos)
+  const peakWinSamples = Math.max(1, Math.round(sr * 0.5));
+  const nPeakWins = Math.ceil(len / peakWinSamples);
+  const peakRms = new Float32Array(nPeakWins);
+  const stride = len > sr * 600 ? 4 : 1;
+  for (let w = 0; w < nPeakWins; w++) {
+    const s = w * peakWinSamples;
+    const e = Math.min(len, s + peakWinSamples);
+    let sum = 0;
+    let cnt = 0;
+    for (let i = s; i < e; i += stride) {
+      const v = mono[i];
+      sum += v * v;
+      cnt++;
+    }
+    peakRms[w] = Math.sqrt(sum / Math.max(1, cnt));
+  }
+
+  const sortedPeakRms = Float32Array.from(peakRms).sort();
+  const refPeak = Math.max(percentile(sortedPeakRms, 0.98), 1e-6);
+  const candidates: TelemetryEnergyPeak[] = [];
+  for (let w = 0; w < nPeakWins; w++) {
+    const val = peakRms[w];
+    const norm = Math.min(1, val / refPeak);
+    if (norm < 0.25) continue;
+    const prev = w > 0 ? peakRms[w - 1] : 0;
+    const next = w + 1 < nPeakWins ? peakRms[w + 1] : 0;
+    if (val >= prev * 0.95 && val >= next * 0.95) {
+      candidates.push({ time: round2(Math.min(duration, (w + 0.5) * 0.5)), intensity: round2(norm) });
+    }
+  }
+  candidates.sort((a, b) => b.intensity - a.intensity);
+  const energyPeaks: TelemetryEnergyPeak[] = [];
+  for (const cand of candidates) {
+    if (energyPeaks.length >= MAX_ENERGY_PEAKS) break;
+    if (!energyPeaks.some((p) => Math.abs(p.time - cand.time) < MIN_PEAK_SPACING_SEC)) {
+      energyPeaks.push(cand);
+    }
+  }
+  energyPeaks.sort((a, b) => a.time - b.time);
+
+  // Fast 50ms RMS silence scan (audio is already 80Hz high-passed by preprocessNoisySpeech)
+  const silWinSec = 0.05;
+  const silWinSamples = Math.max(1, Math.round(sr * silWinSec));
+  const nSilWins = Math.ceil(len / silWinSamples);
+  const silRms = new Float32Array(nSilWins);
+  for (let w = 0; w < nSilWins; w++) {
+    const s = w * silWinSamples;
+    const e = Math.min(len, s + silWinSamples);
+    let sum = 0;
+    let cnt = 0;
+    for (let i = s; i < e; i += stride) {
+      const v = mono[i];
+      sum += v * v;
+      cnt++;
+    }
+    silRms[w] = Math.sqrt(sum / Math.max(1, cnt));
+  }
+  const sortedSil = Float32Array.from(silRms).sort();
+  const p90 = percentile(sortedSil, 0.9);
+  const p10 = percentile(sortedSil, 0.1);
+  const silenceThr = Math.max(0.006, p10 * 1.45, p90 * 0.1);
+
+  const silenceGaps: TelemetrySilenceGap[] = [];
+  let gapStart: number | null = null;
+  for (let w = 0; w < nSilWins; w++) {
+    const quiet = silRms[w] < silenceThr;
+    if (quiet && gapStart === null) gapStart = w * silWinSec;
+    else if (!quiet && gapStart !== null) {
+      const gapEnd = w * silWinSec;
+      if (gapEnd - gapStart >= MIN_SILENCE_GAP_SEC) {
+        silenceGaps.push({ start: round2(gapStart), end: round2(Math.min(duration, gapEnd)) });
+      }
+      gapStart = null;
+    }
+  }
+  if (gapStart !== null && duration - gapStart >= MIN_SILENCE_GAP_SEC) {
+    silenceGaps.push({ start: round2(gapStart), end: round2(duration) });
+  }
+
+  return {
+    duration: round2(duration),
+    thumbnailDataUrl: "",
+    contactSheetBase64: "",
+    energyPeaks,
+    silenceGaps: silenceGaps.slice(0, MAX_SILENCE_GAPS),
+    motionResets: [],
+  };
+}

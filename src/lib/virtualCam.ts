@@ -16,7 +16,7 @@ const FACE_DETECTOR_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
 
 const CLOSEUP_SCALE = 1.95;
-const MAX_SAMPLES = 140;
+const MAX_SAMPLES = 60;
 const INFER_MAX_W = 320;
 const MIN_SHOT_HOLD_SEC = 2.8;
 const WIDE_BREATHER_SEC = 18;
@@ -227,9 +227,9 @@ export async function analyzeVirtualCameras(
     const ctx = canvas.getContext("2d");
     if (!ctx) return fallback;
 
-    // Adaptive step: ~1.5-2 fps for short clips, capped at MAX_SAMPLES for long videos
-    const targetFps = realDur <= 60 ? 1.8 : 1.0;
-    const count = Math.min(MAX_SAMPLES, Math.max(6, Math.round(realDur * targetFps)));
+    // Sparse low-load sampling: ~1.0s for podcast, ~1.5-2.0s for talking-head (capped at MAX_SAMPLES)
+    const stepSec = archetypeHint === "podcast_interview" ? 1.0 : realDur <= 60 ? 1.5 : 2.0;
+    const count = Math.min(MAX_SAMPLES, Math.max(6, Math.round(realDur / stepSec)));
 
     for (let i = 0; i < count; i++) {
       const t = (realDur * (i + 0.5)) / count;

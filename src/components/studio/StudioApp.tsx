@@ -56,8 +56,8 @@ import { checkExportDurationGuard, detectDeviceProfile, type DeviceProfile } fro
 import { ensureDevanagariFont } from "@/lib/overlayRenderer";
 import { getFileFingerprint } from "@/lib/audioExtract";
 import { computeTranscriptCacheKey, getCachedTranscript, saveCachedTranscript } from "@/lib/transcriptCache";
-import { extractVideoTelemetry, type VideoTelemetryResult } from "@/lib/videoTelemetry";
-import { transcribeLocally, type LocalWhisperModelId } from "@/lib/localWhisper";
+import { computeTelemetryFromPcm16k, type VideoTelemetryResult } from "@/lib/videoTelemetry";
+import { extractPcm16kMono, transcribeLocally, type LocalWhisperModelId } from "@/lib/localWhisper";
 import { buildLocalDirectorBlueprint } from "@/lib/localDirector";
 import { resolveRealBrollSlots } from "@/lib/realBroll";
 import {
@@ -523,25 +523,18 @@ export default function StudioApp() {
 
       const token = ++telemetryTokenRef.current;
       videoDurationRef.current = 0;
-      const telPromise = extractVideoTelemetry(f)
-        .then((res) => {
-          if (telemetryTokenRef.current === token) {
-            setS((prev) => ({
-              ...prev,
-              telemetry: res,
-              telemetryLoading: false,
-              duration: prev.duration > 0 ? prev.duration : res.duration,
-            }));
-          }
-          return res;
-        })
-        .catch(() => {
-          if (telemetryTokenRef.current === token) {
-            setS((prev) => ({ ...prev, telemetryLoading: false }));
-          }
-          return null;
-        });
-      telemetryPromiseRef.current = telPromise;
+      // Fast metadata-only probe on upload (zero 6-frame storyboard seeks, zero duplicate audio decode!)
+      telemetryPromiseRef.current = probeVideoDuration(f).then((dur) => {
+        if (telemetryTokenRef.current === token) {
+          if (dur > 0) videoDurationRef.current = dur;
+          setS((prev) => ({
+            ...prev,
+            telemetryLoading: false,
+            duration: prev.duration > 0 ? prev.duration : dur,
+          }));
+        }
+        return null;
+      });
 
       setS((prev) => ({
         ...prev,
@@ -2247,38 +2240,29 @@ export default function StudioApp() {
       },
     }));
 
-    // Step 1: Reuse cached or in-flight local telemetry (no double extraction)
-    let tel: VideoTelemetryResult | null = s.telemetry;
-    if (!tel && telemetryPromiseRef.current) {
-      tel = await telemetryPromiseRef.current.catch(() => null);
-    }
-    if (!tel) {
-      tel = await extractVideoTelemetry(file).catch(() => null);
+    // Step 1 (< 2s): Single-pass 16kHz mono audio decode + fast RMS telemetry (zero storyboard seeks!)
+    setStep(0, { status: "active", detail: "Decoding 16 kHz mono audio once…" });
+    setSubStatus("Decoding audio & scanning pauses…");
+    let predecodedPcm: Float32Array | undefined;
+    let decodedDur = videoDurationRef.current || s.duration || 0;
+    let tel: VideoTelemetryResult | null = null;
+    try {
+      const audioRes = await extractPcm16kMono(file);
+      predecodedPcm = audioRes.pcm;
+      decodedDur = audioRes.durationSec || decodedDur;
+      tel = computeTelemetryFromPcm16k(audioRes.pcm, decodedDur, 16000);
+    } catch {
+      tel = null;
     }
     const gaps = tel?.silenceGaps.length ?? 0;
     const peaks = tel?.energyPeaks.length ?? 0;
-    const frames = tel?.contactSheetBase64 ? 6 : 0;
     setStep(0, {
       status: "done",
-      detail: `Found ${gaps} silence ${gaps === 1 ? "gap" : "gaps"} · ${peaks} energy ${peaks === 1 ? "peak" : "peaks"} · ${frames} frames`,
+      detail: `${gaps} pause${gaps === 1 ? "" : "s"} · ${peaks} energy peak${peaks === 1 ? "" : "s"} (16kHz single-pass)`,
     });
-    pushFeed(`Telemetry ready · ${gaps} pauses · ${peaks} energy peaks · ${frames} storyboard frames`, "done");
+    pushFeed(`Single-pass audio ready · ${gaps} pauses · ${peaks} energy peaks`, "done");
 
-    // Start MediaPipe Virtual 3-Cam scan CONCURRENTLY with STT / LLM analysis!
-    const estDurForCam = videoDurationRef.current || tel?.duration || s.duration || 10;
-    const camPromise = s.videoUrl
-      ? (() => {
-          pushFeed("Scanning faces & active speakers in parallel…", "info");
-          return analyzeVirtualCameras(
-            s.videoUrl,
-            estDurForCam,
-            undefined,
-            s.cameraTransition
-          ).catch(() => null);
-        })()
-      : Promise.resolve(null);
-
-    // Step 2: 100% On-Device Whisper Speech-to-Text (SHA-256 transcript cache + WebGPU/WASM worker)
+    // Step 2: 100% On-Device Whisper STT (runs ALONE first so zero GPU contention with MediaPipe!)
     setStep(1, { status: "active", detail: "Preparing on-device Whisper…" });
     setSubStatus("Checking local transcript cache…");
     const fingerprint = getFileFingerprint(file);
@@ -2296,7 +2280,7 @@ export default function StudioApp() {
       const txCacheKey = await computeTranscriptCacheKey(file, cfg.captionLanguage).catch(() => "");
       const cachedTx = txCacheKey ? await getCachedTranscript(txCacheKey).catch(() => null) : null;
       let rawWords: AIWordTimestamp[] = [];
-      let txDurationSec = tel?.duration || s.duration || 0;
+      let txDurationSec = tel?.duration || decodedDur || 0;
 
       if (cachedTx && cachedTx.words.length > 0) {
         rawWords = cachedTx.words;
@@ -2310,12 +2294,14 @@ export default function StudioApp() {
         const localTx = await transcribeLocally(file, {
           modelId: s.localModelId,
           captionLanguage: cfg.captionLanguage,
+          predecodedPcm,
+          durationSec: txDurationSec || decodedDur,
           onProgress: (p) => {
             if (p.backend && !loggedBackend) {
               loggedBackend = true;
               pushFeed(`Whisper backend ready: ${p.backend.toUpperCase()}`, "accent");
             }
-            if (typeof p.downloadPct === "number" && (p.downloadPct === 100 || p.downloadPct >= lastLoggedPct + 25)) {
+            if (typeof p.downloadPct === "number" && (p.downloadPct === 100 || p.downloadPct >= lastLoggedPct + 15)) {
               lastLoggedPct = p.downloadPct;
               pushFeed(p.stage, "info");
             }
@@ -2341,6 +2327,8 @@ export default function StudioApp() {
           });
         }
       }
+      // Free pre-decoded buffer right after Whisper finishes
+      predecodedPcm = undefined;
 
       words = sanitizeTranscriptWords(
         rawWords,
@@ -2351,29 +2339,32 @@ export default function StudioApp() {
         detail: `${words.length} words synced${fromCache ? " (cached)" : ""}`,
       });
 
-      // Step 3: Instant (<50ms) Local Smart AI Director Blueprint + parallel Cam join
-      setStep(2, { status: "active", detail: "Directing cuts, motion & effects locally…" });
-      setSubStatus("Joining speaker scan & planning edit blueprint…");
-      const camResEarly = await camPromise;
+      // Step 3 (Zero GPU contention!): Run lightweight Face Scan IN PARALLEL with Wikimedia B-Roll prefetch!
+      setStep(2, { status: "active", detail: "Scanning speakers & fetching real B-Roll…" });
+      setSubStatus("Low-load speaker scan + verified B-Roll in parallel…");
+      const videoAspect = await probeVideoAspect(file);
+      const userLocalClips = s.brollClips.filter((b) => b.source === "local" && Boolean(b.url));
+      const estDur = videoDurationRef.current || tel?.duration || txDurationSec || 10;
+
+      const [camResEarly, verifiedBroll] = await Promise.all([
+        s.videoUrl
+          ? analyzeVirtualCameras(s.videoUrl, estDur, undefined, s.cameraTransition).catch(() => null)
+          : Promise.resolve(null),
+        resolveRealBrollSlots({
+          words,
+          durationSec: estDur,
+          videoAspect,
+          userLocalClips,
+          maxSlots: 4,
+        }).catch(() => userLocalClips),
+      ]);
+
       if (camResEarly) {
         camSegments = camResEarly.cameraSegments;
         camFaceProfile = camResEarly.faceProfile;
         patchCounts({ cam: camSegments.length });
         pushFeed(`Virtual 3-Cam: ${camSegments.length} angle switch${camSegments.length === 1 ? "" : "es"} mapped`, "done");
       }
-
-      const videoAspect = await probeVideoAspect(file);
-
-      // Zero-Ghost B-Roll: resolve & verify real photos (prioritizing user local clips) BEFORE building timeline!
-      setSubStatus("Fetching & verifying real B-Roll frames…");
-      const userLocalClips = s.brollClips.filter((b) => b.source === "local" && Boolean(b.url));
-      const verifiedBroll = await resolveRealBrollSlots({
-        words,
-        durationSec: videoDurationRef.current || txDurationSec || 10,
-        videoAspect,
-        userLocalClips,
-        maxSlots: 4,
-      }).catch(() => userLocalClips);
       if (verifiedBroll.length > 0) {
         pushFeed(
           `Verified ${verifiedBroll.length} real B-Roll clip${verifiedBroll.length === 1 ? "" : "s"} (0 ghost blocks)`,
@@ -2385,7 +2376,7 @@ export default function StudioApp() {
 
       const localPlan = buildLocalDirectorBlueprint({
         words,
-        durationSec: videoDurationRef.current || txDurationSec || 10,
+        durationSec: estDur,
         videoAspect,
         speakerCount: camFaceProfile?.speakerCount,
         telemetry: tel,
@@ -3288,6 +3279,30 @@ function downloadBlob(blob: Blob, name: string): void {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function probeVideoDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    const done = (d: number) => {
+      v.removeAttribute("src");
+      v.load();
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(d) && d > 0 ? d : 0);
+    };
+    const timer = setTimeout(() => done(0), 2500);
+    v.onloadedmetadata = () => {
+      clearTimeout(timer);
+      done(v.duration);
+    };
+    v.onerror = () => {
+      clearTimeout(timer);
+      done(0);
+    };
+    v.src = url;
+  });
 }
 
 function probeVideoAspect(file: File): Promise<VideoAspect> {

@@ -3,7 +3,7 @@
    STRICTLY bypasses /api/*, *.supabase.co, and non-GET requests so Auth & AI
    never receive stale or broken responses. */
 
-const CACHE_NAME = "zerocut-shell-v2";
+const CACHE_NAME = "zerocut-shell-v3";
 const CORE_SHELL = ["/", "/studio", "/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
@@ -38,11 +38,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Strictly bypass API routes, Supabase, workers, and cross-origin dynamic endpoints
-  if (url.pathname.startsWith("/api/")) return;
-  if (url.hostname.endsWith(".supabase.co")) return;
-  if (url.hostname.endsWith(".workers.dev") && url.origin !== self.location.origin) return;
+  // Strictly bypass ALL cross-origin requests (Hugging Face, XetHub, jsDelivr, Wikimedia, etc.)
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/")) return;
 
   // Navigation requests: network-first, falling back to cached shell for offline /studio
   if (req.mode === "navigate") {
