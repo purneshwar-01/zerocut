@@ -154,7 +154,7 @@ export async function searchWikimediaBrollUrls(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 7000);
   try {
-    const res = await fetch(api, { signal: ctrl.signal });
+    const res = await fetch(api, { signal: ctrl.signal, referrerPolicy: "no-referrer" });
     if (!res.ok) return [];
     const data = (await res.json()) as { query?: { pages?: Record<string, WikimediaPage> } };
     const pages = Object.values(data.query?.pages ?? {});
@@ -213,6 +213,7 @@ export function preloadVerifiedBrollImage(url: string, timeoutMs = 6500): Promis
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
+    img.referrerPolicy = "no-referrer";
     let settled = false;
     const done = (ok: boolean) => {
       if (settled) return;

@@ -17,37 +17,39 @@ if (env.backends?.onnx?.wasm && !self.crossOriginIsolated) {
   env.backends.onnx.wasm.numThreads = 1;
 }
 
-// Track last failing fetch URL + reason so we NEVER surface a blind "Failed to fetch"
+// Track last failing fetch URL + raw error AND force referrerPolicy: "no-referrer"
+// (Hugging Face CloudFront returns 404 without ACAO when a workers.dev Referer is sent!).
+// MUST hook env.fetch because transformers.web.js binds DEFAULT_FETCH before module body runs.
 let lastFetchDiagnostic = "";
 const _origFetch = self.fetch.bind(self);
-self.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+const diagnosticFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  let hostPath = urlStr;
   try {
-    const res = await _origFetch(input, init);
+    const u = new URL(urlStr, self.location.href);
+    hostPath = `${u.hostname}${u.pathname}`;
+  } catch {
+    /* keep raw */
+  }
+  const mergedInit: RequestInit = {
+    ...init,
+    referrerPolicy: "no-referrer",
+  };
+  try {
+    const res = await _origFetch(input, mergedInit);
     if (!res.ok && res.status !== 206) {
-      let hostPath = urlStr;
-      try {
-        const u = new URL(urlStr, self.location.href);
-        hostPath = `${u.hostname}${u.pathname}`;
-      } catch {
-        /* keep raw */
-      }
       lastFetchDiagnostic = `HTTP ${res.status} on ${hostPath}`;
     }
     return res;
   } catch (err) {
-    let hostPath = urlStr;
-    try {
-      const u = new URL(urlStr, self.location.href);
-      hostPath = `${u.hostname}${u.pathname}`;
-    } catch {
-      /* keep raw */
-    }
-    const reason = err instanceof Error ? err.message : String(err);
-    lastFetchDiagnostic = `${reason} fetching ${hostPath}`;
+    const name = err instanceof Error ? err.name : "Error";
+    const msg = err instanceof Error ? err.message : String(err);
+    lastFetchDiagnostic = `${name}: ${msg} fetching ${hostPath}`;
     throw err;
   }
 };
+self.fetch = diagnosticFetch;
+(env as unknown as { fetch: typeof diagnosticFetch }).fetch = diagnosticFetch;
 
 export type LocalWhisperModelId =
   | "onnx-community/whisper-tiny"
@@ -88,15 +90,31 @@ async function detectWebGpuAvailable(): Promise<boolean> {
 }
 
 function formatErrorMessage(err: unknown): string {
+  const name = err instanceof Error ? err.name : "Error";
   const raw = err instanceof Error ? err.message : String(err ?? "On-device transcription failed.");
+  const rawTag = `raw: ${name}: ${raw}`;
+  const fetchTag = lastFetchDiagnostic ? ` | ${lastFetchDiagnostic}` : "";
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    return "You appear to be offline. Connect once to download the Whisper model (~40 MB) to browser cache.";
+    return `You appear to be offline. Connect once to download the Whisper model (~40 MB). [${rawTag}${fetchTag}]`;
   }
-  if (/failed to fetch|networkerror|load failed/i.test(raw)) {
-    const detail = lastFetchDiagnostic ? ` [${lastFetchDiagnostic}]` : "";
-    return `Could not download Whisper model${detail}. Check internet/ad-blocker access to huggingface.co, *.hf.co, and cdn.jsdelivr.net.`;
+  return `${raw} [${rawTag}${fetchTag}]`;
+}
+
+async function loadPipelineWithCacheFallback(
+  modelId: LocalWhisperModelId,
+  options: Record<string, unknown>
+): Promise<LoadedPipeline["transcriber"]> {
+  try {
+    return (await pipeline("automatic-speech-recognition", modelId, options)) as unknown as LoadedPipeline["transcriber"];
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // If Cache API throws in credentialless/restricted browser context, retry without Cache API
+    if (env.useBrowserCache && /cache|quota|storage|security|access/i.test(msg)) {
+      env.useBrowserCache = false;
+      return (await pipeline("automatic-speech-recognition", modelId, options)) as unknown as LoadedPipeline["transcriber"];
+    }
+    throw err;
   }
-  return lastFetchDiagnostic && !raw.includes(lastFetchDiagnostic) ? `${raw} [${lastFetchDiagnostic}]` : raw;
 }
 
 async function withRetry<T>(fn: () => Promise<T>, attempts = 2, delayMs = 900): Promise<T> {
@@ -176,16 +194,16 @@ async function getTranscriber(
         stage: `Initializing ${modelId.replace("onnx-community/", "")} on WebGPU…`,
         backend: "webgpu",
       });
-      const transcriber = (await withRetry(
+      const transcriber = await withRetry(
         () =>
-          pipeline("automatic-speech-recognition", modelId, {
+          loadPipelineWithCacheFallback(modelId, {
             device: "webgpu",
             dtype: { encoder_model: "fp32", decoder_model_merged: "q4" },
             progress_callback,
           }),
         2,
         800
-      )) as unknown as LoadedPipeline["transcriber"];
+      );
       active = { modelId, backend: "webgpu", transcriber };
       return active;
     } catch {
@@ -205,16 +223,16 @@ async function getTranscriber(
     });
   }
 
-  const transcriber = (await withRetry(
+  const transcriber = await withRetry(
     () =>
-      pipeline("automatic-speech-recognition", modelId, {
+      loadPipelineWithCacheFallback(modelId, {
         device: "wasm",
         dtype: "q8",
         progress_callback,
       }),
     2,
     900
-  )) as unknown as LoadedPipeline["transcriber"];
+  );
   active = { modelId, backend: "wasm", transcriber };
   return active;
 }

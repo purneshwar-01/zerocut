@@ -17,6 +17,7 @@ const skipOrtWasmPlugin = (): Plugin => ({
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), skipOrtWasmPlugin()],
+  worker: { format: "es" },
   resolve: { alias: { "@": path.resolve(__dirname, "src") } },
   server: { port: 5173, host: true },
   build: { target: "es2020" },
