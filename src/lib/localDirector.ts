@@ -23,8 +23,9 @@ import { detectTrueRetakes } from "./audio";
 import type { VideoTelemetryResult } from "./videoTelemetry";
 
 const NUMBER_RE = /(?:₹|\$|€|£)?\d[\d,.]*\s*(?:%|x|×|k|m|b|cr|lakh|crore|million|billion|years?|yrs?|months?|days?|hours?|hrs?|mins?|users?|customers?|views?)?/i;
-const STEP_RE = /\b(first|second|third|fourth|step\s*\d+|pehle|doosra|teesra|finally|lastly|number\s*one|number\s*two|number\s*three)\b/i;
+const STEP_RE = /\b(first|second|third|fourth|step\s*\d+|pehle|doosra|teesra|finally|lastly|number\s*one|number\s*two|number\s*three|reasons?|tips?|rules?|things?)\b/i;
 const CONTRAST_RE = /\b(vs\.?|versus|instead\s+of|before|after|wrong|right|mistake|truth|myth|reality|nahi|balki|lekin|however)\b/i;
+const HOOK_ALERT_RE = /\b(wait|secret|stop|truth|reality|mistake|sunno|sach|never|warning|listen)\b/i;
 
 const FILLER_WORDS = new Set([
   "um", "uh", "erm", "hmm", "mmm", "umm", "uhh", "matlab", "arre",
@@ -147,7 +148,10 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
     const wStart = i * winSize;
     const wEnd = (i + 1) * winSize;
     const candidates = pickBestInWindow(wStart, wEnd);
-    const chosen = candidates.find((c) => NUMBER_RE.test(c.text) || STEP_RE.test(c.text) || CONTRAST_RE.test(c.text)) ?? candidates[0];
+    const chosen =
+      candidates.find(
+        (c) => HOOK_ALERT_RE.test(c.text) || NUMBER_RE.test(c.text) || STEP_RE.test(c.text) || CONTRAST_RE.test(c.text)
+      ) ?? candidates[0];
     if (!chosen) continue;
 
     // Avoid overlapping aborted retakes
@@ -158,31 +162,66 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
     if (end - start < 2.0) continue;
 
     const shortTitle = chosen.words.slice(0, 5).map((w) => w.word).join(" ").replace(/[.!?]+$/, "").slice(0, 48);
+    const fullPhrase = chosen.words.slice(0, 10).map((w) => w.word).join(" ").replace(/[.!?]+$/, "").slice(0, 68);
     const numStat = parseNumericStat(chosen.text);
 
-    if (numStat && i % 2 === 0) {
-      const kind = numStat.unit === "%" ? "dot_matrix" : "stat_counter";
+    if (HOOK_ALERT_RE.test(chosen.text) && !numStat && i % 2 === 0) {
+      const useNotif = i % 4 === 0;
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
-        kind,
+        kind: useNotif ? "notification_pop" : "news_highlight",
+        theme: recommendedMotionTheme,
+        start,
+        end,
+        title: useNotif ? (shortTitle || "Wait — watch this") : (fullPhrase || shortTitle || "Key Insight"),
+        subtitle: useNotif ? (fullPhrase.slice(0, 48) || "Key point coming up") : "FEATURED BRIEF",
+        displayMode: useNotif ? "overlay" : "cutaway",
+      });
+    } else if (numStat) {
+      const numCycle: Array<"kinetic_counter" | "stat_counter" | "bar_chart" | "line_chart" | "dot_matrix"> = [
+        "kinetic_counter",
+        "stat_counter",
+        "bar_chart",
+        "line_chart",
+        "dot_matrix",
+      ];
+      const pickKind =
+        numStat.unit === "%" && i % 2 === 0
+          ? "kinetic_counter"
+          : numCycle[i % numCycle.length];
+      motionGraphics.push({
+        id: `local-mg-${i + 1}`,
+        kind: pickKind,
         theme: recommendedMotionTheme,
         start,
         end,
         title: shortTitle || "Key Metric",
-        value: kind === "dot_matrix" ? Math.min(100, Math.round(numStat.value)) : numStat.value,
+        value: pickKind === "dot_matrix" ? Math.min(100, Math.round(numStat.value)) : numStat.value,
         fromValue: 0,
-        unit: numStat.unit || (kind === "dot_matrix" ? "%" : ""),
+        unit: numStat.unit || (pickKind === "dot_matrix" || pickKind === "kinetic_counter" ? "%" : ""),
         displayMode: "cutaway",
       });
     } else if (STEP_RE.test(chosen.text)) {
+      const useBento = i % 2 === 0;
+      const parsedSteps = chosen.words
+        .slice(0, 8)
+        .map((w) => w.word)
+        .join(" ")
+        .split(/,|and|then/i)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 4);
+      while (parsedSteps.length < (useBento ? 4 : 3)) {
+        parsedSteps.push(["Hook", "Cut Pauses", "Show Proof", "Execute"][parsedSteps.length] ?? "Next Step");
+      }
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
-        kind: "timeline_step",
+        kind: useBento ? "bento_grid" : "timeline_step",
         theme: recommendedMotionTheme,
         start,
         end,
-        title: "Key Steps",
-        steps: chosen.words.slice(0, 6).map((w) => w.word).join(" ").split(/,|and|then/i).map((s) => s.trim()).filter(Boolean).slice(0, 3).concat(["Execute"]).slice(0, 3),
+        title: useBento ? "Breakdown" : "Key Steps",
+        steps: useBento ? parsedSteps.slice(0, 4) : parsedSteps.slice(0, 3),
         displayMode: "cutaway",
       });
     } else if (CONTRAST_RE.test(chosen.text)) {
@@ -198,7 +237,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         afterText: (parts[1] ?? shortTitle).trim().slice(0, 36),
         displayMode: "cutaway",
       });
-    } else if (i % 3 === 1) {
+    } else if (i % 4 === 1) {
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
         kind: "side_element",
@@ -210,7 +249,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         side: i % 2 === 0 ? "right" : "left",
         displayMode: "overlay",
       });
-    } else if (i % 3 === 2) {
+    } else if (i % 4 === 2) {
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
         kind: "behind_wave",
@@ -221,14 +260,16 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         displayMode: "behind",
       });
     } else {
+      const useSocial = i % 2 === 1;
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
-        kind: "quote_card",
+        kind: useSocial ? "social_card" : "quote_card",
         theme: recommendedMotionTheme,
         start,
         end,
-        title: chosen.words.slice(0, 8).map((w) => w.word).join(" ").slice(0, 58) || "Key Takeaway",
-        subtitle: "KEY TAKEAWAY",
+        title: fullPhrase || "Key Takeaway",
+        subtitle: useSocial ? "Creator Note" : "KEY TAKEAWAY",
+        value: useSocial ? 12400 + i * 950 : undefined,
         displayMode: "cutaway",
       });
     }

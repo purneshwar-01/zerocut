@@ -115,7 +115,12 @@ export type MotionGraphicKind =
   | "bar_chart"
   | "side_element"
   | "behind_wave"
-  | "callout_pill";
+  | "callout_pill"
+  | "news_highlight"
+  | "notification_pop"
+  | "social_card"
+  | "kinetic_counter"
+  | "bento_grid";
 
 export interface MotionChartPoint {
   label: string;
@@ -425,7 +430,7 @@ export const DEFAULT_SETTINGS: Settings = {
   musicVolume: 0.35,
   autoDucking: true,
   sfxEnabled: true,
-  sfxVolume: 0.45,
+  sfxVolume: 0.35,
   brandAccent: "#ff5a1f",
   brandFontWeight: "bold",
   hideWatermark: true,

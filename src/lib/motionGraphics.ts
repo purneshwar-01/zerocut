@@ -21,6 +21,12 @@ import {
   springIn,
   staggerProgress,
 } from "./motionMath";
+import {
+  drawAmbientBackdrop,
+  formatAnimatedCounter,
+  spring,
+  stagger,
+} from "./motionPhysics";
 
 export interface MotionThemePalette {
   id: MotionThemeId;
@@ -191,7 +197,13 @@ export function resolveMotionDisplayMode(item: MotionGraphicItem): MotionDisplay
   if (item.displayMode) return item.displayMode;
   if (item.kind === "behind_wave") return "behind";
   if (item.kind === "lower_third" || item.kind === "speaker_intro") return "spotlight";
-  if (item.kind === "callout_pill" || item.kind === "side_element") return "overlay";
+  if (
+    item.kind === "callout_pill" ||
+    item.kind === "side_element" ||
+    item.kind === "notification_pop"
+  ) {
+    return "overlay";
+  }
   return "cutaway";
 }
 
@@ -396,6 +408,70 @@ export const MOTION_GRAPHIC_CATALOG: MotionCatalogEntry[] = [
       displayMode: "overlay",
     },
   },
+  {
+    kind: "news_highlight",
+    name: "News Highlight",
+    tagline: "Headline + highlighter sweep",
+    icon: "▰",
+    defaultItem: {
+      kind: "news_highlight",
+      title: "Short-form clarity beats long editing tricks every time",
+      subtitle: "INDUSTRY BRIEF",
+      displayMode: "cutaway",
+    },
+  },
+  {
+    kind: "notification_pop",
+    name: "Notification Pop",
+    tagline: "Top frosted alert banner",
+    icon: "◔",
+    defaultItem: {
+      kind: "notification_pop",
+      title: "Read this before posting",
+      subtitle: "Cut dead air in the first 3 seconds",
+      displayMode: "overlay",
+    },
+  },
+  {
+    kind: "social_card",
+    name: "Social Post",
+    tagline: "Verified post + ticking likes",
+    icon: "✦",
+    defaultItem: {
+      kind: "social_card",
+      title: "The best editors remove distractions instead of adding clutter.",
+      subtitle: "Creator Note",
+      value: 14200,
+      unit: "",
+      displayMode: "cutaway",
+    },
+  },
+  {
+    kind: "kinetic_counter",
+    name: "Kinetic Counter",
+    tagline: "Arc ring + animated stat",
+    icon: "◎",
+    defaultItem: {
+      kind: "kinetic_counter",
+      title: "Retention Lift",
+      subtitle: "Average 30-second hold",
+      value: 84,
+      unit: "%",
+      displayMode: "cutaway",
+    },
+  },
+  {
+    kind: "bento_grid",
+    name: "Bento Grid",
+    tagline: "Staggered 2×2 breakdown",
+    icon: "⊞",
+    defaultItem: {
+      kind: "bento_grid",
+      title: "Four Rules",
+      steps: ["Hook Fast", "Cut Pauses", "Show Proof", "Loop Ending"],
+      displayMode: "cutaway",
+    },
+  },
 ];
 
 export function getMotionCatalogEntry(kind: MotionGraphicKind): MotionCatalogEntry {
@@ -527,46 +603,10 @@ function drawEditorialStage(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  theme: MotionThemePalette
+  theme: MotionThemePalette,
+  tSec = 0
 ): void {
-  const grad = ctx.createRadialGradient(
-    w * 0.5,
-    h * 0.44,
-    Math.min(w, h) * 0.05,
-    w * 0.5,
-    h * 0.5,
-    Math.max(w, h) * 0.72
-  );
-  grad.addColorStop(0, theme.bg);
-  grad.addColorStop(1, theme.bgEnd);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-
-  // Ambient accent glow (very soft, agency editorial feel)
-  const glow = ctx.createRadialGradient(
-    w * 0.5,
-    h * 0.48,
-    0,
-    w * 0.5,
-    h * 0.48,
-    Math.max(w, h) * 0.45
-  );
-  glow.addColorStop(0, hexToRgba(theme.accent.startsWith("#") ? theme.accent : "#38BDF8", theme.isLight ? 0.09 : 0.12));
-  glow.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, w, h);
-
-  // Ultra-subtle 3.5%–5% dot-grid texture
-  const gap = Math.max(20, Math.round(Math.min(w, h) * 0.065));
-  const dotR = Math.max(1, Math.round(Math.min(w, h) * 0.0022));
-  ctx.fillStyle = theme.grid;
-  for (let y = Math.round(gap / 2); y < h; y += gap) {
-    for (let x = Math.round(gap / 2); x < w; x += gap) {
-      ctx.beginPath();
-      ctx.arc(x, y, dotR, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
+  drawAmbientBackdrop(ctx, w, h, tSec, theme);
 }
 
 function drawEyebrowPill(
@@ -637,24 +677,34 @@ function drawFullCutaway(
   remaining: number,
   theme: MotionThemePalette
 ): void {
-  const fade = clamp01(elapsed / 0.18) * clamp01(remaining / 0.18);
+  const exitP = fadeOutTail(remaining, 0.22);
+  const fade = clamp01(elapsed / 0.18) * exitP;
   if (fade <= 0.01) return;
 
   const isVertical = h > w;
   const minD = Math.min(w, h);
   const safePad = Math.round(minD * 0.1);
-  const enter = springIn(elapsed, 0.44);
+  const enter = spring(elapsed, { stiffness: 250, damping: 18, mass: 1 });
+  const cardScale = (0.94 + 0.06 * Math.min(1.06, enter)) * (0.96 + 0.04 * exitP);
+  const floatY = Math.sin(elapsed * 2.1) * 3;
+  const exitSlideY = (1 - exitP) * 14;
 
   ctx.save();
   ctx.globalAlpha = fade;
-  drawEditorialStage(ctx, w, h, theme);
+  drawEditorialStage(ctx, w, h, theme, elapsed);
+
+  // Apply gentle spring scale + breathing parallax ONLY to foreground content
+  ctx.translate(w / 2, h / 2 + floatY + exitSlideY);
+  ctx.scale(cardScale, cardScale);
+  ctx.translate(-w / 2, -h / 2);
 
   switch (item.kind) {
     case "stat_counter": {
       const target = item.value ?? 15;
       const from = item.fromValue ?? 0;
       const prog = easeOutExpo(elapsed / 0.9);
-      const statStr = formatAnimatedStat(from, target, prog, item.unit ?? "");
+      const rawTarget = formatAnimatedStat(from, target, 1, item.unit ?? "");
+      const statStr = from === 0 ? formatAnimatedCounter(rawTarget, prog) : formatAnimatedStat(from, target, prog, item.unit ?? "");
 
       drawEyebrowPill(ctx, "KEY STAT", w / 2, h * 0.24, minD, theme);
 
@@ -1249,6 +1299,333 @@ function drawFullCutaway(
       ctx.fillRect(w / 2 - ruleW / 2, startY + lines.length * lh * 0.68 + 8, ruleW, Math.max(4, Math.round(minD * 0.01)));
       break;
     }
+
+    case "news_highlight": {
+      const cardW = Math.min(w - safePad * 1.4, Math.round(w * (isVertical ? 0.88 : 0.72)));
+      const cardH = Math.round(h * (isVertical ? 0.44 : 0.56));
+      const cx = (w - cardW) / 2;
+      const cy = (h - cardH) / 2;
+      const pad = Math.round(minD * 0.055);
+      const radius = Math.max(12, Math.round(minD * 0.028));
+
+      ctx.shadowColor = theme.shadow;
+      ctx.shadowBlur = Math.max(16, Math.round(minD * 0.05));
+      ctx.shadowOffsetY = Math.round(minD * 0.018);
+      ctx.fillStyle = theme.surface;
+      roundRect(ctx, cx, cy, cardW, cardH, radius);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = theme.border;
+      ctx.lineWidth = 1.5;
+      roundRect(ctx, cx, cy, cardW, cardH, radius);
+      ctx.stroke();
+
+      // Top editorial rule + category badge
+      const tagFs = Math.max(9, Math.round(minD * 0.028));
+      const tagText = (item.subtitle || "FEATURED INSIGHT").toUpperCase();
+      ctx.font = `700 ${tagFs}px ${MONO_FONT}`;
+      const tagW = ctx.measureText(tagText).width + tagFs * 1.4;
+      const tagH = tagFs * 1.8;
+      ctx.fillStyle = theme.accent;
+      roundRect(ctx, cx + pad, cy + pad, tagW, tagH, 4);
+      ctx.fill();
+      ctx.fillStyle = theme.accentText;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tagText, cx + pad + tagW / 2, cy + pad + tagH / 2 + 0.5);
+
+      ctx.fillStyle = theme.muted;
+      ctx.textAlign = "right";
+      ctx.font = `600 ${tagFs}px ${MONO_FONT}`;
+      ctx.fillText("BRIEF · 2026", cx + cardW - pad, cy + pad + tagH / 2 + 0.5);
+
+      ctx.fillStyle = theme.border;
+      ctx.fillRect(cx + pad, cy + pad + tagH + pad * 0.45, cardW - pad * 2, 1.5);
+
+      // Headline with staggered translucent highlighter pen sweep behind lines
+      const headline = item.title || "Key takeaway worth highlighting";
+      const hFs = fitFontSize(
+        ctx,
+        headline,
+        (cardW - pad * 2) * 2.1,
+        Math.round(minD * (isVertical ? 0.072 : 0.076)),
+        16,
+        (fs) => `900 ${fs}px ${TITLE_FONT}`
+      );
+      ctx.font = `900 ${hFs}px ${TITLE_FONT}`;
+      const lines = wrapText(ctx, headline, cardW - pad * 2, 3);
+      const lh = hFs * 1.24;
+      const bodyTop = cy + pad + tagH + pad * 0.95;
+      const startY = bodyTop + (cy + cardH - pad - bodyTop - lines.length * lh) * 0.35;
+
+      lines.forEach((ln, idx) => {
+        const ly = startY + idx * lh;
+        const lw = ctx.measureText(ln).width;
+        const sweepP = clamp01((elapsed - 0.24 - idx * 0.22) / 0.52);
+        const hiColor = theme.isLight ? hexToRgba(theme.accent.startsWith("#") ? theme.accent : "#F4E84A", 0.72) : hexToRgba(theme.accent.startsWith("#") ? theme.accent : "#38BDF8", 0.38);
+        drawHighlighterSweep(ctx, cx + pad - 4, ly + hFs * 0.14, lw + 8, hFs * 0.88, sweepP, hiColor);
+
+        ctx.fillStyle = theme.text;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(ln, cx + pad, ly);
+      });
+      break;
+    }
+
+    case "social_card": {
+      const cardW = Math.min(w - safePad * 1.4, Math.round(w * (isVertical ? 0.88 : 0.66)));
+      const cardH = Math.round(h * (isVertical ? 0.44 : 0.56));
+      const cx = (w - cardW) / 2;
+      const cy = (h - cardH) / 2;
+      const pad = Math.round(minD * 0.055);
+      const radius = Math.max(14, Math.round(minD * 0.032));
+
+      ctx.shadowColor = theme.shadow;
+      ctx.shadowBlur = Math.max(16, Math.round(minD * 0.055));
+      ctx.shadowOffsetY = Math.round(minD * 0.018);
+      ctx.fillStyle = theme.surface;
+      roundRect(ctx, cx, cy, cardW, cardH, radius);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = theme.border;
+      ctx.lineWidth = 1.5;
+      roundRect(ctx, cx, cy, cardW, cardH, radius);
+      ctx.stroke();
+
+      // Circular monogram avatar + verified badge
+      const avR = Math.max(16, Math.round(minD * 0.052));
+      const avX = cx + pad + avR;
+      const avY = cy + pad + avR;
+      ctx.fillStyle = theme.accent;
+      ctx.beginPath();
+      ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+      ctx.fill();
+      const authorLabel = (item.subtitle || "Creator Note").trim();
+      const initial = (authorLabel[0] || "C").toUpperCase();
+      ctx.fillStyle = theme.accentText;
+      ctx.font = `900 ${Math.round(avR * 0.92)}px ${TITLE_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(initial, avX, avY + 1);
+
+      const nameFs = Math.max(12, Math.round(minD * 0.038));
+      const nameX = avX + avR + Math.round(minD * 0.025);
+      const safeName = truncateToWidth(ctx, authorLabel, cardW - pad * 2 - avR * 3);
+      ctx.fillStyle = theme.text;
+      ctx.font = `800 ${nameFs}px ${TITLE_FONT}`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(safeName, nameX, avY + 2);
+
+      // Verified check circle vector
+      const nameW = ctx.measureText(safeName).width;
+      const badgeR = Math.max(6, Math.round(nameFs * 0.44));
+      const badgeX = nameX + nameW + badgeR + 6;
+      const badgeY = avY - nameFs * 0.34;
+      ctx.fillStyle = "#2563EB";
+      ctx.beginPath();
+      ctx.arc(badgeX, badgeY, badgeR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = Math.max(1.4, badgeR * 0.28);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(badgeX - badgeR * 0.42, badgeY + 0.5);
+      ctx.lineTo(badgeX - badgeR * 0.08, badgeY + badgeR * 0.36);
+      ctx.lineTo(badgeX + badgeR * 0.45, badgeY - badgeR * 0.34);
+      ctx.stroke();
+
+      ctx.fillStyle = theme.muted;
+      ctx.font = `500 ${Math.max(9, Math.round(nameFs * 0.72))}px ${MONO_FONT}`;
+      ctx.textBaseline = "top";
+      ctx.fillText("@creator · verified", nameX, avY + 4);
+
+      // Staggered post text reveal
+      const bodyFs = fitFontSize(
+        ctx,
+        item.title,
+        (cardW - pad * 2) * 2.2,
+        Math.round(minD * (isVertical ? 0.06 : 0.062)),
+        13,
+        (fs) => `700 ${fs}px ${BODY_FONT}`
+      );
+      ctx.font = `700 ${bodyFs}px ${BODY_FONT}`;
+      const lines = wrapText(ctx, item.title, cardW - pad * 2, 3);
+      const lh = bodyFs * 1.32;
+      const bodyY = avY + avR + Math.round(minD * 0.045);
+      lines.forEach((ln, idx) => {
+        const sp = stagger(elapsed, idx, 0.11, 0.34);
+        ctx.save();
+        ctx.globalAlpha *= clamp01(sp);
+        ctx.fillStyle = theme.text;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(ln, cx + pad, bodyY + idx * lh + (1 - Math.min(1, sp)) * 14);
+        ctx.restore();
+      });
+
+      // Bottom hairline + ticking like / repost micro-counters
+      const footY = cy + cardH - pad;
+      ctx.fillStyle = theme.border;
+      ctx.fillRect(cx + pad, footY - Math.round(minD * 0.055), cardW - pad * 2, 1);
+
+      const likeTarget = Math.max(120, Math.round(item.value ?? 14200));
+      const repostTarget = Math.round(likeTarget * 0.24);
+      const countP = easeOutExpo((elapsed - 0.18) / 1.05);
+      const statFs = Math.max(10, Math.round(minD * 0.032));
+      ctx.font = `700 ${statFs}px ${MONO_FONT}`;
+      ctx.textBaseline = "bottom";
+      ctx.textAlign = "left";
+      ctx.fillStyle = theme.danger;
+      ctx.fillText("♥", cx + pad, footY);
+      ctx.fillStyle = theme.text;
+      ctx.fillText(formatAnimatedCounter(likeTarget.toLocaleString("en-US"), countP), cx + pad + statFs * 1.1, footY);
+
+      const repX = cx + pad + Math.round(cardW * 0.34);
+      ctx.fillStyle = theme.positive;
+      ctx.fillText("↻", repX, footY);
+      ctx.fillStyle = theme.text;
+      ctx.fillText(formatAnimatedCounter(repostTarget.toLocaleString("en-US"), countP), repX + statFs * 1.1, footY);
+      break;
+    }
+
+    case "kinetic_counter": {
+      const target = item.value ?? 84;
+      const unit = item.unit ?? "%";
+      const pctRatio = unit === "%" ? clamp01(target / 100) : 0.78;
+      const prog = easeOutExpo(elapsed / 1.0);
+      const ringR = Math.round(minD * (isVertical ? 0.22 : 0.24));
+      const ringCx = w / 2;
+      const ringCy = h * 0.48;
+      const strokeW = Math.max(10, Math.round(ringR * 0.14));
+
+      drawEyebrowPill(ctx, item.subtitle || "KEY METRIC", ringCx, h * 0.16, minD, theme);
+
+      ctx.strokeStyle = theme.dotOff;
+      ctx.lineWidth = strokeW;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(ringCx, ringCy, ringR, -Math.PI / 2, Math.PI * 1.5);
+      ctx.stroke();
+
+      const arcColor = theme.accent.startsWith("#") ? theme.accent : "#38BDF8";
+      ctx.save();
+      ctx.strokeStyle = arcColor;
+      ctx.lineWidth = strokeW;
+      ctx.lineCap = "round";
+      ctx.shadowColor = hexToRgba(arcColor, 0.45);
+      ctx.shadowBlur = Math.max(8, Math.round(strokeW * 0.9));
+      ctx.beginPath();
+      ctx.arc(ringCx, ringCy, ringR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pctRatio * prog);
+      ctx.stroke();
+      ctx.restore();
+
+      const finalStr = formatAnimatedStat(0, target, 1, unit);
+      const numStr = formatAnimatedCounter(finalStr, prog);
+      const numFs = fitFontSize(
+        ctx,
+        finalStr,
+        ringR * 1.62,
+        Math.round(ringR * 0.56),
+        18,
+        (fs) => `900 ${fs}px ${TITLE_FONT}`
+      );
+      ctx.fillStyle = theme.text;
+      ctx.font = `900 ${numFs}px ${TITLE_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(numStr, ringCx, ringCy);
+
+      const titleFs = fitFontSize(
+        ctx,
+        item.title,
+        w - safePad * 2,
+        Math.round(minD * 0.056),
+        13,
+        (fs) => `800 ${fs}px ${TITLE_FONT}`
+      );
+      ctx.font = `800 ${titleFs}px ${TITLE_FONT}`;
+      ctx.fillStyle = theme.text;
+      ctx.fillText(truncateToWidth(ctx, item.title, w - safePad * 2), ringCx, ringCy + ringR + titleFs * 1.15);
+      break;
+    }
+
+    case "bento_grid": {
+      const tiles = parseSteps(item).slice(0, 4);
+      while (tiles.length < 4) tiles.push(`Point 0${tiles.length + 1}`);
+      drawEyebrowPill(ctx, item.title || "BREAKDOWN", w / 2, h * 0.16, minD, theme);
+
+      const gridW = Math.min(w - safePad * 1.6, Math.round(w * (isVertical ? 0.88 : 0.74)));
+      const gridH = Math.round(h * (isVertical ? 0.52 : 0.58));
+      const gx = (w - gridW) / 2;
+      const gy = h * 0.25;
+      const gap = Math.max(10, Math.round(minD * 0.032));
+      const tileW = (gridW - gap) / 2;
+      const tileH = (gridH - gap) / 2;
+      const radius = Math.max(12, Math.round(minD * 0.03));
+
+      tiles.forEach((label, idx) => {
+        const sp = stagger(elapsed, idx, 0.12, 0.36);
+        if (sp <= 0.01) return;
+        const col = idx % 2;
+        const row = Math.floor(idx / 2);
+        const tx = gx + col * (tileW + gap);
+        const ty = gy + row * (tileH + gap);
+        const tcx = tx + tileW / 2;
+        const tcy = ty + tileH / 2;
+
+        ctx.save();
+        ctx.globalAlpha *= clamp01(sp);
+        ctx.translate(tcx, tcy);
+        const sc = 0.86 + 0.14 * Math.min(1.06, sp);
+        ctx.scale(sc, sc);
+        ctx.translate(-tcx, -tcy);
+
+        const isHeroTile = idx === 3;
+        ctx.fillStyle = isHeroTile ? theme.accent : theme.surface;
+        ctx.strokeStyle = isHeroTile ? theme.accent : theme.border;
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, tx, ty, tileW, tileH, radius);
+        ctx.fill();
+        ctx.stroke();
+
+        const pad = Math.round(Math.min(tileW, tileH) * 0.14);
+        const pillFs = Math.max(9, Math.round(minD * 0.028));
+        ctx.font = `800 ${pillFs}px ${MONO_FONT}`;
+        const pw = pillFs * 2.1;
+        const ph = pillFs * 1.45;
+        ctx.fillStyle = isHeroTile ? theme.accentText : theme.accent;
+        roundRect(ctx, tx + pad, ty + pad, pw, ph, ph / 2);
+        ctx.fill();
+        ctx.fillStyle = isHeroTile ? theme.accent : theme.accentText;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`0${idx + 1}`, tx + pad + pw / 2, ty + pad + ph / 2 + 0.5);
+
+        const lFs = fitFontSize(
+          ctx,
+          label,
+          tileW - pad * 2,
+          Math.round(minD * (isVertical ? 0.05 : 0.052)),
+          12,
+          (fs) => `800 ${fs}px ${TITLE_FONT}`
+        );
+        ctx.font = `800 ${lFs}px ${TITLE_FONT}`;
+        ctx.fillStyle = isHeroTile ? theme.accentText : theme.text;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        const wLines = wrapText(ctx, label, tileW - pad * 2, 2);
+        wLines.forEach((ln, li) => {
+          ctx.fillText(ln, tx + pad, ty + tileH - pad - (wLines.length - 1 - li) * (lFs * 1.15));
+        });
+        ctx.restore();
+      });
+      break;
+    }
   }
 
   ctx.restore();
@@ -1370,6 +1747,27 @@ export function getMotionGraphicBounds(
 ): MotionRect {
   const isVertical = outH > outW;
   const base = Math.min(outW, outH);
+
+  if (item.kind === "notification_pop") {
+    const w = Math.min(Math.round(outW * 0.92), Math.max(180, Math.round(isVertical ? outW * 0.88 : outW * 0.44)));
+    const h = Math.min(Math.round(outH * 0.22), Math.max(54, Math.round(base * (isVertical ? 0.14 : 0.145))));
+    if (typeof item.x === "number" && typeof item.y === "number") {
+      const cx = Math.max(0.15, Math.min(0.85, item.x)) * outW;
+      const cy = Math.max(0.08, Math.min(0.85, item.y)) * outH;
+      return {
+        x: Math.max(8, Math.min(outW - w - 8, Math.round(cx - w / 2))),
+        y: Math.max(8, Math.min(outH - h - 8, Math.round(cy - h / 2))),
+        w,
+        h,
+      };
+    }
+    return {
+      x: Math.round((outW - w) / 2),
+      y: Math.max(12, Math.round(outH * (isVertical ? 0.09 : 0.055))),
+      w,
+      h,
+    };
+  }
 
   if (item.kind === "side_element") {
     const w = Math.min(
@@ -1817,6 +2215,18 @@ export function renderMotionGraphicsOnCanvas(
     }
 
     const rect = getMotionGraphicBounds(item, width, height);
+    if (item.kind === "notification_pop") {
+      drawNotificationPop(
+        ctx,
+        item,
+        rect,
+        elapsed,
+        remaining,
+        theme,
+        Boolean(selectedId && item.id === selectedId)
+      );
+      continue;
+    }
     if (item.kind === "side_element") {
       drawSideElement(
         ctx,
@@ -1831,4 +2241,104 @@ export function renderMotionGraphicsOnCanvas(
     }
     drawOverlayPill(ctx, item, rect, elapsed, remaining, theme, Boolean(selectedId && item.id === selectedId));
   }
+}
+
+/**
+ * Frosted-glass iOS/macOS style notification banner sliding in from the top third
+ * with spring bounce — overlays cleanly without blocking the speaker's face.
+ */
+function drawNotificationPop(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  rect: MotionRect,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette,
+  selected: boolean
+): void {
+  const enter = spring(elapsed, { stiffness: 310, damping: 18, mass: 1 });
+  const exit = fadeOutTail(remaining, 0.22);
+  const alpha = clamp01(enter) * exit;
+  if (alpha <= 0.01) return;
+
+  const { x, y, w, h } = rect;
+  const slideY = (1 - enter) * -(h + 24) - (1 - exit) * (h * 0.5);
+  const radius = Math.max(12, Math.round(h * 0.24));
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(0, slideY);
+
+  ctx.shadowColor = "rgba(0,0,0,0.34)";
+  ctx.shadowBlur = Math.max(14, Math.round(h * 0.28));
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = theme.isLight ? "rgba(255, 255, 255, 0.90)" : "rgba(18, 22, 32, 0.86)";
+  roundRect(ctx, x, y, w, h, radius);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  ctx.strokeStyle = theme.isLight ? "rgba(17,17,17,0.12)" : "rgba(255,255,255,0.16)";
+  ctx.lineWidth = 1.25;
+  roundRect(ctx, x, y, w, h, radius);
+  ctx.stroke();
+
+  const pad = Math.max(10, Math.round(h * 0.18));
+  const iconSize = h - pad * 2;
+  ctx.fillStyle = theme.accent;
+  roundRect(ctx, x + pad, y + pad, iconSize, iconSize, Math.max(7, Math.round(iconSize * 0.24)));
+  ctx.fill();
+
+  const icx = x + pad + iconSize / 2;
+  const icy = y + pad + iconSize / 2;
+  const br = iconSize * 0.26;
+  ctx.strokeStyle = theme.accentText;
+  ctx.lineWidth = Math.max(1.6, iconSize * 0.065);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.arc(icx, icy - br * 0.18, br * 0.68, Math.PI, 0, false);
+  ctx.lineTo(icx + br * 0.9, icy + br * 0.68);
+  ctx.lineTo(icx - br * 0.9, icy + br * 0.68);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(icx, icy + br * 0.92, br * 0.18, 0, Math.PI * 2);
+  ctx.fillStyle = theme.accentText;
+  ctx.fill();
+
+  const tx = x + pad + iconSize + Math.max(10, Math.round(h * 0.18));
+  const rightPad = pad + Math.round(h * 0.56);
+  const maxTW = Math.max(40, x + w - tx - rightPad);
+
+  const titleFs = Math.max(10, Math.round(h * 0.24));
+  ctx.font = `800 ${titleFs}px ${TITLE_FONT}`;
+  ctx.fillStyle = theme.text;
+  ctx.textAlign = "left";
+  ctx.textBaseline = item.subtitle ? "bottom" : "middle";
+  ctx.fillText(truncateToWidth(ctx, item.title, maxTW), tx, item.subtitle ? y + h * 0.49 : y + h / 2);
+
+  if (item.subtitle) {
+    const subFs = Math.max(9, Math.round(h * 0.185));
+    ctx.font = `500 ${subFs}px ${BODY_FONT}`;
+    ctx.fillStyle = theme.muted;
+    ctx.textBaseline = "top";
+    ctx.fillText(truncateToWidth(ctx, item.subtitle, maxTW + Math.round(h * 0.36)), tx, y + h * 0.53);
+  }
+
+  ctx.font = `600 ${Math.max(8, Math.round(h * 0.165))}px ${MONO_FONT}`;
+  ctx.fillStyle = theme.muted;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "top";
+  ctx.fillText("now", x + w - pad, y + pad + 2);
+
+  if (selected) {
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = theme.accent;
+    roundRect(ctx, x - 3, y - 3, w + 6, h + 6, radius + 3);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
 }

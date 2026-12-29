@@ -9,6 +9,14 @@
 import type { KeepSegment, MusicTrackId, Settings } from "./types";
 import type { ZoomEvent } from "./overlayRenderer";
 import { clampCrossfadeMs } from "./audio";
+import {
+  mixSfxIntoPcm,
+  synthesizeSfxSamples,
+  type SfxEvent,
+  type SfxKind,
+} from "./sfxEngine";
+
+export type { SfxEvent, SfxKind };
 
 export interface MusicTrackMeta {
   id: MusicTrackId;
@@ -144,45 +152,13 @@ function synthesizeMoodLoop(trackId: Exclude<MusicTrackId, "none" | "custom">, s
   return out;
 }
 
-/* ---------- Auto SFX Synthesizer (Whoosh / Pop / Flash) ---------- */
-
-export type SfxKind = "whoosh" | "pop" | "flash";
+/* ---------- Auto SFX Synthesizer (delegated to pure-DSP sfxEngine.ts) ---------- */
 
 export function synthesizeSfxBuffer(kind: SfxKind, sampleRate = 48000): AudioBuffer {
-  const dur = kind === "whoosh" ? 0.28 : kind === "flash" ? 0.22 : 0.11;
-  const len = Math.floor(dur * sampleRate);
-  const ctx = new OfflineAudioContext(1, len, sampleRate);
-  const buf = ctx.createBuffer(1, len, sampleRate);
-  const data = buf.getChannelData(0);
-
-  if (kind === "whoosh") {
-    let lp = 0;
-    for (let i = 0; i < len; i++) {
-      const p = i / len;
-      const env = Math.sin(Math.PI * p);
-      const noise = Math.random() * 2 - 1;
-      const alpha = 0.04 + 0.35 * Math.sin(Math.PI * p);
-      lp += alpha * (noise - lp);
-      data[i] = lp * env * 0.75;
-    }
-  } else if (kind === "pop") {
-    for (let i = 0; i < len; i++) {
-      const t = i / sampleRate;
-      const env = Math.exp(-t * 36);
-      const freq = 520 - 340 * (i / len);
-      data[i] = Math.sin(2 * Math.PI * freq * t) * env * 0.65;
-    }
-  } else {
-    // flash shimmer chirp
-    for (let i = 0; i < len; i++) {
-      const t = i / sampleRate;
-      const env = Math.exp(-t * 16) * Math.min(1, t / 0.01);
-      data[i] =
-        (Math.sin(2 * Math.PI * (880 + 1200 * (i / len)) * t) * 0.35 +
-          Math.sin(2 * Math.PI * 1760 * t) * 0.15) *
-        env;
-    }
-  }
+  const samples = synthesizeSfxSamples(kind, sampleRate);
+  const ctx = new OfflineAudioContext(1, samples.length, sampleRate);
+  const buf = ctx.createBuffer(1, samples.length, sampleRate);
+  buf.getChannelData(0).set(samples);
   return buf;
 }
 
@@ -286,7 +262,8 @@ export async function renderMixedAudio(
   zoomEvents: ZoomEvent[],
   hasHook: boolean,
   customMusicBuffer: AudioBuffer | null,
-  targetSampleRate = 48000
+  targetSampleRate = 48000,
+  extraSfxEvents?: SfxEvent[]
 ): Promise<AudioBuffer> {
   const cutVoice = sliceWithMicroCrossfades(srcBuffer, keeps, 35);
   const outDur = Math.max(0.1, cutVoice.duration);
@@ -358,28 +335,27 @@ export async function renderMixedAudio(
     musicSrc.stop(outDur);
   }
 
-  // 3) Auto SFX Sync (whoosh / pop / flash on zoom-ins & 3s hook)
-  const triggers = collectSfxTriggers(settings, zoomEvents, hasHook);
-  if (triggers.length > 0 && settings.sfxVolume > 0.001) {
-    const sfxBuffers: Record<SfxKind, AudioBuffer> = {
-      whoosh: synthesizeSfxBuffer("whoosh", targetSampleRate),
-      pop: synthesizeSfxBuffer("pop", targetSampleRate),
-      flash: synthesizeSfxBuffer("flash", targetSampleRate),
-    };
-    const sfxMaster = ctx.createGain();
-    sfxMaster.gain.value = Math.max(0, Math.min(1, settings.sfxVolume)) * 0.5;
-    sfxMaster.connect(ctx.destination);
+  const rendered = await ctx.startRendering();
 
-    for (const trig of triggers) {
-      if (trig.time >= outDur - 0.02) continue;
-      const node = ctx.createBufferSource();
-      node.buffer = sfxBuffers[trig.kind];
-      node.connect(sfxMaster);
-      node.start(Math.max(0, trig.time));
-    }
+  // 3) Bake procedural Auto-SFX straight into PCM with Math.tanh soft-clipping safety limiter
+  const sfxEvents: SfxEvent[] =
+    extraSfxEvents && extraSfxEvents.length > 0
+      ? extraSfxEvents
+      : collectSfxTriggers(settings, zoomEvents, hasHook).map((tr) => ({
+          time: tr.time,
+          kind: tr.kind,
+          gain: 0.75,
+        }));
+  if (settings.sfxEnabled && sfxEvents.length > 0 && settings.sfxVolume > 0.001) {
+    mixSfxIntoPcm(
+      [rendered.getChannelData(0), rendered.getChannelData(1)],
+      rendered.sampleRate,
+      sfxEvents,
+      settings.sfxVolume
+    );
   }
 
-  return ctx.startRendering();
+  return rendered;
 }
 
 function scheduleAutoDucking(

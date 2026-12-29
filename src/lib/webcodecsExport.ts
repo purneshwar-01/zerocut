@@ -31,6 +31,7 @@ import type {
 } from "./types";
 import { decodeAudio } from "./audio";
 import { renderMixedAudio } from "./audioStudio";
+import { buildSfxEvents } from "./sfxEngine";
 import { hasActiveBehindWaveMotion, resolveMotionDisplayMode } from "./motionGraphics";
 import {
   getSpeakerCropRectForSpotlight,
@@ -453,6 +454,15 @@ export async function exportWithWebCodecs(
     onProgress?.(6, "Mixing audio (crossfades + voice polish)…");
     try {
       const srcAudio = await decodeAudio(file);
+      const sfxEvents = buildSfxEvents({
+        settings: opts.settings,
+        keeps,
+        zoomEvents,
+        motionGraphics: opts.motionGraphics,
+        brollClips: opts.brollClips,
+        videoEffects: opts.effectsEnabled ? opts.videoEffects : [],
+        hasHook,
+      });
       mixedAudio = await renderMixedAudio(
         srcAudio,
         keeps,
@@ -460,7 +470,8 @@ export async function exportWithWebCodecs(
         zoomEvents,
         hasHook,
         opts.customMusicBuffer,
-        48000
+        48000,
+        sfxEvents
       );
     } catch {
       mixedAudio = null;

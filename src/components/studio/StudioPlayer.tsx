@@ -36,6 +36,7 @@ import {
   segmentSingleSpeakerFrozenCutout,
 } from "@/lib/personSegmentation";
 import { playPreviewSfx } from "@/lib/audioStudio";
+import { buildSfxEvents } from "@/lib/sfxEngine";
 
 export default function StudioPlayer() {
   const {
@@ -283,21 +284,46 @@ export default function StudioPlayer() {
     [s.previewCuts, outputTime, zoomEvents]
   );
 
+  const sfxEvents = useMemo(
+    () =>
+      buildSfxEvents({
+        settings: s.settings,
+        keeps,
+        zoomEvents,
+        motionGraphics: s.motionGraphics,
+        brollClips: s.brollEnabled ? s.brollClips : [],
+        videoEffects: s.effectsEnabled ? s.videoEffects : [],
+        hasHook: Boolean(s.settings.hookEnabled && (s.settings.hookText || s.aiBlueprint?.hook_text)),
+      }),
+    [
+      s.settings,
+      keeps,
+      zoomEvents,
+      s.motionGraphics,
+      s.brollEnabled,
+      s.brollClips,
+      s.effectsEnabled,
+      s.videoEffects,
+      s.aiBlueprint?.hook_text,
+    ]
+  );
+
   useEffect(() => {
     if (!s.playing || !s.previewCuts || !s.settings.sfxEnabled) {
       lastZoomIdxRef.current = -1;
       return;
     }
-    const idx = zoomEvents.findIndex(
-      (ev) => outputTime >= ev.start && outputTime < ev.start + 0.25
+    const idx = sfxEvents.findIndex(
+      (ev) => outputTime >= ev.time && outputTime < ev.time + 0.16
     );
     if (idx >= 0 && idx !== lastZoomIdxRef.current) {
       lastZoomIdxRef.current = idx;
-      playPreviewSfx(idx % 2 === 0 ? "whoosh" : "pop", s.settings.sfxVolume);
+      const ev = sfxEvents[idx];
+      playPreviewSfx(ev.kind, s.settings.sfxVolume * (ev.gain ?? 1));
     } else if (idx < 0) {
       lastZoomIdxRef.current = -1;
     }
-  }, [s.playing, s.previewCuts, s.settings.sfxEnabled, s.settings.sfxVolume, outputTime, zoomEvents]);
+  }, [s.playing, s.previewCuts, s.settings.sfxEnabled, s.settings.sfxVolume, outputTime, sfxEvents]);
 
   const activeCaption = useMemo(
     () => (s.captionsOn ? resolveActiveCaption(s.currentTime, s.captions) : null),

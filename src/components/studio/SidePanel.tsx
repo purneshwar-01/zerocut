@@ -825,6 +825,7 @@ const THEME_LIST: MotionThemeId[] = EDITORIAL_THEME_IDS;
 function StepMotion() {
   const {
     s,
+    setSettings,
     setMotionThemeId,
     setMotionAccentColor,
     applyMotionThemeToAll,
@@ -842,6 +843,48 @@ function StepMotion() {
 
   return (
     <div>
+      {/* Procedural Auto-SFX Controls right inside Motion/Effects */}
+      <Section title="Procedural Auto-SFX">
+        <div className="rounded-xl border border-line bg-panel2 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-xs font-bold text-cream cursor-pointer">
+              <input
+                type="checkbox"
+                checked={s.settings.sfxEnabled}
+                onChange={(e) => setSettings({ sfxEnabled: e.target.checked })}
+              />
+              Auto-SFX on cards, zooms &amp; cuts
+            </label>
+            <span className="font-mono text-[10px] text-accent tabular-nums">
+              {Math.round(s.settings.sfxVolume * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.02}
+            value={s.settings.sfxVolume}
+            disabled={!s.settings.sfxEnabled}
+            onChange={(e) => setSettings({ sfxVolume: +e.target.value })}
+            aria-label="Auto-SFX volume"
+            className="w-full"
+          />
+          <div className="flex flex-wrap gap-1">
+            {(["whoosh", "pop", "tick_rise", "shutter", "riser"] as const).map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => playPreviewSfx(kind, s.settings.sfxVolume || 0.35)}
+                className="chip rounded px-1.5 py-0.5 text-[9px] font-mono hover:border-accent"
+              >
+                ▶ {kind.replace("_", " ")}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Section>
+
       {/* Theme Palette Selector */}
       <Section
         title="Visual theme"
@@ -2170,14 +2213,15 @@ function StepAudio() {
             className="w-full"
           />
         </div>
-        <div className="flex gap-2">
-          {(["whoosh", "pop", "flash"] as const).map((kind) => (
+        <div className="grid grid-cols-3 gap-1.5">
+          {(["whoosh", "pop", "tick_rise", "shutter", "riser"] as const).map((kind) => (
             <button
               key={kind}
+              type="button"
               onClick={() => playPreviewSfx(kind, s.settings.sfxVolume)}
-              className="chip flex-1 rounded-lg py-1.5 text-[11px] font-mono capitalize hover:border-accent"
+              className="chip rounded-lg py-1.5 text-[10px] font-mono capitalize hover:border-accent"
             >
-              ▶ {kind}
+              ▶ {kind.replace("_", " ")}
             </button>
           ))}
         </div>
