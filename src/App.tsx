@@ -9,6 +9,8 @@ import NotFound from "@/pages/NotFound";
 const Studio = lazy(() => import("@/pages/Studio"));
 const Privacy = lazy(() => import("@/pages/Privacy"));
 const Terms = lazy(() => import("@/pages/Terms"));
+const Refund = lazy(() => import("@/pages/Refund"));
+const Billing = lazy(() => import("@/pages/Billing"));
 const DeleteAccount = lazy(() => import("@/pages/DeleteAccount"));
 
 function RouteFallback({ dark = false }: { dark?: boolean }) {
@@ -54,6 +56,22 @@ export default function App() {
               element={
                 <Suspense fallback={<RouteFallback />}>
                   <Terms />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/refund"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <Refund />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/billing"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <Billing />
                 </Suspense>
               }
             />

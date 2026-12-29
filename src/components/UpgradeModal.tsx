@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { isNativeAndroid, purchasePlaySubscription, type PlaySubscriptionSku } from "@/lib/nativeBridge";
 import { trackEvent } from "@/lib/analytics";
 
@@ -235,7 +236,25 @@ export default function UpgradeModal({
                 )}
               </div>
             )}
-            <p className="text-[11px] text-[#c2b8a3] text-center font-mono">
+            <p className="text-[11px] text-[#c2b8a3] text-center leading-relaxed">
+              <Link to="/billing" onClick={onClose} className="text-[#faf7ee] font-semibold underline underline-offset-4 hover:text-[#ff5a1f]">
+                Secure checkout via Dodo Payments
+              </Link>
+              . By continuing, you agree to our{" "}
+              <Link to="/terms" onClick={onClose} className="text-[#faf7ee] underline underline-offset-4 hover:text-[#ff5a1f]">
+                Terms
+              </Link>
+              ,{" "}
+              <Link to="/privacy" onClick={onClose} className="text-[#faf7ee] underline underline-offset-4 hover:text-[#ff5a1f]">
+                Privacy Policy
+              </Link>
+              , and{" "}
+              <Link to="/refund" onClick={onClose} className="text-[#faf7ee] underline underline-offset-4 hover:text-[#ff5a1f]">
+                7-Day Refund Policy
+              </Link>
+              .
+            </p>
+            <p className="text-[10px] text-[#857a63] text-center font-mono">
               No credit card required to start · Cancel anytime · 100% private browser export
             </p>
           </div>

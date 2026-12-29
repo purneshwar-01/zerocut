@@ -207,9 +207,27 @@ export default function Pricing() {
           </div>
         </div>
 
-        {/* Crisp Trust Bar */}
+        {/* Crisp Trust & Consent Bar */}
         <p className="mt-9 text-center font-mono text-xs text-[#5C5850]">
           No credit card required to start · Cancel anytime · 100% private browser export
+        </p>
+        <p className="mt-3 text-center text-xs text-[#5C5850] leading-relaxed">
+          <Link to="/billing" className="font-semibold text-[#171410] underline underline-offset-4 hover:text-[#c63d0d]">
+            Secure checkout via Dodo Payments
+          </Link>
+          . By continuing, you agree to our{" "}
+          <Link to="/terms" className="font-semibold text-[#171410] underline underline-offset-4 hover:text-[#c63d0d]">
+            Terms
+          </Link>
+          ,{" "}
+          <Link to="/privacy" className="font-semibold text-[#171410] underline underline-offset-4 hover:text-[#c63d0d]">
+            Privacy Policy
+          </Link>
+          , and{" "}
+          <Link to="/refund" className="font-semibold text-[#171410] underline underline-offset-4 hover:text-[#c63d0d]">
+            7-Day Refund Policy
+          </Link>
+          .
         </p>
       </div>
     </section>

@@ -31,11 +31,14 @@ export default function Footer() {
             </ul>
           </div>
           <div className="text-base">
-            <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Legal</div>
+            <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Legal &amp; Trust</div>
             <ul className="space-y-3 text-dune-300">
+              <li><Link to="/billing" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Payment &amp; Security</Link></li>
               <li><Link to="/privacy" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Privacy Policy</Link></li>
               <li><Link to="/terms" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Terms of Service</Link></li>
+              <li><Link to="/refund" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Refund Policy</Link></li>
               <li><Link to="/delete-account" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Delete Account</Link></li>
+              <li><a href="mailto:purneshwar.dev@gmail.com" className="font-mono text-sm text-accent hover:underline underline-offset-4">purneshwar.dev@gmail.com</a></li>
             </ul>
           </div>
         </div>

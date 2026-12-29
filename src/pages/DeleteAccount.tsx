@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import LegalFooter from "@/components/LegalFooter";
 import { useAuth } from "@/lib/auth";
 import { clearLocalDatabase } from "@/lib/db";
 
@@ -145,11 +146,10 @@ export default function DeleteAccount() {
           )}
 
           <div className="pt-2 text-xs text-dune-600 flex flex-wrap gap-4">
-            <Link to="/privacy" className="underline hover:text-ink">Privacy Policy</Link>
-            <Link to="/terms" className="underline hover:text-ink">Terms of Service</Link>
-            <Link to="/studio" className="underline hover:text-ink">Back to Studio</Link>
+            <Link to="/studio" className="underline hover:text-ink">← Back to Studio</Link>
           </div>
         </div>
+        <LegalFooter />
       </div>
     </div>
   );
