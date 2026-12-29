@@ -3,10 +3,10 @@
    and dispatches to src/workers/whisperWorker.ts (zero UI freeze, zero backend). */
 
 import type { AIWordTimestamp, CaptionLanguage } from "./types";
-import { preprocessNoisySpeech } from "./audioExtract";
+import { extractFastAudio16kMono, type FastAudioResult } from "./fastAudioExtract";
 import type { LocalWhisperModelId } from "../workers/whisperWorker";
 
-export type { LocalWhisperModelId };
+export type { FastAudioResult, LocalWhisperModelId };
 
 export const LOCAL_WHISPER_MODELS: Array<{
   id: LocalWhisperModelId;
@@ -46,49 +46,9 @@ function getWorker(): Worker {
   return workerRef;
 }
 
-/** Extract 16 kHz mono Float32Array PCM directly inside the browser (never uploaded). */
-export async function extractPcm16kMono(file: File): Promise<{ pcm: Float32Array; durationSec: number }> {
-  const AC: typeof AudioContext =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const ctx = new AC();
-  let decoded: AudioBuffer;
-  try {
-    const raw = await file.arrayBuffer();
-    decoded = await ctx.decodeAudioData(raw);
-  } finally {
-    void ctx.close();
-  }
-
-  const targetSr = 16000;
-  const targetLen = Math.max(1, Math.ceil(decoded.duration * targetSr));
-  let mono: Float32Array;
-
-  if (typeof OfflineAudioContext !== "undefined") {
-    const offline = new OfflineAudioContext(1, targetLen, targetSr);
-    const src = offline.createBufferSource();
-    src.buffer = decoded;
-    src.connect(offline.destination);
-    src.start(0);
-    const rendered = await offline.startRendering();
-    mono = rendered.getChannelData(0);
-  } else {
-    mono = new Float32Array(targetLen);
-    const chans = decoded.numberOfChannels;
-    const ratio = decoded.sampleRate / targetSr;
-    const buffers: Float32Array[] = [];
-    for (let c = 0; c < chans; c++) buffers.push(decoded.getChannelData(c));
-    for (let i = 0; i < targetLen; i++) {
-      const idx = Math.min(decoded.length - 1, Math.floor(i * ratio));
-      let sum = 0;
-      for (let c = 0; c < chans; c++) sum += buffers[c][idx];
-      mono[i] = sum / chans;
-    }
-  }
-
-  // Reuse noisy-audio high-pass + soft-AGC so quiet off-mic voices transcribe accurately
-  const cleaned = preprocessNoisySpeech(mono, targetSr);
-  return { pcm: cleaned, durationSec: decoded.duration };
+/** Extract 16 kHz mono Float32Array PCM using streaming MP4 WebCodecs demux (with fast JS fallback). */
+export async function extractPcm16kMono(file: File): Promise<FastAudioResult> {
+  return extractFastAudio16kMono(file);
 }
 
 /** Transcribe a local video/audio file completely on-device inside the Web Worker. */

@@ -2240,27 +2240,33 @@ export default function StudioApp() {
       },
     }));
 
-    // Step 1 (< 2s): Single-pass 16kHz mono audio decode + fast RMS telemetry (zero storyboard seeks!)
-    setStep(0, { status: "active", detail: "Decoding 16 kHz mono audio once…" });
-    setSubStatus("Decoding audio & scanning pauses…");
+    // Step 1 (< 4s): Streaming MP4 WebCodecs audio-only demux + instant RMS telemetry
+    setStep(0, { status: "active", detail: "Extracting 16 kHz audio track…" });
+    setSubStatus("Extracting compressed audio (zero video decode)…");
+    pushFeed("Extracting 16 kHz audio track…", "info");
     let predecodedPcm: Float32Array | undefined;
     let decodedDur = videoDurationRef.current || s.duration || 0;
     let tel: VideoTelemetryResult | null = null;
+    let audioElapsedLabel = "";
+    let audioMethodLabel = "";
     try {
       const audioRes = await extractPcm16kMono(file);
       predecodedPcm = audioRes.pcm;
       decodedDur = audioRes.durationSec || decodedDur;
+      audioElapsedLabel = `${(audioRes.elapsedMs / 1000).toFixed(1)}s`;
+      audioMethodLabel = audioRes.method === "webcodecs_demux" ? "WebCodecs demux" : "fast decode";
       tel = computeTelemetryFromPcm16k(audioRes.pcm, decodedDur, 16000);
     } catch {
       tel = null;
     }
     const gaps = tel?.silenceGaps.length ?? 0;
     const peaks = tel?.energyPeaks.length ?? 0;
+    const timingSuffix = audioElapsedLabel ? ` in ${audioElapsedLabel} (${audioMethodLabel})` : "";
     setStep(0, {
       status: "done",
-      detail: `${gaps} pause${gaps === 1 ? "" : "s"} · ${peaks} energy peak${peaks === 1 ? "" : "s"} (16kHz single-pass)`,
+      detail: `Audio ready${timingSuffix} · ${gaps} pause${gaps === 1 ? "" : "s"}`,
     });
-    pushFeed(`Single-pass audio ready · ${gaps} pauses · ${peaks} energy peaks`, "done");
+    pushFeed(`Audio ready${timingSuffix} · ${gaps} pauses · ${peaks} energy peaks`, "done");
 
     // Step 2: 100% On-Device Whisper STT (runs ALONE first so zero GPU contention with MediaPipe!)
     setStep(1, { status: "active", detail: "Preparing on-device Whisper…" });

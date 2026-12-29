@@ -7,13 +7,47 @@
 
 import { env, pipeline } from "@huggingface/transformers";
 
-// Allow loading quantized ONNX models exclusively from Hugging Face CDN + browser Cache API
+// Allow loading quantized ONNX models exclusively from Hugging Face CDN + browser Cache API.
+// Do NOT override env.backends.onnx.wasm.wasmPaths with a string — @huggingface/transformers v4
+// automatically sets the exact matching { mjs, wasm } object for its bundled onnxruntime-web
+// version (1.31.1) and caches both inside the browser Cache API!
 env.allowLocalModels = false;
 env.useBrowserCache = true;
-// Serve ONNX Runtime WASM from jsDelivr CDN (avoids 28 MB asset exceeding Cloudflare's 25 MiB limit)
-if (env.backends?.onnx?.wasm) {
-  env.backends.onnx.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+if (env.backends?.onnx?.wasm && !self.crossOriginIsolated) {
+  env.backends.onnx.wasm.numThreads = 1;
 }
+
+// Track last failing fetch URL + reason so we NEVER surface a blind "Failed to fetch"
+let lastFetchDiagnostic = "";
+const _origFetch = self.fetch.bind(self);
+self.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  try {
+    const res = await _origFetch(input, init);
+    if (!res.ok && res.status !== 206) {
+      let hostPath = urlStr;
+      try {
+        const u = new URL(urlStr, self.location.href);
+        hostPath = `${u.hostname}${u.pathname}`;
+      } catch {
+        /* keep raw */
+      }
+      lastFetchDiagnostic = `HTTP ${res.status} on ${hostPath}`;
+    }
+    return res;
+  } catch (err) {
+    let hostPath = urlStr;
+    try {
+      const u = new URL(urlStr, self.location.href);
+      hostPath = `${u.hostname}${u.pathname}`;
+    } catch {
+      /* keep raw */
+    }
+    const reason = err instanceof Error ? err.message : String(err);
+    lastFetchDiagnostic = `${reason} fetching ${hostPath}`;
+    throw err;
+  }
+};
 
 export type LocalWhisperModelId =
   | "onnx-community/whisper-tiny"
@@ -59,9 +93,10 @@ function formatErrorMessage(err: unknown): string {
     return "You appear to be offline. Connect once to download the Whisper model (~40 MB) to browser cache.";
   }
   if (/failed to fetch|networkerror|load failed/i.test(raw)) {
-    return `Could not download Whisper model (${raw}). Check internet/ad-blocker access to huggingface.co, *.hf.co, and cdn.jsdelivr.net.`;
+    const detail = lastFetchDiagnostic ? ` [${lastFetchDiagnostic}]` : "";
+    return `Could not download Whisper model${detail}. Check internet/ad-blocker access to huggingface.co, *.hf.co, and cdn.jsdelivr.net.`;
   }
-  return raw;
+  return lastFetchDiagnostic && !raw.includes(lastFetchDiagnostic) ? `${raw} [${lastFetchDiagnostic}]` : raw;
 }
 
 async function withRetry<T>(fn: () => Promise<T>, attempts = 2, delayMs = 900): Promise<T> {
@@ -229,6 +264,7 @@ self.addEventListener("message", async (event: MessageEvent<TranscribeInput>) =>
   if (!msg || msg.type !== "transcribe") return;
 
   try {
+    lastFetchDiagnostic = "";
     const loaded = await getTranscriber(msg.modelId, msg.requestId);
     self.postMessage({
       type: "status",
