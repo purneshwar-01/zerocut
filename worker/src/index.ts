@@ -23,9 +23,14 @@ interface Bindings {
   OWNER_EMAILS?: string;
   IP_HASH_SALT?: string;
   GROQ_API_KEY?: string;
+  GROQ_API_KEYS?: string;
   DEEPGRAM_API_KEY?: string;
+  DEEPGRAM_API_KEYS?: string;
+  FIREWORKS_API_KEY?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_API_KEYS?: string;
   OPENROUTER_API_KEY?: string;
+  OPENROUTER_API_KEYS?: string;
   CEREBRAS_API_KEY?: string;
   PEXELS_API_KEY?: string;
   PIXABAY_API_KEY?: string;
@@ -55,13 +60,75 @@ const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB strict audio cap
 const MAX_MULTIPART_BYTES = MAX_AUDIO_BYTES + 512 * 1024; // allow small multipart envelope overhead
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const HOUR_WINDOW_MS = 60 * 60_000;
-const USER_RATE_LIMIT_MAX = 6;
-const IP_RATE_LIMIT_MAX = 30;
-const IP_ANALYZE_HOURLY_MAX = 12;
+const USER_RATE_LIMIT_MAX = 10; // POST /api/ai/analyze: 10 req / 60s
+const CHUNK_RATE_LIMIT_MAX = 24; // POST /api/transcribe-chunk: 24 req / 60s
+const BROLL_SEARCH_RATE_LIMIT_MAX = 45; // GET /api/broll/search: 45 req / 60s
+const IP_RATE_LIMIT_MAX = 60;
+const IP_ANALYZE_HOURLY_MAX = 16;
 const RATE_LIMIT_MAX_KEYS = 10_000;
 const STT_TIMEOUT_MS = 18_000;
 const LLM_TIMEOUT_MS = 22_000;
 const BROLL_TIMEOUT_MS = 8_000;
+
+/* ---------- per-provider/model 429 & 5xx circuit-breaker + round-robin key pool ---------- */
+const providerCooldowns = new Map<string, number>();
+const keyPoolCounters = new Map<string, number>();
+
+function isCircuitOpen(providerKey: string): boolean {
+  const until = providerCooldowns.get(providerKey);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    providerCooldowns.delete(providerKey);
+    return false;
+  }
+  return true;
+}
+
+function activeCooldownCount(): number {
+  const now = Date.now();
+  let count = 0;
+  for (const [k, until] of providerCooldowns) {
+    if (until > now) count++;
+    else providerCooldowns.delete(k);
+  }
+  return count;
+}
+
+function tripCircuit(providerKey: string, reason: string, retryAfterSec?: number): void {
+  const is429 = /:429\b/.test(reason);
+  const is5xxOrTimeout = /:5\d\d\b|:timeout\b/.test(reason);
+  if (!is429 && !is5xxOrTimeout) return;
+  const durationMs = is429
+    ? Math.min(120_000, Math.max(10_000, (retryAfterSec ?? 60) * 1000))
+    : 30_000;
+  providerCooldowns.set(providerKey, Date.now() + durationMs);
+  console.warn(
+    JSON.stringify({
+      event: "circuit_open",
+      provider: providerKey,
+      cooldownSec: Math.round(durationMs / 1000),
+      reason: reason.slice(0, 80),
+    })
+  );
+}
+
+function pickKeyFromPool(single?: string, csv?: string, poolName = "default"): string | null {
+  const keys: string[] = [];
+  if (csv?.trim()) {
+    for (const part of csv.split(",")) {
+      const k = part.trim();
+      if (k) keys.push(k);
+    }
+  }
+  if (keys.length === 0 && single?.trim()) {
+    keys.push(single.trim());
+  }
+  if (keys.length === 0) return null;
+  if (keys.length === 1) return keys[0];
+  const idx = keyPoolCounters.get(poolName) ?? 0;
+  keyPoolCounters.set(poolName, (idx + 1) % keys.length);
+  return keys[idx % keys.length];
+}
 
 async function fetchWithTimeout(
   url: string,
@@ -84,8 +151,10 @@ async function fetchWithTimeout(
   }
 }
 
-/* ---------- sliding-window rate limiters (per-IP, per-user, per-IP hourly AI) ---------- */
+/* ---------- sliding-window rate limiters (per-IP, per-user, per-endpoint) ---------- */
 const userRateBuckets = new Map<string, number[]>();
+const chunkRateBuckets = new Map<string, number[]>();
+const brollRateBuckets = new Map<string, number[]>();
 const ipRateBuckets = new Map<string, number[]>();
 const ipHourlyAnalyzeBuckets = new Map<string, number[]>();
 
@@ -256,8 +325,13 @@ app.use("*", async (c, next) => {
   }
 });
 
-/* ---------- per-IP sliding-window rate limit on all /api/* routes ---------- */
+/* ---------- per-IP sliding-window rate limit (never limits /api/health or /api/broll/media) ---------- */
 app.use("/api/*", async (c, next) => {
+  const path = c.req.path;
+  if (path === "/api/health" || path === "/api/broll/media") {
+    await next();
+    return;
+  }
   const ip = getClientIp(c.req.raw);
   const rl = checkBucket(ipRateBuckets, ip, IP_RATE_LIMIT_MAX);
   if (!rl.allowed) {
@@ -276,9 +350,24 @@ app.onError((err, c) => {
   return c.json({ ok: false, error: "internal_error", message: "Unexpected server error" }, 500);
 });
 
-/* ---------- health ---------- */
+/* ---------- health (read-only configured booleans only, NEVER keys) ---------- */
 app.get("/api/health", (c) =>
-  c.json({ ok: true, service: "zerocut-api" })
+  c.json({
+    ok: true,
+    service: "zerocut-api",
+    providers: {
+      groq: Boolean(c.env.GROQ_API_KEYS?.trim() || c.env.GROQ_API_KEY?.trim()),
+      deepgram: Boolean(c.env.DEEPGRAM_API_KEYS?.trim() || c.env.DEEPGRAM_API_KEY?.trim()),
+      fireworks: Boolean(c.env.FIREWORKS_API_KEY?.trim()),
+      cfAi: Boolean(c.env.AI),
+      gemini: Boolean(c.env.GEMINI_API_KEYS?.trim() || c.env.GEMINI_API_KEY?.trim()),
+      cerebras: Boolean(c.env.CEREBRAS_API_KEY?.trim()),
+      openrouter: Boolean(c.env.OPENROUTER_API_KEYS?.trim() || c.env.OPENROUTER_API_KEY?.trim()),
+      pexels: Boolean(c.env.PEXELS_API_KEY?.trim()),
+      pixabay: Boolean(c.env.PIXABAY_API_KEY?.trim()),
+    },
+    coolingDownCount: activeCooldownCount(),
+  })
 );
 
 /* ---------- Supabase bearer auth middleware ---------- */
@@ -1070,7 +1159,7 @@ function buildMasterPrompt(opts: {
       : `User explicitly selected archetype "${opts.archetypeHint}" — set "detectedArchetype" to "${opts.archetypeHint}".`;
 
   const dur = Math.max(1, opts.durationSec);
-  const brollTarget = opts.videoFormat === "long" ? Math.max(6, Math.min(16, Math.round(dur / 38))) : 4;
+  const brollTarget = opts.videoFormat === "long" ? Math.max(8, Math.min(20, Math.round(dur / 28))) : 5;
   const motionTarget = opts.videoFormat === "long" ? Math.max(8, Math.min(18, Math.round(dur / 32))) : 5;
   const effectsTarget = opts.videoFormat === "long" ? Math.max(6, Math.min(14, Math.round(dur / 45))) : 5;
 
@@ -1116,7 +1205,9 @@ EDITING RULES:
 6. hook_text: One bold 5-9 word on-screen opening hook matching the caption language lock.
 7. copy_pack: 3 viral titles, 1 tight social caption, and 5-8 relevant hashtags (no duplicates).
 8. normalizedWords (optional): Only include words that need script normalization or typo fixes, referencing their exact 0-based [#index] from the transcript. Omit or return [] if none needed.
-9. brollSuggestions: Suggest ${opts.videoFormat === "long" ? `${Math.max(6, brollTarget - 2)}-${brollTarget + 2}` : "3-5"} evenly spaced B-roll cutaway slots spanning 0% to 95% of the ENTIRE video (2.5-4.5s each, NEVER in the first 2s, NEVER front-load all clips into the first half, NEVER overlap removed_retakes or silenceGaps). Use crisp 2-4 word ENGLISH visual search queries even when spoken audio is Hindi/Hinglish, and default "layout" to "full".
+9. brollSuggestions: Suggest ${opts.videoFormat === "long" ? `${Math.max(8, brollTarget - 2)}-${Math.min(20, brollTarget + 2)}` : "4-6"} hyper-specific, evenly spaced B-roll cutaway slots spanning 0% to 95% of the ENTIRE video (2.5-4.5s each, NEVER in the first 2s, NEVER front-load into the first half, NEVER overlap removed_retakes, silenceGaps, OR full-screen motionGraphics cutaways!).
+   - EVERY query MUST be a concrete, visual, filmable 2-4 word ENGLISH phrase tied strictly to the exact noun/action spoken at that timestamp (e.g. "software developer coding laptop", "indian founder office presentation", "crm analytics dashboard screen", "farmers using smartphone field").
+   - FORBID vague abstract single words like "success", "future", "growth", "business", "technology" alone! Default "layout" to "full".
 10. motionGraphics: Compose ${opts.videoFormat === "long" ? `${Math.max(8, motionTarget - 2)}-${motionTarget + 2} mixed living multi-layer` : "4-6 mixed living multi-layer"} editorial motion layers EVENLY spanning from start to end of the video (STRICTLY >= 35% of cards MUST sit in the second half >50% of duration!). STRICTLY grounded in spoken transcript facts (ZERO invented stats, numbers, or names!). CAREFULLY double-check speaker self-introduction names (Indian & global founder names, company names) using phonetic context so Spotlight titles are spelled accurately (e.g. "Om Prakash" / "Omprakash", NEVER mangled like "OMRAKAS"). Duration 2.6-6.5s each, start >= 1.5s, space FULL-SCREEN cutaways at least 10s apart (living overlays "side_element" and "behind_wave" may interleave between cutaways!), NO overlap with removed_retakes or silenceGaps:
    - Mix living layers with cutaways so the video feels alive: include "speaker_intro", multiple "side_element" slide-in callouts, and "behind_wave" depth-wave emphasis moments across BOTH halves of the video.
    - Career path / story progression / steps -> "timeline_step" with steps: ["Developer", "Tech Architect", "Founder"]
@@ -1200,13 +1291,14 @@ async function runGroqWhisper(
   audio: Blob,
   fileName: string,
   captionLanguage: CaptionLanguage,
-  legacyLanguage?: string
+  legacyLanguage?: string,
+  model = "whisper-large-v3-turbo"
 ): Promise<WhisperResult> {
   const bytes = await audio.arrayBuffer();
   const safeBlob = new Blob([bytes], { type: audio.type || "audio/wav" });
   const form = new FormData();
   form.append("file", safeBlob, fileName || "audio.wav");
-  form.append("model", "whisper-large-v3-turbo");
+  form.append("model", model);
   form.append("response_format", "verbose_json");
   form.append("timestamp_granularities[]", "word");
   form.append("timestamp_granularities[]", "segment");
@@ -1454,10 +1546,63 @@ async function runWorkersAiWhisper(
   };
 }
 
-/** 3-tier auto-failover STT: Groq Whisper -> Deepgram Nova-3 -> Cloudflare Workers AI. */
+async function runFireworksWhisper(
+  apiKey: string,
+  audio: Blob,
+  fileName: string,
+  captionLanguage: CaptionLanguage
+): Promise<WhisperResult> {
+  const bytes = await audio.arrayBuffer();
+  const safeBlob = new Blob([bytes], { type: audio.type || "audio/wav" });
+  const form = new FormData();
+  form.append("file", safeBlob, fileName || "audio.wav");
+  form.append("model", "whisper-v3");
+  form.append("response_format", "verbose_json");
+  form.append("timestamp_granularities[]", "word");
+  if (captionLanguage === "en") form.append("language", "en");
+  else if (captionLanguage === "hi") form.append("language", "hi");
+
+  const res = await fetchWithTimeout(
+    "https://audio-prod.us-virginia-1.direct.fireworks.ai/v1/audio/transcriptions",
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+    },
+    STT_TIMEOUT_MS,
+    "fireworks-whisper"
+  );
+  if (!res.ok) {
+    const detail = await readSafeErrorBody(res);
+    console.error(JSON.stringify({ event: "provider_error", provider: "fireworks-whisper", status: res.status, detail }));
+    const retryAfter = Number(res.headers.get("Retry-After") ?? "0") || undefined;
+    tripCircuit("fireworks-whisper", `fireworks-whisper:${res.status}`, retryAfter);
+    throw new Error(`fireworks-whisper:${res.status}`);
+  }
+  const raw = (await res.json()) as {
+    duration?: number;
+    language?: string;
+    text?: string;
+    words?: Array<{ word?: string; start?: number; end?: number }>;
+  };
+  const words: WhisperWord[] = (raw.words ?? [])
+    .filter((w) => typeof w.word === "string" && typeof w.start === "number" && typeof w.end === "number")
+    .map((w) => ({ word: w.word!.trim(), start: Math.max(0, w.start!), end: Math.max(w.start!, w.end!) }))
+    .filter((w) => w.word.length > 0);
+  return {
+    duration: typeof raw.duration === "number" ? raw.duration : words[words.length - 1]?.end ?? 0,
+    language: raw.language,
+    text: (raw.text ?? "").trim(),
+    words,
+    segments: buildSegmentsFromWords(words),
+  };
+}
+
+/** 5-tier auto-failover STT w/ circuit-breaker: Groq turbo -> Groq v3 -> Deepgram Nova-3 -> Fireworks -> CF AI. */
 async function transcribeWithFailover(params: {
   groqKey: string | null;
   deepgramKey: string | null;
+  fireworksKey?: string | null;
   aiBinding?: Bindings["AI"];
   audio: Blob;
   fileName: string;
@@ -1466,57 +1611,57 @@ async function transcribeWithFailover(params: {
 }): Promise<WhisperResult & { sttProvider: string }> {
   const errors: string[] = [];
 
-  // Tier 1: Groq Whisper large-v3-turbo
+  const sttSteps: Array<{ id: string; run: () => Promise<WhisperResult> }> = [];
   if (params.groqKey) {
-    try {
-      const res = await runGroqWhisper(
-        params.groqKey,
-        params.audio,
-        params.fileName,
-        params.captionLanguage,
-        params.legacyLanguage
-      );
-      if (res.words.length > 0) {
-        return { ...res, sttProvider: "groq-whisper" };
-      }
-      errors.push("groq-whisper:empty_words");
-      console.warn(JSON.stringify({ event: "stt_failover", from: "groq-whisper", reason: "empty_words" }));
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "error";
-      errors.push(msg);
-      console.warn(JSON.stringify({ event: "stt_failover", from: "groq-whisper", reason: msg }));
-    }
+    const gk = params.groqKey;
+    sttSteps.push({
+      id: "groq-whisper-turbo",
+      run: () => runGroqWhisper(gk, params.audio, params.fileName, params.captionLanguage, params.legacyLanguage, "whisper-large-v3-turbo"),
+    });
+    sttSteps.push({
+      id: "groq-whisper-v3",
+      run: () => runGroqWhisper(gk, params.audio, params.fileName, params.captionLanguage, params.legacyLanguage, "whisper-large-v3"),
+    });
   }
-
-  // Tier 2: Deepgram Nova-3
   if (params.deepgramKey) {
-    try {
-      const res = await runDeepgramNova3(params.deepgramKey, params.audio, params.captionLanguage);
-      if (res.words.length > 0) {
-        return { ...res, sttProvider: "deepgram-nova-3" };
-      }
-      errors.push("deepgram-nova-3:empty_words");
-      console.warn(JSON.stringify({ event: "stt_failover", from: "deepgram-nova-3", reason: "empty_words" }));
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "error";
-      errors.push(msg);
-      console.warn(JSON.stringify({ event: "stt_failover", from: "deepgram-nova-3", reason: msg }));
-    }
+    const dk = params.deepgramKey;
+    sttSteps.push({
+      id: "deepgram-nova-3",
+      run: () => runDeepgramNova3(dk, params.audio, params.captionLanguage),
+    });
+  }
+  if (params.fireworksKey) {
+    const fk = params.fireworksKey;
+    sttSteps.push({
+      id: "fireworks-whisper",
+      run: () => runFireworksWhisper(fk, params.audio, params.fileName, params.captionLanguage),
+    });
+  }
+  if (params.aiBinding) {
+    const ab = params.aiBinding;
+    sttSteps.push({
+      id: "cf-ai-whisper",
+      run: () => runWorkersAiWhisper(ab, params.audio, params.captionLanguage),
+    });
   }
 
-  // Tier 3: Cloudflare Workers AI Whisper
-  if (params.aiBinding) {
+  for (const step of sttSteps) {
+    if (isCircuitOpen(step.id)) {
+      errors.push(`${step.id}:cooling_down`);
+      continue;
+    }
     try {
-      const res = await runWorkersAiWhisper(params.aiBinding, params.audio, params.captionLanguage);
+      const res = await step.run();
       if (res.words.length > 0) {
-        return { ...res, sttProvider: "cf-ai-whisper" };
+        return { ...res, sttProvider: step.id };
       }
-      errors.push("cf-ai-whisper:empty_words");
-      console.warn(JSON.stringify({ event: "stt_failover", from: "cf-ai-whisper", reason: "empty_words" }));
+      errors.push(`${step.id}:empty_words`);
+      console.warn(JSON.stringify({ event: "stt_failover", from: step.id, reason: "empty_words" }));
     } catch (e) {
       const msg = e instanceof Error ? e.message : "error";
       errors.push(msg);
-      console.warn(JSON.stringify({ event: "stt_failover", from: "cf-ai-whisper", reason: msg }));
+      tripCircuit(step.id, msg);
+      console.warn(JSON.stringify({ event: "stt_failover", from: step.id, reason: msg }));
     }
   }
 
@@ -1967,13 +2112,17 @@ async function runMasterLLMChain(
   const attempts: Array<{ name: string; groqModel?: string; run: () => Promise<AIBlueprint> }> = [];
   const groqHardcoded = [
     { name: "groq-gpt-oss-120b", model: "openai/gpt-oss-120b" },
-    { name: "groq-qwen3.8-27b", model: "qwen/qwen3.8-27b" },
     { name: "groq-gpt-oss-20b", model: "openai/gpt-oss-20b" },
+    { name: "groq-qwen3.8-27b", model: "qwen/qwen3.8-27b" },
   ];
 
   // 1) Current active Gemini Flash models (multimodal when contactSheetBase64 is provided)
   if (keys.geminiKey) {
     const k = keys.geminiKey;
+    attempts.push({
+      name: "gemini-2.5-flash-lite",
+      run: () => callGemini(k, "gemini-2.5-flash-lite", prompt, contactSheetBase64),
+    });
     attempts.push({
       name: "gemini-3.5-flash-lite",
       run: () => callGemini(k, "gemini-3.5-flash-lite", prompt, contactSheetBase64),
@@ -2003,7 +2152,21 @@ async function runMasterLLMChain(
       });
     }
   }
-  // 3) Optional OpenRouter (:free auto-routed live model) / Cerebras fallbacks
+  // 3) Optional Cerebras (fast inference) then OpenRouter (:free auto-routed live model)
+  if (keys.cerebrasKey) {
+    const k = keys.cerebrasKey;
+    attempts.push({
+      name: "cerebras",
+      run: () =>
+        callOpenAICompatible(
+          "cerebras",
+          "https://api.cerebras.ai/v1/chat/completions",
+          k,
+          "gpt-oss-120b",
+          prompt
+        ),
+    });
+  }
   if (keys.openRouterKey) {
     const k = keys.openRouterKey;
     attempts.push({
@@ -2019,20 +2182,6 @@ async function runMasterLLMChain(
         ),
     });
   }
-  if (keys.cerebrasKey) {
-    const k = keys.cerebrasKey;
-    attempts.push({
-      name: "cerebras",
-      run: () =>
-        callOpenAICompatible(
-          "cerebras",
-          "https://api.cerebras.ai/v1/chat/completions",
-          k,
-          "gpt-oss-120b",
-          prompt
-        ),
-    });
-  }
 
   if (attempts.length === 0) {
     throw new Error("no_llm_providers_configured");
@@ -2044,6 +2193,10 @@ async function runMasterLLMChain(
   let groqTotalCount = 0;
 
   for (const attempt of attempts) {
+    if (isCircuitOpen(attempt.name)) {
+      reasons.push(`${attempt.name}:cooling_down`);
+      continue;
+    }
     if (attempt.groqModel) {
       groqTried.add(attempt.groqModel);
       groqTotalCount++;
@@ -2054,6 +2207,7 @@ async function runMasterLLMChain(
     } catch (e) {
       const msg = e instanceof Error ? e.message : "error";
       reasons.push(msg);
+      tripCircuit(attempt.name, msg);
       if (attempt.groqModel && /:404\b/i.test(msg)) {
         groqNotFoundCount++;
       }
@@ -2164,8 +2318,17 @@ function stripWhisperHallucinations(
 
 const MAX_CHUNK_AUDIO_BYTES = 6 * 1024 * 1024; // 6 MB max per chunk
 
-/* ---------- POST /api/transcribe-chunk (protected, NO credit deduction) ---------- */
+/* ---------- POST /api/transcribe-chunk (protected, 24 req/60s, NO credit deduction) ---------- */
 app.post("/api/transcribe-chunk", auth, async (c) => {
+  const rlKey = c.get("userId") || getClientIp(c.req.raw);
+  const rl = checkBucket(chunkRateBuckets, rlKey, CHUNK_RATE_LIMIT_MAX);
+  if (!rl.allowed) {
+    c.header("Retry-After", String(rl.retryAfterSec));
+    return c.json(
+      { ok: false, error: "rate_limited", message: `Too many transcription chunks. Retry in ${rl.retryAfterSec}s.` },
+      429
+    );
+  }
   const contentLength = Number(c.req.header("Content-Length") ?? "0");
   if (contentLength > MAX_CHUNK_AUDIO_BYTES + 256 * 1024) {
     return c.json({ ok: false, error: "payload_too_large", message: "Audio chunk exceeds 6 MB maximum." }, 413);
@@ -2214,10 +2377,11 @@ app.post("/api/transcribe-chunk", auth, async (c) => {
   const captionLanguage: CaptionLanguage = parsedCaptionLang?.success ? parsedCaptionLang.data : "auto";
 
   const byokGroq = sanitizeKeyHeader(c.req.header("X-User-Groq-Key"));
-  const sttGroqKey = byokGroq ?? c.env.GROQ_API_KEY ?? null;
-  const sttDeepgramKey = byokGroq ? null : c.env.DEEPGRAM_API_KEY ?? null;
+  const sttGroqKey = byokGroq ?? pickKeyFromPool(c.env.GROQ_API_KEY, c.env.GROQ_API_KEYS, "groq");
+  const sttDeepgramKey = byokGroq ? null : pickKeyFromPool(c.env.DEEPGRAM_API_KEY, c.env.DEEPGRAM_API_KEYS, "deepgram");
+  const sttFireworksKey = byokGroq ? null : c.env.FIREWORKS_API_KEY?.trim() || null;
   const sttAiBinding = byokGroq ? undefined : c.env.AI;
-  if (!sttGroqKey && !sttDeepgramKey && !sttAiBinding) {
+  if (!sttGroqKey && !sttDeepgramKey && !sttFireworksKey && !sttAiBinding) {
     return c.json({ ok: false, error: "not_configured", message: "Speech-to-text provider is not configured." }, 503);
   }
 
@@ -2227,6 +2391,7 @@ app.post("/api/transcribe-chunk", auth, async (c) => {
     const res = await transcribeWithFailover({
       groqKey: sttGroqKey,
       deepgramKey: sttDeepgramKey,
+      fireworksKey: sttFireworksKey,
       aiBinding: sttAiBinding,
       audio: audioBlob,
       fileName,
@@ -2503,6 +2668,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       whisper = await transcribeWithFailover({
         groqKey: sttGroqKey,
         deepgramKey: sttDeepgramKey,
+        fireworksKey: isByok ? null : c.env.FIREWORKS_API_KEY?.trim() || null,
         aiBinding: sttAiBinding,
         audio: audioBlob!,
         fileName: audioFileName,
@@ -2552,10 +2718,10 @@ app.post("/api/ai/analyze", auth, async (c) => {
           cerebrasKey: null,
         }
       : {
-          geminiKey: c.env.GEMINI_API_KEY ?? null,
-          groqKey: c.env.GROQ_API_KEY ?? null,
-          openRouterKey: c.env.OPENROUTER_API_KEY ?? null,
-          cerebrasKey: c.env.CEREBRAS_API_KEY ?? null,
+          geminiKey: pickKeyFromPool(c.env.GEMINI_API_KEY, c.env.GEMINI_API_KEYS, "gemini"),
+          groqKey: pickKeyFromPool(c.env.GROQ_API_KEY, c.env.GROQ_API_KEYS, "groq"),
+          openRouterKey: pickKeyFromPool(c.env.OPENROUTER_API_KEY, c.env.OPENROUTER_API_KEYS, "openrouter"),
+          cerebrasKey: c.env.CEREBRAS_API_KEY?.trim() || null,
         };
 
     const { blueprint, provider } = await runMasterLLMChain(
@@ -2576,7 +2742,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       .map((r) => ({ ...r, start: Math.max(0, Math.min(maxDur, r.start)), end: Math.max(0, Math.min(maxDur, r.end)) }))
       .filter((r) => r.end > r.start + 0.05);
 
-    const brollCap = maxDur > 120 ? Math.max(8, Math.min(16, Math.round(maxDur / 36))) : 5;
+    const brollCap = maxDur > 120 ? Math.max(10, Math.min(20, Math.round(maxDur / 28))) : 6;
     let safeBrollSuggestions = (blueprint.brollSuggestions ?? [])
       .map((b) => {
         const start = Math.max(2, Math.min(maxDur, b.start));
@@ -2640,6 +2806,24 @@ app.post("/api/ai/analyze", auth, async (c) => {
       retakes: safeRetakes,
       silenceGaps: telemetry?.silenceGaps ?? [],
     });
+
+    // Ensure no B-Roll overlaps any full-screen Motion cutaway
+    const fullCutawaySpans = motionGraphics
+      .filter(
+        (m) =>
+          m.displayMode !== "overlay" &&
+          m.displayMode !== "behind" &&
+          m.displayMode !== "spotlight" &&
+          m.kind !== "callout_pill" &&
+          m.kind !== "side_element" &&
+          m.kind !== "behind_wave" &&
+          m.kind !== "speaker_intro" &&
+          m.kind !== "lower_third"
+      )
+      .map((m) => ({ start: m.start, end: m.end }));
+    safeBrollSuggestions = safeBrollSuggestions.filter(
+      (b) => !fullCutawaySpans.some((c) => b.start < c.end && b.end > c.start)
+    );
 
     // Anti-frontloading check for Motion Graphics on long videos (>150s)
     if (maxDur > 150) {
@@ -3227,6 +3411,7 @@ interface PixabayVideoHit {
   id?: number;
   duration?: number;
   user?: string;
+  tags?: string;
   videos?: {
     medium?: PixabayVideoVariant;
     small?: PixabayVideoVariant;
@@ -3234,7 +3419,44 @@ interface PixabayVideoHit {
   };
 }
 
+function scoreBrollCandidate(
+  query: string,
+  metaText: string,
+  orientation: "portrait" | "landscape" | "square",
+  w: number,
+  h: number,
+  duration: number
+): number {
+  const qTokens = query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+  const hay = metaText.toLowerCase();
+  let score = 0;
+  for (const tok of qTokens) {
+    if (hay.includes(tok)) score += 3;
+  }
+  if (w > 0 && h > 0) {
+    const ratio = w / h;
+    if (orientation === "portrait" && ratio < 0.95) score += 2.5;
+    else if (orientation === "landscape" && ratio > 1.05) score += 2.5;
+    else if (orientation === "square" && ratio >= 0.85 && ratio <= 1.15) score += 2.5;
+  }
+  if (duration >= 3) score += 1.5;
+  if (duration >= 5 && duration <= 25) score += 0.5;
+  return score;
+}
+
 app.get("/api/broll/search", auth, async (c) => {
+  const rlKey = c.get("userId") || getClientIp(c.req.raw);
+  const rl = checkBucket(brollRateBuckets, rlKey, BROLL_SEARCH_RATE_LIMIT_MAX);
+  if (!rl.allowed) {
+    c.header("Retry-After", String(rl.retryAfterSec));
+    return c.json(
+      { ok: false, error: "rate_limited", message: `Too many B-roll searches. Retry in ${rl.retryAfterSec}s.` },
+      429
+    );
+  }
   const qRaw = (c.req.query("q") ?? "").trim().slice(0, 80);
   if (!qRaw) {
     return c.json({ ok: false, error: "bad_request", message: "Missing query parameter 'q'." }, 400);
@@ -3297,9 +3519,13 @@ app.get("/api/broll/search", auth, async (c) => {
       if (res.ok) {
         const data = (await res.json()) as { videos?: PexelsVideoEntry[] };
         items = (data.videos ?? [])
-          .map((v): StockOut | null => {
+          .map((v): (StockOut & { _score: number }) | null => {
             const best = pickBestPexelsMp4(v.video_files);
             if (!best?.link || !v.image) return null;
+            const w = best.width ?? v.width ?? 0;
+            const h = best.height ?? v.height ?? 0;
+            const dur = typeof v.duration === "number" ? v.duration : 0;
+            const slug = `${best.link} ${v.image}`;
             return {
               id: String(v.id ?? best.id ?? ""),
               keyword: qRaw,
@@ -3307,13 +3533,16 @@ app.get("/api/broll/search", auth, async (c) => {
               thumbnail: v.image,
               thumbnailUrl: v.image,
               videoUrl: wrapMedia(best.link),
-              width: best.width ?? v.width ?? 0,
-              height: best.height ?? v.height ?? 0,
-              duration: typeof v.duration === "number" ? v.duration : 0,
+              width: w,
+              height: h,
+              duration: dur,
               author: v.user?.name?.trim() || "Pexels creator",
+              _score: scoreBrollCandidate(qRaw, slug, orientation, w, h, dur),
             };
           })
-          .filter((item): item is StockOut => item !== null && item.id.length > 0);
+          .filter((item): item is StockOut & { _score: number } => item !== null && item.id.length > 0)
+          .sort((a, b) => b._score - a._score)
+          .map(({ _score: _omit, ...rest }) => rest);
       } else {
         const detail = await readSafeErrorBody(res);
         console.warn(JSON.stringify({ event: "provider_error", provider: "pexels", status: res.status, detail }));
@@ -3332,10 +3561,13 @@ app.get("/api/broll/search", auth, async (c) => {
       if (res.ok) {
         const data = (await res.json()) as { hits?: PixabayVideoHit[] };
         items = (data.hits ?? [])
-          .map((h): StockOut | null => {
+          .map((h): (StockOut & { _score: number }) | null => {
             const variant = h.videos?.medium?.url ? h.videos.medium : h.videos?.small?.url ? h.videos.small : h.videos?.tiny;
             if (!variant?.url || !h.id || !variant.url.startsWith("https://")) return null;
             const thumb = variant.thumbnail || h.videos?.small?.thumbnail || "";
+            const w = variant.width ?? 0;
+            const hPx = variant.height ?? 0;
+            const dur = typeof h.duration === "number" ? h.duration : 0;
             return {
               id: `pxb-${h.id}`,
               keyword: qRaw,
@@ -3343,13 +3575,16 @@ app.get("/api/broll/search", auth, async (c) => {
               thumbnail: thumb,
               thumbnailUrl: thumb,
               videoUrl: wrapMedia(variant.url),
-              width: variant.width ?? 0,
-              height: variant.height ?? 0,
-              duration: typeof h.duration === "number" ? h.duration : 0,
+              width: w,
+              height: hPx,
+              duration: dur,
               author: h.user?.trim() || "Pixabay creator",
+              _score: scoreBrollCandidate(qRaw, h.tags ?? "", orientation, w, hPx, dur),
             };
           })
-          .filter((item): item is StockOut => item !== null && item.id.length > 0);
+          .filter((item): item is StockOut & { _score: number } => item !== null && item.id.length > 0)
+          .sort((a, b) => b._score - a._score)
+          .map(({ _score: _omit, ...rest }) => rest);
       } else {
         const detail = await readSafeErrorBody(res);
         console.warn(JSON.stringify({ event: "provider_error", provider: "pixabay", status: res.status, detail }));
@@ -3443,7 +3678,7 @@ app.get("/api/broll/media", async (c) => {
   outHeaders.set("Access-Control-Allow-Origin", "*");
   outHeaders.set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges");
   outHeaders.set("Cross-Origin-Resource-Policy", "cross-origin");
-  outHeaders.set("Cache-Control", "public, max-age=86400");
+  outHeaders.set("Cache-Control", "public, max-age=86400, s-maxage=604800");
 
   return new Response(res.body, {
     status: res.status === 206 ? 206 : 200,

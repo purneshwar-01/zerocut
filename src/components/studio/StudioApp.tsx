@@ -55,6 +55,7 @@ import {
 import { checkExportDurationGuard, detectDeviceProfile, type DeviceProfile } from "@/lib/deviceGuardrails";
 import { ensureDevanagariFont } from "@/lib/overlayRenderer";
 import { AudioExtractError, extractAudioChunksForAI, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
+import { computeTranscriptCacheKey, getCachedTranscript, saveCachedTranscript } from "@/lib/transcriptCache";
 import { extractVideoTelemetry, type VideoTelemetryResult } from "@/lib/videoTelemetry";
 import { AIAnalyzeError, getProxiedBrollUrl, requestAIAnalyze, searchBrollStock, transcribeAudioChunk } from "@/lib/aiClient";
 import { hasActiveByok } from "@/lib/byok";
@@ -2360,72 +2361,101 @@ export default function StudioApp() {
         }
 
         if (useChunked || !result) {
-          const { chunks, durationSec } = await extractAudioChunksForAI(file, 120, (_pct, stage) => {
-            setStep(1, { status: "active", detail: stage });
-            setSubStatus(stage);
-          });
-          pushFeed(`Audio decoded · 16kHz mono · ${chunks.length} chunk${chunks.length === 1 ? "" : "s"} ready`, "info");
+          const txCacheKey = await computeTranscriptCacheKey(file, cfg.captionLanguage).catch(() => "");
+          const cachedTx = txCacheKey ? await getCachedTranscript(txCacheKey).catch(() => null) : null;
+          let precomputed: { text: string; language?: string; words: AIWordTimestamp[] };
+          let txDurationSec: number;
 
-          // Run STT chunks concurrently with max concurrency 3 (fast, zero hanging)
-          const chunkResults: Array<{ text: string; language?: string; words: AIWordTimestamp[] }> = new Array(chunks.length);
-          let completed = 0;
-          let nextIdx = 0;
-          const workerCount = Math.min(3, chunks.length);
-          setSubStatus(`Transcribing ${chunks.length} chunks in parallel (×${workerCount})…`);
+          if (cachedTx) {
+            precomputed = {
+              text: cachedTx.text,
+              language: cachedTx.language,
+              words: cachedTx.words,
+            };
+            txDurationSec = cachedTx.durationSec || estDuration;
+            pushFeed("Reused local transcript cache (0 STT calls)", "done");
+            setSubStatus("Reused local transcript cache — directing blueprint…");
+            setStep(1, { status: "active", detail: "Directing full edit blueprint (cached STT)…" });
+          } else {
+            const { chunks, durationSec } = await extractAudioChunksForAI(file, 120, (_pct, stage) => {
+              setStep(1, { status: "active", detail: stage });
+              setSubStatus(stage);
+            });
+            pushFeed(`Audio decoded · 16kHz mono · ${chunks.length} chunk${chunks.length === 1 ? "" : "s"} ready`, "info");
 
-          const runWorker = async () => {
-            while (nextIdx < chunks.length) {
-              const i = nextIdx++;
-              const ch = chunks[i];
-              setStep(1, {
-                status: "active",
-                detail: `Transcribing chunks (${completed}/${chunks.length} done)…`,
-              });
-              const res = await transcribeAudioChunk(ch, token, {
-                captionLanguage: cfg.captionLanguage,
-              });
-              chunkResults[i] = res;
-              completed++;
-              const endSec = ch.offsetSeconds + ch.durationSec;
-              pushFeed(
-                `STT chunk ${i + 1}/${chunks.length} done (${fmtTime(ch.offsetSeconds)}–${fmtTime(endSec)}) · ${res.words.length} words`,
-                "done"
-              );
-              setSubStatus(`Transcribed ${completed}/${chunks.length} chunks…`);
-              setStep(1, {
-                status: "active",
-                detail: `Transcribing chunks (${completed}/${chunks.length} done)…`,
+            // Run STT chunks concurrently with max concurrency 3 (fast, zero hanging)
+            const chunkResults: Array<{ text: string; language?: string; words: AIWordTimestamp[] }> = new Array(chunks.length);
+            let completed = 0;
+            let nextIdx = 0;
+            const workerCount = Math.min(3, chunks.length);
+            setSubStatus(`Transcribing ${chunks.length} chunks in parallel (×${workerCount})…`);
+
+            const runWorker = async () => {
+              while (nextIdx < chunks.length) {
+                const i = nextIdx++;
+                const ch = chunks[i];
+                setStep(1, {
+                  status: "active",
+                  detail: `Transcribing chunks (${completed}/${chunks.length} done)…`,
+                });
+                const res = await transcribeAudioChunk(ch, token, {
+                  captionLanguage: cfg.captionLanguage,
+                });
+                chunkResults[i] = res;
+                completed++;
+                const endSec = ch.offsetSeconds + ch.durationSec;
+                pushFeed(
+                  `STT chunk ${i + 1}/${chunks.length} done (${fmtTime(ch.offsetSeconds)}–${fmtTime(endSec)}) · ${res.words.length} words`,
+                  "done"
+                );
+                setSubStatus(`Transcribed ${completed}/${chunks.length} chunks…`);
+                setStep(1, {
+                  status: "active",
+                  detail: `Transcribing chunks (${completed}/${chunks.length} done)…`,
+                });
+              }
+            };
+            await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+            const mergedWords: AIWordTimestamp[] = [];
+            const textParts: string[] = [];
+            let detectedLang: string | undefined;
+            for (const cr of chunkResults) {
+              if (!cr) continue;
+              if (cr.text.trim()) textParts.push(cr.text.trim());
+              if (!detectedLang && cr.language && cr.language !== "auto") {
+                detectedLang = cr.language;
+              }
+              mergedWords.push(...cr.words);
+            }
+            mergedWords.sort((a, b) => a.start - b.start);
+            precomputed = {
+              text: textParts.join(" ").trim(),
+              language: detectedLang,
+              words: mergedWords,
+            };
+            txDurationSec = durationSec;
+            if (txCacheKey && mergedWords.length > 0) {
+              void saveCachedTranscript({
+                key: txCacheKey,
+                text: precomputed.text,
+                language: detectedLang,
+                durationSec,
+                words: mergedWords,
+                createdAt: Date.now(),
               });
             }
-          };
-          await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-
-          const mergedWords: AIWordTimestamp[] = [];
-          const textParts: string[] = [];
-          let detectedLang: string | undefined;
-          for (const cr of chunkResults) {
-            if (!cr) continue;
-            if (cr.text.trim()) textParts.push(cr.text.trim());
-            if (!detectedLang && cr.language && cr.language !== "auto") {
-              detectedLang = cr.language;
-            }
-            mergedWords.push(...cr.words);
           }
-          mergedWords.sort((a, b) => a.start - b.start);
 
           setStep(1, { status: "active", detail: "Directing full edit blueprint…" });
           setSubStatus("Composing cuts, motion graphics, B-Roll & effects…");
-          pushFeed(`Sending ${mergedWords.length} words + storyboard to AI Director…`, "accent");
+          pushFeed(`Sending ${precomputed.words.length} words + storyboard to AI Director…`, "accent");
           result = await requestAIAnalyze(null, token, undefined, {
             captionLanguage: cfg.captionLanguage,
             vibe: cfg.vibe,
             videoAspect,
-            durationSec,
-            precomputedTranscript: {
-              text: textParts.join(" ").trim(),
-              language: detectedLang,
-              words: mergedWords,
-            },
+            durationSec: txDurationSec,
+            precomputedTranscript: precomputed,
             telemetry: telemetryPayload,
             contactSheetBase64: tel?.contactSheetBase64 || undefined,
           });

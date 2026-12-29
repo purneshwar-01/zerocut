@@ -2355,21 +2355,33 @@ function StepExport() {
               <span className="font-mono text-cream uppercase">{s.settings.exportResolution ?? "1080p"}</span>
             </div>
             <div className="grid grid-cols-4 gap-1.5">
-              {(["480p", "720p", "1080p", "4k"] as ExportResolution[]).map((res) => (
-                <button
-                  key={res}
-                  type="button"
-                  disabled={fastModeOn}
-                  onClick={() => setSettings({ exportResolution: res })}
-                  className={`rounded-lg py-1 text-[10px] font-mono font-bold uppercase ${
-                    (s.settings.exportResolution ?? "1080p") === res
-                      ? "bg-accent text-ink border border-accent"
-                      : "chip text-dune-300"
-                  }`}
-                >
-                  {res === "4k" ? "4K" : res}
-                </button>
-              ))}
+              {(["480p", "720p", "1080p", "4k"] as ExportResolution[]).map((res) => {
+                const proLocked = !s.isPro && (res === "1080p" || res === "4k");
+                return (
+                  <button
+                    key={res}
+                    type="button"
+                    disabled={fastModeOn}
+                    onClick={() => {
+                      if (proLocked) {
+                        openUpgrade(`Upgrade to Pro or Founder Lifetime to export in ${res === "4k" ? "4K" : res}.`);
+                        return;
+                      }
+                      setSettings({ exportResolution: res });
+                    }}
+                    className={`relative rounded-lg py-1 text-[10px] font-mono font-bold uppercase ${
+                      (s.settings.exportResolution ?? (s.isPro ? "1080p" : "720p")) === res
+                        ? "bg-accent text-ink border border-accent"
+                        : "chip text-dune-300"
+                    }`}
+                  >
+                    {res === "4k" ? "4K" : res}
+                    {proLocked && (
+                      <span className="ml-0.5 text-[7px] text-gold font-bold">PRO</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -2380,21 +2392,33 @@ function StepExport() {
               <span className="font-mono text-cream">{s.settings.exportFps ?? 30} fps</span>
             </div>
             <div className="grid grid-cols-3 gap-1.5">
-              {([24, 30, 60] as ExportFps[]).map((fpsVal) => (
-                <button
-                  key={fpsVal}
-                  type="button"
-                  disabled={fastModeOn}
-                  onClick={() => setSettings({ exportFps: fpsVal })}
-                  className={`rounded-lg py-1 text-[10px] font-mono font-bold ${
-                    (s.settings.exportFps ?? 30) === fpsVal
-                      ? "bg-accent text-ink border border-accent"
-                      : "chip text-dune-300"
-                  }`}
-                >
-                  {fpsVal} fps
-                </button>
-              ))}
+              {([24, 30, 60] as ExportFps[]).map((fpsVal) => {
+                const proLocked = !s.isPro && fpsVal === 60;
+                return (
+                  <button
+                    key={fpsVal}
+                    type="button"
+                    disabled={fastModeOn}
+                    onClick={() => {
+                      if (proLocked) {
+                        openUpgrade("Upgrade to Pro or Founder Lifetime to export at 60 fps.");
+                        return;
+                      }
+                      setSettings({ exportFps: fpsVal });
+                    }}
+                    className={`rounded-lg py-1 text-[10px] font-mono font-bold ${
+                      (s.settings.exportFps ?? 30) === fpsVal
+                        ? "bg-accent text-ink border border-accent"
+                        : "chip text-dune-300"
+                    }`}
+                  >
+                    {fpsVal} fps
+                    {proLocked && (
+                      <span className="ml-1 text-[7px] text-gold font-bold">PRO</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -2587,7 +2611,7 @@ function StepExport() {
                 disabled={!s.isPro}
                 onChange={(e) => updateBrandKit({ hideWatermark: e.target.checked })}
               />
-              Hide &ldquo;ZeroCut&rdquo; watermark
+              Remove ZeroCut watermark (Pro)
             </span>
             {!s.isPro && (
               <button
