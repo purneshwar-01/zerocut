@@ -1,3 +1,5 @@
+import { useReveal } from "./useReveal";
+
 const CORE_PILLARS = [
   [
     "01",
@@ -32,9 +34,10 @@ const CORE_PILLARS = [
 ];
 
 export default function Features() {
+  const { ref, revealClass } = useReveal<HTMLDivElement>();
   return (
     <section id="features" className="py-24 px-5 bg-paper">
-      <div className="max-w-6xl mx-auto">
+      <div ref={ref} className={`max-w-6xl mx-auto ${revealClass}`}>
         <div className="text-center">
           <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">
             Core Engine

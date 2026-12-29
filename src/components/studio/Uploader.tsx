@@ -121,17 +121,20 @@ export default function Uploader() {
         {err && <p className="text-center text-cut text-sm mt-4">{err}</p>}
 
         {!relink && (
-          <div className="mt-6 flex justify-center">
+          <div className="mt-6 flex flex-col items-center gap-2">
             <button
               onClick={() => void trySample()}
               disabled={sampleLoading}
-              className="btn-accent px-6 py-3 text-sm rounded-xl flex items-center gap-2.5 disabled:opacity-60"
+              className="btn-accent px-6 py-3 text-sm rounded-xl flex items-center gap-2.5 disabled:opacity-60 shadow-[3px_3px_0_0_#0b0a08] hover:-translate-y-0.5 transition-transform"
             >
               <svg viewBox="0 0 24 24" className={`w-4.5 h-4.5 ${sampleLoading ? "opacity-60" : ""}`} fill="currentColor" aria-hidden="true">
                 <path d="M8 5v14l11-7z" />
               </svg>
               {sampleLoading ? "Preparing sample…" : "Try a sample raw video — 1 click"}
             </button>
+            <p className="text-[11px] font-mono text-dune-400">
+              Test full AI cuts, captions &amp; 3-cam without uploading
+            </p>
           </div>
         )}
 

@@ -1,39 +1,45 @@
+import { useReveal } from "./useReveal";
+
 const STEPS = [
   {
     n: "01",
-    title: "Drop your raw video",
-    body: "Talking head, reel, podcast, or UGC clip. Your raw footage stays private on your device while ZeroCut prepares it instantly for editing.",
+    title: "Drop your raw camera file",
+    body: "Solo talking-head or 2-person podcast/interview (short or long). Your footage stays completely private on your device while ZeroCut maps speech energy and speakers.",
     tag: "fast & private",
   },
   {
     n: "02",
-    title: "AI Magic Cut + Preset Vibes",
-    body: "Strip dead air, filler words, and repeated retakes in one click. Switch instantly between Clean Creator, Fast Hormozi, Podcast Chill, or UGC Ad.",
+    title: "AI Director builds the edit",
+    body: "One click runs Speech-Shield silence pacing, true retake removal, Virtual 3-Cam active-speaker switching, editorial motion graphics, auto B-roll, and 15 caption styles.",
     tag: "1 free AI cut",
   },
   {
     n: "03",
-    title: "Polish & export MP4",
-    body: "Edit directly from words, add kinetic captions, punch-in zooms, studio voice polish & auto-ducked music, then export crisp MP4 with your Copy Pack.",
+    title: "Tweak & export crisp 4K MP4",
+    body: "Fine-tune directly on the multi-track timeline or transcript, pick your bitrate preset and resolution, and export locally with smooth audio crossfades.",
     tag: "post-ready output",
   },
 ];
 
 export default function HowItWorks() {
+  const { ref, revealClass } = useReveal<HTMLDivElement>();
+
   return (
-    <section id="how" className="py-28 px-5 bg-cream">
-      <div className="max-w-6xl mx-auto">
+    <section id="how" className="py-24 px-5 bg-cream">
+      <div ref={ref} className={`max-w-6xl mx-auto ${revealClass}`}>
         <div className="text-center">
-          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">How it works</div>
+          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">
+            How it works
+          </div>
           <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
             Three steps. Studio pace.
           </h2>
           <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
-            Typical AI video editors lock creators into slow queues and steep subscriptions. ZeroCut
-            is built for solo creators — start free with 1 edit, simple plans coming soon.
+            Built exclusively for Talking-Head creators and Podcast / Interview shows — start free
+            with 1 full AI Auto-Edit and upgrade only when you ship daily.
           </p>
         </div>
-        <div className="mt-16 grid md:grid-cols-3 gap-6">
+        <div className="mt-14 grid md:grid-cols-3 gap-6">
           {STEPS.map((s, i) => (
             <div key={s.n} className="card-ink p-8 relative overflow-hidden">
               <div className="absolute -top-7 -right-3 font-display font-extrabold text-[110px] leading-none text-ink/[0.06] select-none">

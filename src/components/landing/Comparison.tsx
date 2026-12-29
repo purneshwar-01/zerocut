@@ -1,62 +1,84 @@
+import { useReveal } from "./useReveal";
+
+const ROWS: Array<[string, string, string]> = [
+  ["Cost per month", "$50–$150/video freelance or $49+/mo cloud", "$29/mo Creator Pro (unlimited up to 30 min)"],
+  ["Virtual 3-Cam (1 camera)", "Not included", "Auto 1.95× Left / Right / Wide"],
+  ["True Retake vs Style Repeat", "Cuts emphasis or manual timeline", "2-Engine Speech-Shield Cuts"],
+  ["Editorial Graphs & Waves", "Hours in After Effects", "Auto-placed in seconds (4 palettes)"],
+  ["B-Roll & Auto-Effects", "Manual stock search & keyframes", "Auto Pexels / Pixabay + 6 effects"],
+  ["Captions & Hierarchy", "Basic single-line subtitles", "15 kinetic & Small-Small-BIG templates"],
+  ["Privacy & Export Speed", "Slow cloud upload queues", "100% local 4K 60fps WebCodecs MP4"],
+  ["Audio Polish & Crossfade", "Separate DAW / harsh jump cuts", "Voice polish, auto-ducking & 35ms fade"],
+];
+
 export default function Comparison() {
-  const rows: [string, string, string][] = [
-    ["Pricing model", "Pricey monthly subscriptions", "Start free with 1 edit"],
-    ["Free AI Magic Cuts", "Trial wall or card required", "1 free on Google sign-in"],
-    ["Raw video privacy", "Full raw shoot uploaded", "Stays private on your device"],
-    ["Export speed", "Slow cloud render queue", "Fast MP4 export"],
-    ["Platform", "Often iOS or desktop-locked", "Any modern browser + Android-ready"],
-    ["Multilingual captions", "Basic or English-only", "Kinetic word-by-word captions"],
-    ["Retakes & filler removal", "Yes (paid)", "Included in free edits"],
-    ["Studio Audio + Ducking", "Separate tool needed", "Built-in voice polish, music & SFX"],
-    ["Copy Pack & hooks", "Rarely included", "Included with every AI edit"],
-    ["Smart auto-reframe", "Paid add-on", "9:16 / 1:1 / 16:9 + focus offset"],
-    ["SRT / VTT sidecar", "Limited", "Synced cut-aware export"],
-    ["Watermark", "Large lock-in banner", "Clean creator-first export"],
-  ];
+  const { ref, revealClass } = useReveal<HTMLDivElement>();
 
   return (
-    <section id="compare" className="py-28 px-5 bg-cream">
-      <div className="max-w-5xl mx-auto">
+    <section id="compare" className="py-24 px-5 bg-cream">
+      <div ref={ref} className={`max-w-5xl mx-auto ${revealClass}`}>
         <div className="text-center">
-          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">Compare</div>
+          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">
+            Compare
+          </div>
           <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
-            ZeroCut vs Typical AI Editors
+            ZeroCut vs Freelance Editors
+            <br />
+            <span className="text-dune-500">&amp; Typical AI Tools</span>
           </h2>
-          <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
-            Most AI editors upload your entire shoot to expensive cloud servers and lock basic cuts
-            behind monthly paywalls. ZeroCut is built for solo creators — fast pacing, sharp
-            captions, and clean audio.
+          <p className="text-dune-600 mt-5 text-lg max-w-2xl mx-auto leading-relaxed">
+            Most AI editors stop at basic trims and upload gigabytes to slow cloud queues. ZeroCut
+            gives you a full multi-cam, motion-graphics, and B-roll edit privately in your browser.
           </p>
         </div>
 
-        <div className="mt-14 card-ink overflow-hidden !rounded-2xl">
-          <div className="grid grid-cols-[1.1fr_1fr_1.2fr] text-[14px] md:text-[15px]">
-            <div className="px-4 md:px-5 py-5 font-mono text-xs font-bold uppercase tracking-widest text-dune-600 border-b-2 border-ink bg-sand">
-              Feature
-            </div>
-            <div className="px-4 md:px-5 py-5 font-bold border-b-2 border-ink border-l-2 bg-sand text-dune-600">
-              Typical AI Editors
-            </div>
-            <div className="px-4 md:px-5 py-5 font-bold border-b-2 border-ink border-l-2 bg-ink text-cream">
-              ZeroCut
-            </div>
-            {rows.map(([f, a, b], i) => (
-              <div key={f} className="contents">
-                <div className={`px-4 md:px-5 py-4 font-medium text-ink border-b border-dune-200 ${i % 2 ? "bg-paper" : "bg-cream"}`}>
-                  {f}
-                </div>
-                <div className={`px-4 md:px-5 py-4 text-dune-600 border-b border-l-2 border-dune-200 border-l-ink/20 ${i % 2 ? "bg-paper" : "bg-cream"}`}>
-                  {a}
-                </div>
-                <div className="px-4 md:px-5 py-4 font-semibold text-ink border-b border-l-2 border-dune-200 border-l-ink bg-paper">
-                  {b}
-                </div>
+        <div className="mt-12 rounded-2xl border-2 border-[#171410] overflow-hidden shadow-[6px_6px_0_0_#171410]">
+          <div className="overflow-x-auto">
+            <div className="min-w-[600px] grid grid-cols-[1.15fr_1fr_1.25fr] text-[14px]">
+              <div className="px-5 py-4 font-mono text-xs font-bold uppercase tracking-widest text-[#5C5850] border-b-2 border-[#171410] bg-[#e7e1cf]">
+                Capability
               </div>
-            ))}
+              <div className="px-5 py-4 font-bold border-b-2 border-[#171410] border-l-2 bg-[#e7e1cf] text-[#5C5850]">
+                Freelance / Typical AI
+              </div>
+              <div
+                className="px-5 py-4 font-bold border-b-2 border-[#171410] border-l-2"
+                style={{ backgroundColor: "#171410", color: "#faf7ee" }}
+              >
+                ZeroCut Studio
+              </div>
+              {ROWS.map(([feature, other, ours], i) => {
+                const bg = i % 2 === 0 ? "#faf7ee" : "#f2eee3";
+                return (
+                  <div key={feature} className="contents">
+                    <div
+                      className="px-5 py-3.5 font-semibold text-[#171410] border-b border-[#e2ddd3]"
+                      style={{ backgroundColor: bg }}
+                    >
+                      {feature}
+                    </div>
+                    <div
+                      className="px-5 py-3.5 text-[#5C5850] border-b border-l-2 border-[#e2ddd3] border-l-[#171410]/20 flex items-center gap-2"
+                      style={{ backgroundColor: bg }}
+                    >
+                      <span className="text-[#e5484d] font-bold shrink-0" aria-hidden="true">✕</span>
+                      <span>{other}</span>
+                    </div>
+                    <div
+                      className="px-5 py-3.5 font-bold text-[#171410] border-b border-l-2 border-[#e2ddd3] border-l-[#171410] flex items-center gap-2"
+                      style={{ backgroundColor: "#f6f4ef" }}
+                    >
+                      <span className="text-[#43a55c] font-bold shrink-0" aria-hidden="true">✓</span>
+                      <span>{ours}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
-        <p className="text-[13px] text-dune-500 mt-5 text-center">
-          Simple creator plans coming soon.
+        <p className="text-[12px] font-mono text-[#5C5850] mt-5 text-center">
+          No credit card required to start · Try 1 full AI Auto-Edit free on sign-in
         </p>
       </div>
     </section>

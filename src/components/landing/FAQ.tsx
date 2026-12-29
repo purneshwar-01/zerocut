@@ -1,11 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { useReveal } from "./useReveal";
 
 const QA: [string, string][] = [
   [
     "What do I get for free?",
-    "Signing in with Google unlocks ZeroCut Studio with 1 free AI Magic Cut (no credit card required), including retake and filler removal, kinetic multilingual captions, auto punch-in zooms, Studio Audio polish, and your ready-to-post Copy Pack. Built for solo creators — simple plans coming soon.",
+    "Signing in with Google unlocks ZeroCut Studio with 1 free full AI Auto-Edit (no credit card required), including Speech-Shield silence pacing, true retake removal, Virtual 3-Cam, kinetic captions, editorial motion graphics, and 720p MP4 export. Upgrade to Creator Pro ($29/mo) or Studio ($79/mo) whenever you ship daily.",
   ],
   [
     "Does my raw video get uploaded?",
@@ -35,9 +36,10 @@ const QA: [string, string][] = [
 
 export default function FAQ() {
   const [open, setOpen] = useState<number>(0);
+  const { ref, revealClass } = useReveal<HTMLDivElement>();
   return (
-    <section id="faq" className="py-28 px-5 bg-paper">
-      <div className="max-w-3xl mx-auto">
+    <section id="faq" className="py-24 px-5 bg-paper">
+      <div ref={ref} className={`max-w-3xl mx-auto ${revealClass}`}>
         <div className="text-center">
           <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">FAQ</div>
           <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
