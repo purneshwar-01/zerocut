@@ -14,11 +14,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import { keepSegments } from "@/lib/cuts";
-import { fmtTime, uid } from "@/lib/types";
-import type { BrollStockItem } from "@/lib/types";
+import { fmtTime } from "@/lib/types";
 import { MUSIC_TRACKS } from "@/lib/audioStudio";
 import { getMotionCatalogEntry } from "@/lib/motionGraphics";
-import { getProxiedBrollUrl, searchBrollStock } from "@/lib/aiClient";
 
 // Single source-of-truth pixel heights shared by left labels AND right scrollable track lanes
 const TRACK_H = {
@@ -42,7 +40,7 @@ export default function Timeline() {
     setSelectedCueId,
     setSelectedZoomIdx,
     setSelectedBrollId,
-    addBrollClip,
+    addBrollClip: _addBrollClip,
     updateBrollClip,
     removeBrollClip,
     addLocalBrollFile,
@@ -57,15 +55,13 @@ export default function Timeline() {
     addZoomAt,
     updateZoomTime,
     removeZoom,
-    showToast,
   } = useStudio();
 
   const innerRef = useRef<HTMLDivElement>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const localBrollInputRef = useRef<HTMLInputElement>(null);
   const [cutDrag, setCutDrag] = useState<{ aPct: number; bPct: number; aSec: number; bSec: number } | null>(null);
-  const [addModalOpen, setAddModalOpen] = useState(false);
-  const [swapOpen, setSwapOpen] = useState(false);
   const scrubbingRef = useRef(false);
   const cutDragStartRef = useRef<number | null>(null);
   const draggingZoomIdxRef = useRef<number | null>(null);
@@ -105,10 +101,6 @@ export default function Timeline() {
     () => s.cameraSegments.find((c) => c.id === s.selectedCameraId) ?? null,
     [s.cameraSegments, s.selectedCameraId]
   );
-
-  useEffect(() => {
-    setSwapOpen(false);
-  }, [s.selectedBrollId]);
 
   const timeFromClientX = useCallback(
     (clientX: number): number => {
@@ -308,7 +300,7 @@ export default function Timeline() {
     if (hit[0]) removeCut(hit[0].id);
   };
 
-  const orientation = s.settings.ratio === "16:9" ? "landscape" : "portrait";
+  void _addBrollClip;
 
   return (
     <div className="shrink-0 h-full min-h-[210px] flex flex-col bg-panel border-t border-line select-none overflow-hidden relative">
@@ -443,10 +435,10 @@ export default function Timeline() {
           </label>
           <button
             type="button"
-            onClick={() => setSwapOpen(true)}
+            onClick={() => localBrollInputRef.current?.click()}
             className="chip rounded px-2 py-0.5 text-[10px] font-semibold hover:border-gold text-cream"
           >
-            Swap clip
+            Replace local
           </button>
           <div className="flex-1" />
           <button
@@ -919,11 +911,22 @@ export default function Timeline() {
       <div className="shrink-0 h-8 flex items-center gap-2 px-3 border-t border-line bg-panel2/80">
         <button
           type="button"
-          onClick={() => setAddModalOpen(true)}
+          onClick={() => localBrollInputRef.current?.click()}
           className="chip rounded-md px-2.5 py-0.5 text-[10px] font-mono font-bold text-gold hover:border-gold"
         >
-          + Add B-Roll
+          + Add Local B-Roll
         </button>
+        <input
+          ref={localBrollInputRef}
+          type="file"
+          accept="video/mp4,video/webm,image/png,image/jpeg,image/webp"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) addLocalBrollFile(f, s.currentTime);
+            e.target.value = "";
+          }}
+        />
         <button
           type="button"
           onClick={() => audioInputRef.current?.click()}
@@ -946,230 +949,6 @@ export default function Timeline() {
         <span className="text-[10px] font-mono text-dune-500">
           {s.brollClips.length} B-roll
         </span>
-      </div>
-
-      {/* Add B-Roll Modal (Stock Pexels + Upload Local) */}
-      {addModalOpen && (
-        <BrollPickerModal
-          title="Add B-Roll at Playhead"
-          orientation={orientation}
-          allowLocal
-          onClose={() => setAddModalOpen(false)}
-          onPickStock={(item, query) => {
-            const start = Math.max(0, s.currentTime);
-            const maxEnd = s.duration > start + 0.5 ? Math.min(s.duration, start + 3.5) : start + 3.5;
-            addBrollClip({
-              id: uid(),
-              start: Math.round(start * 100) / 100,
-              end: Math.round(Math.max(start + 0.5, maxEnd) * 100) / 100,
-              source: "pexels",
-              mediaType: "video",
-              url: getProxiedBrollUrl(item.videoUrl),
-              thumbnail: item.thumbnail,
-              query,
-              layout: "full",
-              author: item.author,
-            });
-            setAddModalOpen(false);
-          }}
-          onPickLocal={(file) => {
-            addLocalBrollFile(file, s.currentTime);
-            setAddModalOpen(false);
-          }}
-        />
-      )}
-
-      {/* Swap B-Roll Modal */}
-      {swapOpen && selectedBroll && (
-        <BrollPickerModal
-          title="Swap B-Roll Clip"
-          initialQuery={selectedBroll.query ?? ""}
-          orientation={orientation}
-          allowLocal={false}
-          onClose={() => setSwapOpen(false)}
-          onPickStock={(item, query) => {
-            updateBrollClip(selectedBroll.id, {
-              source: "pexels",
-              mediaType: "video",
-              url: getProxiedBrollUrl(item.videoUrl),
-              thumbnail: item.thumbnail,
-              query,
-              author: item.author,
-            });
-            showToast(`Swapped B-roll to "${query}"`);
-            setSwapOpen(false);
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-function BrollPickerModal({
-  title,
-  initialQuery = "",
-  orientation,
-  allowLocal,
-  onClose,
-  onPickStock,
-  onPickLocal,
-}: {
-  title: string;
-  initialQuery?: string;
-  orientation: "portrait" | "landscape" | "square";
-  allowLocal: boolean;
-  onClose: () => void;
-  onPickStock: (item: BrollStockItem, query: string) => void;
-  onPickLocal?: (file: File) => void;
-}) {
-  const [tab, setTab] = useState<"stock" | "local">("stock");
-  const [query, setQuery] = useState(initialQuery);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [configured, setConfigured] = useState(true);
-  const [items, setItems] = useState<BrollStockItem[]>([]);
-  const localRef = useRef<HTMLInputElement>(null);
-
-  const runSearch = useCallback(
-    async (qRaw: string) => {
-      const q = qRaw.trim();
-      if (!q) return;
-      setLoading(true);
-      setError("");
-      try {
-        const res = await searchBrollStock(q, orientation, 6);
-        setConfigured(res.configured);
-        setItems(res.items);
-        if (res.configured && res.items.length === 0) {
-          setError("No stock clips matched that query.");
-        }
-      } catch (e) {
-        setError((e as Error).message || "Search failed.");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [orientation]
-  );
-
-  useEffect(() => {
-    if (initialQuery.trim()) void runSearch(initialQuery);
-  }, [initialQuery, runSearch]);
-
-  return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-lg rounded-2xl bg-panel border-2 border-line shadow-[6px_6px_0_0_#0b0a08] overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-line bg-panel2">
-          <h3 className="font-display font-bold text-sm text-cream">{title}</h3>
-          <button type="button" onClick={onClose} className="text-dune-400 hover:text-cream text-sm px-1">
-            ✕
-          </button>
-        </div>
-
-        {allowLocal && (
-          <div className="flex border-b border-line text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setTab("stock")}
-              className={`flex-1 py-2 ${tab === "stock" ? "bg-panel text-gold border-b-2 border-gold" : "text-dune-400 hover:text-cream"}`}
-            >
-              Stock (Pexels)
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("local")}
-              className={`flex-1 py-2 ${tab === "local" ? "bg-panel text-accent border-b-2 border-accent" : "text-dune-400 hover:text-cream"}`}
-            >
-              Upload Local
-            </button>
-          </div>
-        )}
-
-        <div className="p-4">
-          {tab === "stock" ? (
-            <div className="space-y-3">
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void runSearch(query);
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search Pexels (e.g. coffee desk, coding laptop)…"
-                  className="flex-1 bg-ink border border-line rounded-lg px-3 py-2 text-xs text-cream focus:outline-none focus:border-gold"
-                />
-                <button
-                  type="submit"
-                  disabled={loading || !query.trim()}
-                  className="btn-accent rounded-lg px-3.5 py-2 text-xs disabled:opacity-40"
-                >
-                  {loading ? "…" : "Search"}
-                </button>
-              </form>
-
-              {!configured && (
-                <p className="text-xs text-gold bg-gold/10 border border-gold/40 rounded-lg p-2.5">
-                  Pexels stock search isn&apos;t configured yet on the server. Use Upload Local to add B-roll now.
-                </p>
-              )}
-              {error && <p className="text-xs text-cut">{error}</p>}
-
-              <div className="grid grid-cols-3 gap-2 max-h-[260px] overflow-y-auto">
-                {items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onPickStock(item, query.trim())}
-                    className="group relative aspect-video rounded-lg overflow-hidden border-2 border-line hover:border-gold bg-ink text-left"
-                  >
-                    <img
-                      src={item.thumbnail}
-                      alt={item.author}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                    />
-                    <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-ink/85 text-[9px] font-mono text-cream">
-                      {Math.round(item.duration)}s
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="py-6 text-center space-y-3">
-              <input
-                ref={localRef}
-                type="file"
-                accept=".mp4,.webm,.mov,.jpg,.jpeg,.png,.webp,video/*,image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f && onPickLocal) onPickLocal(f);
-                  e.target.value = "";
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => localRef.current?.click()}
-                className="btn-accent rounded-xl px-5 py-2.5 text-xs"
-              >
-                Choose video or image
-              </button>
-              <p className="text-[11px] font-mono text-dune-500">
-                MP4, WebM, MOV, JPG, PNG, WebP · inserts 3.5s at playhead
-              </p>
-            </div>
-          )}
-        </div>
       </div>
     </div>
   );

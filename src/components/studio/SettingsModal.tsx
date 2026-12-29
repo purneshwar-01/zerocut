@@ -1,31 +1,24 @@
-import { useEffect, useState } from "react";
-import { clearByokKeys, readByokKeys, saveByokKeys } from "@/lib/byok";
+import { useEffect } from "react";
+import { LOCAL_WHISPER_MODELS, type LocalWhisperModelId } from "@/lib/localWhisper";
+import { clearLocalDatabase } from "@/lib/db";
 
-/* Dark Paper & Ink Studio Settings Modal (Sprint 1C).
-   Cleanly presents optional Advanced (BYOK) API key settings.
-   Account deletion now lives in the Avatar dropdown -> /delete-account. */
+/* ZeroCut V3.0A Local Settings Modal:
+   Zero API keys, zero accounts, zero BYOK. Only local on-device AI model preference
+   and one-click local cache clearing. */
 
 export default function SettingsModal({
   open,
+  modelId,
+  onChangeModel,
   onClose,
   onSaved,
 }: {
   open: boolean;
+  modelId: LocalWhisperModelId;
+  onChangeModel: (id: LocalWhisperModelId) => void;
   onClose: () => void;
   onSaved?: (msg: string) => void;
 }) {
-  const [enabled, setEnabled] = useState(false);
-  const [groqKey, setGroqKey] = useState("");
-  const [geminiKey, setGeminiKey] = useState("");
-
-  useEffect(() => {
-    if (!open) return;
-    const cur = readByokKeys();
-    setEnabled(cur.enabled);
-    setGroqKey(cur.groqKey);
-    setGeminiKey(cur.geminiKey);
-  }, [open]);
-
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -37,22 +30,16 @@ export default function SettingsModal({
 
   if (!open) return null;
 
-  const handleSave = () => {
-    saveByokKeys({ enabled, groqKey, geminiKey });
-    onSaved?.(
-      enabled && groqKey.trim().length >= 10
-        ? "BYOK keys saved locally in this browser (credits skipped)"
-        : "Settings saved"
-    );
-    onClose();
-  };
-
-  const handleClear = () => {
-    clearByokKeys();
-    setEnabled(false);
-    setGroqKey("");
-    setGeminiKey("");
-    onSaved?.("Cleared local BYOK keys");
+  const handleClearCache = async () => {
+    await clearLocalDatabase();
+    if (typeof indexedDB !== "undefined") {
+      try {
+        indexedDB.deleteDatabase("zerocut_transcript_cache");
+      } catch {
+        /* ignore */
+      }
+    }
+    onSaved?.("Cleared local projects & transcript cache");
   };
 
   return (
@@ -60,115 +47,82 @@ export default function SettingsModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="zerocut-settings-title"
+      aria-labelledby="zc-settings-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border-2 border-line bg-panel text-cream overflow-hidden shadow-[6px_6px_0_0_#0a0907]"
+        className="w-full max-w-md rounded-2xl border-2 border-line bg-panel p-6 text-cream shadow-[6px_6px_0_0_#0b0a08]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-line bg-panel2/60">
+        <div className="flex items-start justify-between gap-3 mb-5">
           <div>
-            <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-accent block">
-              Preferences
-            </span>
-            <h2 id="zerocut-settings-title" className="font-display font-bold text-lg leading-tight mt-0.5">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-accent mb-1">
+              On-Device AI
+            </div>
+            <h2 id="zc-settings-title" className="font-display font-extrabold text-xl">
               Studio Settings
             </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="chip rounded-lg w-8 h-8 grid place-items-center text-sm hover:border-accent"
+            className="chip rounded-lg w-8 h-8 grid place-items-center text-sm hover:border-accent shrink-0"
           >
             ✕
           </button>
         </div>
 
-        {/* Body — Advanced (BYOK) */}
-        <div className="p-6 space-y-5">
+        <div className="space-y-5">
           <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <h3 className="font-display font-bold text-sm text-cream">
-                Advanced (BYOK)
-              </h3>
-              <span className="chip rounded-md px-2 py-0.5 text-[10px] font-mono text-dune-400">
-                Optional
-              </span>
+            <div className="font-mono text-[10px] font-bold uppercase tracking-widest text-dune-400 mb-2">
+              Local Whisper Speech-to-Text Model
             </div>
-            <p className="text-xs text-dune-400 leading-relaxed">
-              Use your own provider API keys stored only in this browser&apos;s{" "}
-              <code className="font-mono text-dune-200">localStorage</code>. Keys are sent only
-              when running AI Magic Cut and are never logged.
+            <div className="space-y-2">
+              {LOCAL_WHISPER_MODELS.map((m) => {
+                const selected = modelId === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      onChangeModel(m.id);
+                      onSaved?.(`Switched local model to ${m.label}`);
+                    }}
+                    className={`w-full text-left rounded-xl p-3 border-2 transition-colors ${
+                      selected
+                        ? "border-accent bg-accent/15 text-cream"
+                        : "border-line bg-panel2 text-dune-300 hover:border-dune-500"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold">{m.label}</span>
+                      {selected && (
+                        <span className="text-[10px] font-mono font-bold text-accent uppercase">Active</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono text-dune-400 mt-0.5">{m.sizeNote}</div>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-dune-500 mt-2 leading-relaxed">
+              Downloaded once from Hugging Face CDN and cached locally in your browser. Zero video or
+              audio ever leaves your device.
             </p>
           </div>
 
-          <label className="flex items-center gap-2.5 rounded-xl border border-line bg-panel2 px-3.5 py-2.5 text-xs font-medium text-cream cursor-pointer">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
-            />
-            <span>Use my own keys (skip ZeroCut credits)</span>
-          </label>
-
-          <div className="space-y-4">
-            <div>
-              <label htmlFor="byok-groq" className="block font-mono text-[10px] font-bold uppercase tracking-wider text-dune-400 mb-1.5">
-                Groq API Key <span className="text-dune-500 normal-case font-sans">(required for BYOK)</span>
-              </label>
-              <input
-                id="byok-groq"
-                type="password"
-                autoComplete="off"
-                value={groqKey}
-                onChange={(e) => setGroqKey(e.target.value)}
-                placeholder="gsk_…"
-                className="w-full bg-ink border border-line rounded-xl px-3 py-2 text-xs font-mono text-cream placeholder:text-dune-600 focus:outline-none focus:border-accent"
-              />
+          <div className="pt-4 border-t border-line flex items-center justify-between gap-3">
+            <div className="text-[11px] text-dune-400">
+              Clear saved local projects &amp; transcript cache
             </div>
-
-            <div>
-              <label htmlFor="byok-gemini" className="block font-mono text-[10px] font-bold uppercase tracking-wider text-dune-400 mb-1.5">
-                Gemini API Key <span className="text-dune-500 normal-case font-sans">(optional)</span>
-              </label>
-              <input
-                id="byok-gemini"
-                type="password"
-                autoComplete="off"
-                value={geminiKey}
-                onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder="AIza…"
-                className="w-full bg-ink border border-line rounded-xl px-3 py-2 text-xs font-mono text-cream placeholder:text-dune-600 focus:outline-none focus:border-accent"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between pt-2 border-t border-line">
             <button
               type="button"
-              onClick={handleClear}
-              className="text-xs font-semibold text-cut hover:underline"
+              onClick={() => void handleClearCache()}
+              className="chip rounded-lg px-3 py-1.5 text-xs font-mono font-bold text-cut hover:border-cut shrink-0"
             >
-              Clear stored keys
+              Clear Data
             </button>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="chip rounded-lg px-3.5 py-2 text-xs font-semibold hover:border-accent"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSave}
-                className="btn-accent rounded-lg px-4 py-2 text-xs"
-              >
-                Save settings
-              </button>
-            </div>
           </div>
         </div>
       </div>

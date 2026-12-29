@@ -428,7 +428,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sfxVolume: 0.45,
   brandAccent: "#ff5a1f",
   brandFontWeight: "bold",
-  hideWatermark: false,
+  hideWatermark: true,
   ratio: "original",
   crf: 23,
   fastMode: false,

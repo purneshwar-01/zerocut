@@ -373,7 +373,7 @@ export default function StudioPlayer() {
     [useVirtualCam, s.currentTime, s.cameraSegments, naturalDims.w, naturalDims.h, fittedBox.w, fittedBox.h]
   );
 
-  const showWatermark = !(s.isPro && s.settings.hideWatermark);
+  const showWatermark = !s.settings.hideWatermark;
   const isCropping = s.settings.ratio !== "original" || useVirtualCam;
   fittedBoxRefSize.current = fittedBox;
   const effectiveRatio =

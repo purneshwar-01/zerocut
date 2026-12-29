@@ -1,0 +1,231 @@
+/* On-Device Browser AI Speech-to-Text Web Worker (ZeroCut V3.0A).
+   Runs @huggingface/transformers v3+ completely inside the browser:
+   - Default model: onnx-community/whisper-tiny (~40MB quantized, cached in Cache API)
+   - HD option: onnx-community/whisper-base (~75MB quantized)
+   - Auto-detects WebGPU (navigator.gpu) and seamlessly falls back to WASM CPU (q8)
+   - Zero backend, zero API keys, zero uploads. */
+
+import { env, pipeline } from "@huggingface/transformers";
+
+// Allow loading quantized ONNX models exclusively from Hugging Face CDN + browser Cache API
+env.allowLocalModels = false;
+env.useBrowserCache = true;
+// Serve ONNX Runtime WASM from jsDelivr CDN (avoids 28 MB asset exceeding Cloudflare's 25 MiB limit)
+if (env.backends?.onnx?.wasm) {
+  env.backends.onnx.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+}
+
+export type LocalWhisperModelId =
+  | "onnx-community/whisper-tiny"
+  | "onnx-community/whisper-base";
+
+type TranscribeInput = {
+  type: "transcribe";
+  requestId: string;
+  modelId: LocalWhisperModelId;
+  audio: Float32Array;
+  language?: string; // "en", "hi", or undefined for auto/hinglish
+  durationSec: number;
+};
+
+type LoadedPipeline = {
+  modelId: LocalWhisperModelId;
+  backend: "webgpu" | "wasm";
+  transcriber: (
+    audio: Float32Array,
+    options?: Record<string, unknown>
+  ) => Promise<{
+    text?: string;
+    chunks?: Array<{ text?: string; timestamp?: [number | null, number | null] }>;
+  }>;
+};
+
+let active: LoadedPipeline | null = null;
+
+async function detectWebGpuAvailable(): Promise<boolean> {
+  try {
+    const gpu = (self.navigator as unknown as { gpu?: { requestAdapter?: () => Promise<unknown> } })?.gpu;
+    if (!gpu || typeof gpu.requestAdapter !== "function") return false;
+    const adapter = await gpu.requestAdapter();
+    return Boolean(adapter);
+  } catch {
+    return false;
+  }
+}
+
+async function getTranscriber(
+  modelId: LocalWhisperModelId,
+  requestId: string
+): Promise<LoadedPipeline> {
+  if (active && active.modelId === modelId) {
+    self.postMessage({
+      type: "status",
+      requestId,
+      stage: `Loaded ${modelId.replace("onnx-community/", "")} from browser cache (${active.backend.toUpperCase()})`,
+      fromCache: true,
+      backend: active.backend,
+    });
+    return active;
+  }
+
+  let sawDownload = false;
+  const progress_callback = (ev: { status?: string; progress?: number; file?: string }) => {
+    if (ev.status === "progress" && typeof ev.progress === "number") {
+      sawDownload = true;
+      self.postMessage({
+        type: "download_progress",
+        requestId,
+        pct: Math.max(0, Math.min(100, Math.round(ev.progress))),
+        file: ev.file ?? "",
+      });
+    } else if (ev.status === "ready") {
+      self.postMessage({
+        type: "status",
+        requestId,
+        stage: sawDownload
+          ? `Model cached locally (${modelId.replace("onnx-community/", "")})`
+          : `Loaded from browser cache (${modelId.replace("onnx-community/", "")})`,
+        fromCache: !sawDownload,
+      });
+    }
+  };
+
+  const canWebGpu = await detectWebGpuAvailable();
+  if (canWebGpu) {
+    try {
+      self.postMessage({
+        type: "status",
+        requestId,
+        stage: `Initializing ${modelId.replace("onnx-community/", "")} on WebGPU…`,
+        backend: "webgpu",
+      });
+      const transcriber = (await pipeline("automatic-speech-recognition", modelId, {
+        device: "webgpu",
+        dtype: { encoder_model: "fp32", decoder_model_merged: "q4" },
+        progress_callback,
+      })) as unknown as LoadedPipeline["transcriber"];
+      active = { modelId, backend: "webgpu", transcriber };
+      return active;
+    } catch {
+      // Seamless automatic fallback to WASM CPU (q8)
+      self.postMessage({
+        type: "status",
+        requestId,
+        stage: "WebGPU unavailable — falling back to WASM CPU (q8)…",
+        backend: "wasm",
+      });
+    }
+  } else {
+    self.postMessage({
+      type: "status",
+      requestId,
+      stage: `Loading ${modelId.replace("onnx-community/", "")} on WASM CPU (q8)…`,
+      backend: "wasm",
+    });
+  }
+
+  const transcriber = (await pipeline("automatic-speech-recognition", modelId, {
+    device: "wasm",
+    dtype: "q8",
+    progress_callback,
+  })) as unknown as LoadedPipeline["transcriber"];
+  active = { modelId, backend: "wasm", transcriber };
+  return active;
+}
+
+function interpolateWords(
+  chunks: Array<{ text?: string; timestamp?: [number | null, number | null] }>,
+  fallbackText: string,
+  durationSec: number
+): Array<{ word: string; start: number; end: number }> {
+  const out: Array<{ word: string; start: number; end: number }> = [];
+
+  for (const ch of chunks) {
+    const raw = (ch.text ?? "").trim();
+    if (!raw) continue;
+    const tokens = raw.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const s = typeof ch.timestamp?.[0] === "number" && isFinite(ch.timestamp[0]) ? Math.max(0, ch.timestamp[0]) : out[out.length - 1]?.end ?? 0;
+    const eRaw = typeof ch.timestamp?.[1] === "number" && isFinite(ch.timestamp[1]) ? ch.timestamp[1] : Math.min(durationSec, s + Math.max(0.25, tokens.length * 0.28));
+    const e = Math.max(s + 0.08 * tokens.length, eRaw);
+    const step = (e - s) / tokens.length;
+    for (let i = 0; i < tokens.length; i++) {
+      out.push({
+        word: tokens[i],
+        start: Math.round((s + i * step) * 1000) / 1000,
+        end: Math.round((s + (i + 1) * step) * 1000) / 1000,
+      });
+    }
+  }
+
+  if (out.length === 0 && fallbackText.trim()) {
+    const tokens = fallbackText.trim().split(/\s+/).filter(Boolean);
+    const step = Math.max(0.12, durationSec / Math.max(1, tokens.length));
+    for (let i = 0; i < tokens.length; i++) {
+      out.push({
+        word: tokens[i],
+        start: Math.round(i * step * 1000) / 1000,
+        end: Math.round(Math.min(durationSec, (i + 1) * step) * 1000) / 1000,
+      });
+    }
+  }
+
+  return out;
+}
+
+self.addEventListener("message", async (event: MessageEvent<TranscribeInput>) => {
+  const msg = event.data;
+  if (!msg || msg.type !== "transcribe") return;
+
+  try {
+    const loaded = await getTranscriber(msg.modelId, msg.requestId);
+    self.postMessage({
+      type: "status",
+      requestId: msg.requestId,
+      stage: `Transcribing locally on ${loaded.backend.toUpperCase()}…`,
+      backend: loaded.backend,
+    });
+
+    const opts: Record<string, unknown> = {
+      chunk_length_s: 30,
+      stride_length_s: 5,
+      return_timestamps: "word",
+      task: "transcribe",
+    };
+    if (msg.language === "en" || msg.language === "hi") {
+      opts.language = msg.language;
+    }
+
+    let result: {
+      text?: string;
+      chunks?: Array<{ text?: string; timestamp?: [number | null, number | null] }>;
+    };
+    try {
+      result = await loaded.transcriber(msg.audio, opts);
+    } catch {
+      // Fallback to chunk timestamps if a model build rejects word-level cross-attention
+      result = await loaded.transcriber(msg.audio, {
+        ...opts,
+        return_timestamps: true,
+      });
+    }
+
+    const fullText = (result.text ?? "").trim();
+    const words = interpolateWords(result.chunks ?? [], fullText, msg.durationSec);
+
+    self.postMessage({
+      type: "done",
+      requestId: msg.requestId,
+      text: fullText || words.map((w) => w.word).join(" "),
+      words,
+      backend: loaded.backend,
+      modelId: msg.modelId,
+    });
+  } catch (err) {
+    self.postMessage({
+      type: "error",
+      requestId: msg.requestId,
+      message: err instanceof Error ? err.message : "On-device transcription failed.",
+    });
+  }
+});

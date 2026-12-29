@@ -10,14 +10,12 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy",
-    "worker:typecheck": "npm run typecheck --prefix worker",
-    "worker:dev": "npm run dev --prefix worker",
     "cap:sync": "npm run build && npx cap sync"
   },
   "dependencies": {
     "@capacitor/core": "^9.2.1",
+    "@huggingface/transformers": "^4.4.0",
     "@mediapipe/tasks-vision": "^1.5.0",
-    "@supabase/supabase-js": "^2",
     "mp4-muxer": "^5.2.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

@@ -32,12 +32,13 @@ export default function Terms() {
           </div>
 
           <section className="space-y-2 text-sm leading-relaxed text-[#2d2922]">
-            <h2 className="font-display font-bold text-xl text-[#171410]">1. Service Scope</h2>
+            <h2 className="font-display font-bold text-xl text-[#171410]">
+              1. Free Local Browser Tool
+            </h2>
             <p>
-              ZeroCut is a browser-first AI video editing studio built for talking-head creators and
-              podcast / interview shows. Core editing and MP4 export run locally in your browser,
-              paired with optional cloud-assisted AI features (speech-to-text, edit planning, motion
-              graphics, and stock B-Roll discovery).
+              ZeroCut is a <strong>100% free forever, no-account</strong> browser-based video editor.
+              All transcription, editing, motion graphics, and MP4 exports run locally on your own
+              device. There are no paid tiers, credit limits, or subscriptions.
             </p>
           </section>
 
@@ -47,80 +48,31 @@ export default function Terms() {
             </h2>
             <p>
               You retain <strong>100% ownership and copyright</strong> of your raw footage, audio,
-              transcripts, and exported videos. ZeroCut claims no ownership license over your media
-              and never uses your content to train AI models. You are responsible for ensuring you
-              hold the necessary rights to any footage or custom music you edit.
+              transcripts, and exported videos. You are responsible for ensuring you hold the rights
+              to any videos, images, or music you process with ZeroCut.
             </p>
           </section>
 
           <section className="space-y-2 text-sm leading-relaxed text-[#2d2922]">
             <h2 className="font-display font-bold text-xl text-[#171410]">
-              3. AI Best-Effort &amp; &ldquo;As-Is&rdquo; Disclaimer
+              3. Provided &ldquo;As-Is&rdquo;
             </h2>
             <p>
-              AI-generated cuts, retake detection, captions, virtual camera framing, motion
-              graphics, and stock B-Roll suggestions are provided on an{" "}
-              <strong>&ldquo;as-is&rdquo; and &ldquo;as-available&rdquo;</strong> best-effort
-              basis. Always review your edited timeline and exported MP4 before publishing. ZeroCut
-              does not guarantee uninterrupted, error-free, or identical results across every
-              browser, codec, or device. Please keep backups of your original source files.
+              ZeroCut and its on-device AI features (Whisper speech-to-text, silence/retake cutting,
+              Virtual 3-Cam, motion graphics, and MP4 export) are provided{" "}
+              <strong>&ldquo;as-is&rdquo; and &ldquo;as-available&rdquo;</strong> without warranties
+              of any kind. Always review your exported videos before publishing and keep backups of
+              original source files.
             </p>
           </section>
 
           <section className="space-y-2 text-sm leading-relaxed text-[#2d2922]">
             <h2 className="font-display font-bold text-xl text-[#171410]">
-              4. Plans, Billing &amp; Dodo Payments (Merchant of Record)
+              4. Governing Law &amp; Contact
             </h2>
             <p>
-              Paid web subscriptions (<strong>Creator Pro</strong> and <strong>Studio</strong>) are
-              processed by <strong>Dodo Payments</strong> (dodopayments.com) as our Merchant of
-              Record, handling global taxes/VAT/GST, invoices, cards, UPI, and recurring renewals.
-              You may cancel anytime before your next billing cycle; access continues until the end
-              of your paid period. See our{" "}
-              <Link to="/refund" className="text-[#c63d0d] font-bold underline underline-offset-4">
-                Refund Policy
-              </Link>{" "}
-              and{" "}
-              <Link to="/billing" className="text-[#c63d0d] font-bold underline underline-offset-4">
-                Payment &amp; Security Center
-              </Link>{" "}
-              for full details.
-            </p>
-          </section>
-
-          <section className="space-y-2 text-sm leading-relaxed text-[#2d2922]">
-            <h2 className="font-display font-bold text-xl text-[#171410]">
-              5. Acceptable Use &amp; 18+ Eligibility
-            </h2>
-            <p>
-              You must be at least <strong>18 years old</strong> (or have verifiable parental
-              consent where required by law) to use ZeroCut. You agree not to abuse API rate limits,
-              automate scraping or attacks, attempt to bypass credit or security controls, or
-              process unlawful, abusive, or infringing content.
-            </p>
-          </section>
-
-          <section className="space-y-2 text-sm leading-relaxed text-[#2d2922]">
-            <h2 className="font-display font-bold text-xl text-[#171410]">
-              6. Limitation of Liability
-            </h2>
-            <p>
-              To the maximum extent permitted by applicable law, ZeroCut is not liable for any
-              indirect, incidental, special, consequential, or lost-profit damages arising from your
-              use of the service. ZeroCut&apos;s total aggregate liability for any claim shall not
-              exceed the total subscription fees actually paid by you to ZeroCut during the{" "}
-              <strong>12 months</strong> preceding the claim.
-            </p>
-          </section>
-
-          <section className="space-y-2 text-sm leading-relaxed text-[#2d2922]">
-            <h2 className="font-display font-bold text-xl text-[#171410]">
-              7. Governing Law &amp; Contact
-            </h2>
-            <p>
-              These Terms are governed by the laws of <strong>India</strong>. Before initiating any
-              formal dispute, both parties agree to pursue good-faith informal resolution by
-              emailing{" "}
+              These Terms are governed by the laws of <strong>India</strong>. For questions or
+              feedback, email{" "}
               <a href="mailto:purneshwar.dev@gmail.com" className="text-[#c63d0d] font-bold underline underline-offset-4">
                 purneshwar.dev@gmail.com
               </a>

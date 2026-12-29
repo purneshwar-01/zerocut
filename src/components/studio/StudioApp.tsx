@@ -54,12 +54,11 @@ import {
 } from "@/lib/audio";
 import { checkExportDurationGuard, detectDeviceProfile, type DeviceProfile } from "@/lib/deviceGuardrails";
 import { ensureDevanagariFont } from "@/lib/overlayRenderer";
-import { AudioExtractError, extractAudioChunksForAI, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
+import { getFileFingerprint } from "@/lib/audioExtract";
 import { computeTranscriptCacheKey, getCachedTranscript, saveCachedTranscript } from "@/lib/transcriptCache";
 import { extractVideoTelemetry, type VideoTelemetryResult } from "@/lib/videoTelemetry";
-import { AIAnalyzeError, getProxiedBrollUrl, requestAIAnalyze, searchBrollStock, transcribeAudioChunk } from "@/lib/aiClient";
-import { hasActiveByok } from "@/lib/byok";
-import { useAuth } from "@/lib/auth";
+import { transcribeLocally, type LocalWhisperModelId } from "@/lib/localWhisper";
+import { buildLocalDirectorBlueprint } from "@/lib/localDirector";
 import {
   flagTranscript,
   highlightCuts,
@@ -84,9 +83,6 @@ import StudioPlayer from "./StudioPlayer";
 import Timeline from "./Timeline";
 import SidePanel from "./SidePanel";
 import SettingsModal from "./SettingsModal";
-import UpgradeModal from "@/components/UpgradeModal";
-import AuthButton from "@/components/AuthButton";
-import { trackEvent, trackVisitedOnce } from "@/lib/analytics";
 
 interface AnalysisStore {
   rms: Float32Array;
@@ -233,6 +229,7 @@ export interface StudioState {
   customMusicName: string | null;
   webcodecsSupported: boolean | null;
   isPro: boolean;
+  localModelId: LocalWhisperModelId;
   projects: ProjectMeta[];
   batch: { id: string; name: string; status: string; pct: number }[];
   relinkMode: boolean; // a saved project is open but its video blob is missing locally
@@ -292,6 +289,7 @@ interface StudioApi {
   setSilenceCutsEnabled: (enabled: boolean) => void;
   setRetakeCutsEnabled: (enabled: boolean) => void;
   setDirectorConfig: (patch: Partial<DirectorConfig>) => void;
+  setLocalModelId: (id: LocalWhisperModelId) => void;
   runDirectorAutoEdit: () => Promise<void>;
   skipDirectorToStudio: () => void;
   changeVideoToUpload: () => void;
@@ -327,7 +325,6 @@ interface StudioApi {
   setPlaying: (p: boolean) => void;
   exportNow: (forceEngine?: "ffmpeg") => Promise<void>;
   cancelExport: () => void;
-  openUpgrade: (reason?: string) => void;
   saveNow: () => Promise<void>;
   openProject: (id: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
@@ -351,7 +348,6 @@ export const useStudio = (): StudioApi => {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
 export default function StudioApp() {
-  const { user, plan, refreshPlan, getAccessToken } = useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const historyRef = useRef<Cut[][]>([]);
   const rmsRef = useRef<Float32Array | null>(null);
@@ -371,24 +367,13 @@ export default function StudioApp() {
   const telemetryTokenRef = useRef<number>(0);
   const videoDurationRef = useRef<number>(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [upgradeState, setUpgradeState] = useState<{ open: boolean; reason?: string }>({ open: false });
   // Resizable CapCut-style splitters (persisted softly in memory)
   const [inspectorWidth, setInspectorWidth] = useState(360); // 300..520
   const [timelineHeight, setTimelineHeight] = useState(268); // 210..400
   const workspaceRef = useRef<HTMLDivElement>(null);
   const centerColRef = useRef<HTMLDivElement>(null);
 
-  const openUpgrade = useCallback((reason?: string) => {
-    setUpgradeState({ open: true, reason });
-  }, []);
-
-  useEffect(() => {
-    trackVisitedOnce("studio");
-  }, []);
-
   const initialBrand = useMemo(() => readBrandKit(), []);
-  const isLifetime = plan?.plan === "lifetime" || plan?.isLifetime === true;
-  const isPro = plan?.plan === "pro" || isLifetime;
 
   const [s, setS] = useState<StudioState>({
     studioStage: "upload",
@@ -453,31 +438,25 @@ export default function StudioApp() {
     exporting: { active: false, pct: 0, stage: "", logs: [] },
     exportResult: null,
     exportFallbackError: null,
-    deviceProfile: detectDeviceProfile(false),
+    deviceProfile: detectDeviceProfile(true),
     customMusicName: null,
     webcodecsSupported: null,
-    isPro: false,
+    isPro: true,
+    localModelId: "onnx-community/whisper-tiny",
     projects: [],
     batch: [],
     relinkMode: false,
   });
 
-  // Sync Pro/Lifetime flag + hardware profile + default watermark off for paid/lifetime plans
+  // Free forever — all desktop export capabilities unlocked by default
   useEffect(() => {
-    const profile = detectDeviceProfile(isPro);
-    setS((prev) => {
-      if (prev.isPro === isPro && prev.deviceProfile.maxExportEdge === profile.maxExportEdge) {
-        return prev;
-      }
-      const becomingPro = !prev.isPro && isPro;
-      return {
-        ...prev,
-        isPro,
-        deviceProfile: profile,
-        settings: becomingPro ? { ...prev.settings, hideWatermark: true } : prev.settings,
-      };
-    });
-  }, [isPro]);
+    const profile = detectDeviceProfile(true);
+    setS((prev) => ({
+      ...prev,
+      isPro: true,
+      deviceProfile: profile,
+    }));
+  }, []);
 
   // Detect WebCodecs hardware MP4 export availability once
   useEffect(() => {
@@ -540,8 +519,6 @@ export default function StudioApp() {
       savedVideoKeyRef.current = null;
       // Do NOT save to IndexedDB on file drop/select — only after user performs an actual edit!
       hasUserEditRef.current = false;
-
-      trackEvent("uploaded_video", { size_mb: Math.round((f.size / (1024 * 1024)) * 10) / 10 });
 
       const token = ++telemetryTokenRef.current;
       videoDurationRef.current = 0;
@@ -719,7 +696,6 @@ export default function StudioApp() {
       } else {
         showToast(`Found ${res.cuts.length} surgical pause${res.cuts.length === 1 ? "" : "s"} — ${fmtTime(res.deadTime)} dead air`);
       }
-      trackEvent("generated_preview", { mode: "local_silence", cuts: res.cuts.length });
     } catch (e) {
       patch({ analyzing: { active: false, pct: 0, stage: "" } });
       showToast(`Analysis failed: ${(e as Error).message}`);
@@ -815,22 +791,16 @@ export default function StudioApp() {
     []
   );
 
-  /* AI Magic Cut — guest-first, IndexedDB-cached, 16kHz mono audio only (<= 15 MB). */
+  /* AI Magic Cut — 100% on-device Whisper STT + deterministic Local Director (0 API calls, free forever). */
   const runAIMagicCut = useCallback(async () => {
     if (!s.file) {
       showToast("Drop a video first to run AI Magic Cut");
       return;
     }
 
-    const byokActive = hasActiveByok();
-    if (!user && !byokActive) {
-      showToast("Please sign in with Google to run AI Magic Cut");
-      return;
-    }
-
     const fingerprint = getFileFingerprint(s.file);
 
-    // 1) Check local IndexedDB cache first -> ZERO repeat API calls!
+    // 1) Check local IndexedDB cache first -> instant replay!
     try {
       const cached = await getAICache(s.projectId, fingerprint);
       if (cached) {
@@ -839,50 +809,82 @@ export default function StudioApp() {
           cached.transcript,
           cached.words,
           `${cached.provider} (cached)`,
-          s.settings.crossfadeMs ?? 8
+          s.settings.crossfadeMs ?? 35
         );
-        showToast("Loaded cached AI Magic Cut — 0 credits used");
+        showToast("Loaded cached local AI edit");
         return;
       }
     } catch {
       /* proceed without cache */
     }
 
-    const token = await getAccessToken();
-    if (!token) {
-      showToast("Session expired — please sign in with Google again");
-      return;
-    }
-
-    patch({ aiAnalyzing: { active: true, pct: 5, stage: "Extracting 16 kHz audio…" } });
+    patch({ aiAnalyzing: { active: true, pct: 5, stage: "Preparing on-device Whisper…" } });
 
     try {
-      const extracted = await extractAudioForAI(s.file, (pct, stage) => {
-        setS((prev) => ({
-          ...prev,
-          aiAnalyzing: { active: true, pct: Math.round(pct * 0.45), stage },
-        }));
-      });
+      const txCacheKey = await computeTranscriptCacheKey(s.file, s.directorConfig.captionLanguage).catch(() => "");
+      const cachedTx = txCacheKey ? await getCachedTranscript(txCacheKey).catch(() => null) : null;
+
+      let words: AIWordTimestamp[];
+      let durationSec: number;
+      let providerLabel = "Local Whisper";
+
+      if (cachedTx && cachedTx.words.length > 0) {
+        words = sanitizeTranscriptWords(cachedTx.words, videoDurationRef.current || cachedTx.durationSec || undefined);
+        durationSec = cachedTx.durationSec || s.duration || videoDurationRef.current || 10;
+        providerLabel = "Local Whisper (cached)";
+      } else {
+        const res = await transcribeLocally(s.file, {
+          modelId: s.localModelId,
+          captionLanguage: s.directorConfig.captionLanguage,
+          onProgress: (p) => {
+            const pct = typeof p.downloadPct === "number" ? Math.round(10 + p.downloadPct * 0.65) : 55;
+            setS((prev) => ({
+              ...prev,
+              aiAnalyzing: { active: true, pct, stage: p.stage },
+            }));
+          },
+        });
+        words = sanitizeTranscriptWords(res.words, videoDurationRef.current || res.durationSec || undefined);
+        durationSec = res.durationSec || s.duration || videoDurationRef.current || 10;
+        providerLabel = `Local Whisper (${res.backend.toUpperCase()})`;
+        if (txCacheKey && words.length > 0) {
+          void saveCachedTranscript({
+            key: txCacheKey,
+            text: res.text,
+            language: s.directorConfig.captionLanguage,
+            durationSec,
+            words,
+            createdAt: Date.now(),
+          });
+        }
+      }
 
       setS((prev) => ({
         ...prev,
-        aiAnalyzing: { active: true, pct: 55, stage: "Running Whisper STT + AI Blueprint…" },
+        aiAnalyzing: { active: true, pct: 85, stage: "Building local edit blueprint…" },
       }));
 
-      const result = await requestAIAnalyze(extracted, token);
+      const videoAspect = await probeVideoAspect(s.file);
+      const localPlan = buildLocalDirectorBlueprint({
+        words,
+        durationSec,
+        videoAspect,
+        speakerCount: s.faceProfile?.speakerCount,
+        telemetry: s.telemetry,
+        vibe: s.directorConfig.vibe,
+      });
 
-      // Persist in IndexedDB keyed by projectId + file fingerprint
       if (s.projectId) {
         try {
           await saveAICache({
             projectId: s.projectId,
             fingerprint,
-            provider: result.provider,
-            language: result.language,
-            audioSec: result.audioSec,
-            blueprint: result.blueprint,
-            transcript: result.transcript.segments,
-            words: result.transcript.words,
+            provider: providerLabel,
+            language: s.directorConfig.captionLanguage,
+            audioSec: durationSec,
+            blueprint: localPlan.blueprint,
+            transcript: localPlan.transcript,
+            words,
             createdAt: Date.now(),
           });
         } catch {
@@ -892,22 +894,21 @@ export default function StudioApp() {
 
       historyRef.current = [...historyRef.current.slice(-49), s.cuts];
       applyAIBlueprint(
-        result.blueprint,
-        result.transcript.segments,
-        result.transcript.words,
-        result.provider,
-        s.settings.crossfadeMs ?? 8
+        localPlan.blueprint,
+        localPlan.transcript,
+        words,
+        providerLabel,
+        s.settings.crossfadeMs ?? 35
       );
 
       // Analyze-First: run speech-shielded surgical silence pass AFTER transcript & archetype arrive
-      const arch = result.blueprint.detectedArchetype;
-      const isPodcast = arch === "podcast_interview";
+      const isPodcast = localPlan.blueprint.detectedArchetype === "podcast_interview";
       const nicheId: PresetVibeId = isPodcast ? "podcast_natural" : "talking_head_crisp";
       const nichePreset = getPresetVibe(nicheId);
       const padMs = Math.round((isPodcast ? PODCAST_BEAT_PAD_SEC : TALKING_HEAD_BREATH_PAD_SEC) * 1000);
       const minCutSec = isPodcast ? PODCAST_SILENCE_MIN_SEC : TALKING_HEAD_SILENCE_MIN_SEC;
       void analyze({
-        words: sanitizeTranscriptWords(result.transcript.words),
+        words,
         settingsOverride: {
           ...s.settings,
           ...nichePreset.patch,
@@ -918,53 +919,31 @@ export default function StudioApp() {
         padMs,
         minCutSec,
       });
-      if (!result.byok && !isLifetime) {
-        void refreshPlan();
-      }
 
-      const rCount = result.blueprint.removed_retakes.length;
-      const fCount = result.blueprint.removed_fillers.length;
+      const rCount = localPlan.blueprint.removed_retakes.length;
+      const fCount = localPlan.blueprint.removed_fillers.length;
       showToast(
-        `AI Magic Cut done — ${rCount} retakes, ${fCount} fillers, ${result.blueprint.captions.length} captions`
+        `Local AI done — ${rCount} retakes, ${fCount} fillers, ${localPlan.blueprint.captions.length} captions`
       );
-      trackEvent("generated_preview", { mode: "ai_magic_cut", retakes: rCount, fillers: fCount });
     } catch (e) {
       patch({ aiAnalyzing: { active: false, pct: 0, stage: "" } });
-      if (e instanceof AudioExtractError) {
-        showToast(e.message);
-        return;
-      }
-      if (e instanceof AIAnalyzeError) {
-        showToast(e.message);
-        if (e.code === "insufficient_credits") {
-          openUpgrade("You've used your free AI Magic Cut credits. Upgrade to Pro for 100/month.");
-        }
-        if (
-          e.code === "ai_unavailable" ||
-          e.code === "insufficient_credits" ||
-          e.code === "network_error" ||
-          e.code === "not_configured"
-        ) {
-          // Graceful fallback to local silence-only mode
-          if (!s.analysis) void analyze();
-        }
-        return;
-      }
-      showToast(`AI Magic Cut failed: ${(e as Error).message}`);
+      showToast(`Local AI failed: ${(e as Error).message}`);
       if (!s.analysis) void analyze();
     }
   }, [
     s.file,
     s.projectId,
-    s.settings.crossfadeMs,
+    s.duration,
+    s.settings,
     s.cuts,
     s.analysis,
-    user,
-    getAccessToken,
+    s.localModelId,
+    s.directorConfig.captionLanguage,
+    s.directorConfig.vibe,
+    s.faceProfile?.speakerCount,
+    s.telemetry,
     applyAIBlueprint,
     analyze,
-    refreshPlan,
-    openUpgrade,
     patch,
     showToast,
   ]);
@@ -1258,7 +1237,6 @@ export default function StudioApp() {
 
     const useWebCodecs = forceEngine !== "ffmpeg" && !s.settings.fastMode && s.webcodecsSupported === true;
     const engine: "webcodecs" | "ffmpeg" = useWebCodecs ? "webcodecs" : "ffmpeg";
-    trackEvent("clicked_export", { engine, ratio: s.settings.ratio });
     patch({
       exporting: { active: true, pct: 0, stage: useWebCodecs ? "Starting WebCodecs…" : "Loading ffmpeg…", logs: [], engine },
       exportResult: null,
@@ -1274,7 +1252,7 @@ export default function StudioApp() {
       if (useWebCodecs) {
         try {
           const { exportWithWebCodecs } = await import("@/lib/webcodecsExport");
-          const showWatermark = !(s.isPro && s.settings.hideWatermark);
+          const showWatermark = !s.settings.hideWatermark;
           const res = await exportWithWebCodecs(
             s.file,
             {
@@ -2145,6 +2123,10 @@ export default function StudioApp() {
     }));
   }, []);
 
+  const setLocalModelId = useCallback((id: LocalWhisperModelId) => {
+    setS((prev) => ({ ...prev, localModelId: id }));
+  }, []);
+
   const skipDirectorToStudio = useCallback(() => {
     setS((prev) => ({
       ...prev,
@@ -2295,9 +2277,9 @@ export default function StudioApp() {
         })()
       : Promise.resolve(null);
 
-    // Step 2: Transcribe speech (cache check -> parallel 120s chunks (limit 3) + strict timeouts)
-    setStep(1, { status: "active", detail: "Preparing compact 16kHz audio…" });
-    setSubStatus("Decoding 16kHz mono audio…");
+    // Step 2: 100% On-Device Whisper Speech-to-Text (SHA-256 transcript cache + WebGPU/WASM worker)
+    setStep(1, { status: "active", detail: "Preparing on-device Whisper…" });
+    setSubStatus("Checking local transcript cache…");
     const fingerprint = getFileFingerprint(file);
 
     let blueprint: AIBlueprint;
@@ -2305,207 +2287,116 @@ export default function StudioApp() {
     let words: AIWordTimestamp[];
     let provider: string;
     let fromCache = false;
-    let usedByok = false;
+    let camSegments: CameraSegment[] = [];
+    let camFaceProfile: FaceProfile | null = null;
 
     try {
-      const cached = await getAICache(s.projectId, fingerprint).catch(() => null);
-      if (cached) {
-        blueprint = cached.blueprint;
-        transcriptSegs = cached.transcript;
-        words = cached.words;
-        provider = `${cached.provider} (cached)`;
+      const txCacheKey = await computeTranscriptCacheKey(file, cfg.captionLanguage).catch(() => "");
+      const cachedTx = txCacheKey ? await getCachedTranscript(txCacheKey).catch(() => null) : null;
+      let rawWords: AIWordTimestamp[] = [];
+      let txDurationSec = tel?.duration || s.duration || 0;
+
+      if (cachedTx && cachedTx.words.length > 0) {
+        rawWords = cachedTx.words;
+        txDurationSec = cachedTx.durationSec || txDurationSec;
+        provider = "Local Whisper (cached)";
         fromCache = true;
-        pushFeed(`Loaded cached AI blueprint (${words.length} words)`, "done");
+        pushFeed(`Reused local transcript cache (${rawWords.length} words)`, "done");
       } else {
-        const byokActive = hasActiveByok();
-        if (!user && !byokActive) {
-          throw new Error("Please sign in with Google to run AI Auto-Edit.");
-        }
-        const token = await getAccessToken();
-        if (!token) {
-          throw new Error("Your session expired. Please sign in with Google again.");
-        }
-
-        const videoAspect = await probeVideoAspect(file);
-        const telemetryPayload = tel
-          ? {
-              duration: tel.duration,
-              energyPeaks: tel.energyPeaks,
-              silenceGaps: tel.silenceGaps,
-              motionResets: tel.motionResets,
+        let lastLoggedPct = -1;
+        let loggedBackend = false;
+        const localTx = await transcribeLocally(file, {
+          modelId: s.localModelId,
+          captionLanguage: cfg.captionLanguage,
+          onProgress: (p) => {
+            if (p.backend && !loggedBackend) {
+              loggedBackend = true;
+              pushFeed(`Whisper backend ready: ${p.backend.toUpperCase()}`, "accent");
             }
-          : undefined;
-        const estDuration = tel?.duration || s.duration || 0;
-        const SINGLE_SHOT_MAX_BYTES = 4 * 1024 * 1024;
-        const SINGLE_SHOT_MAX_SEC = 150;
-
-        let result;
-        let useChunked = estDuration > SINGLE_SHOT_MAX_SEC;
-
-        if (!useChunked) {
-          const extracted = await extractAudioForAI(file, () => undefined);
-          if (extracted.durationSec > SINGLE_SHOT_MAX_SEC || extracted.sizeBytes > SINGLE_SHOT_MAX_BYTES) {
-            useChunked = true;
-          } else {
-            pushFeed(`Audio decoded · 16kHz mono (${(extracted.sizeBytes / 1024 / 1024).toFixed(1)} MB)`, "info");
-            setStep(1, { status: "active", detail: "Sending audio & storyboard to AI Director…" });
-            setSubStatus("Transcribing speech & directing blueprint…");
-            result = await requestAIAnalyze(extracted, token, undefined, {
-              captionLanguage: cfg.captionLanguage,
-              vibe: cfg.vibe,
-              videoAspect,
-              telemetry: telemetryPayload,
-              contactSheetBase64: tel?.contactSheetBase64 || undefined,
-            });
-          }
-        }
-
-        if (useChunked || !result) {
-          const txCacheKey = await computeTranscriptCacheKey(file, cfg.captionLanguage).catch(() => "");
-          const cachedTx = txCacheKey ? await getCachedTranscript(txCacheKey).catch(() => null) : null;
-          let precomputed: { text: string; language?: string; words: AIWordTimestamp[] };
-          let txDurationSec: number;
-
-          if (cachedTx) {
-            precomputed = {
-              text: cachedTx.text,
-              language: cachedTx.language,
-              words: cachedTx.words,
-            };
-            txDurationSec = cachedTx.durationSec || estDuration;
-            pushFeed("Reused local transcript cache (0 STT calls)", "done");
-            setSubStatus("Reused local transcript cache — directing blueprint…");
-            setStep(1, { status: "active", detail: "Directing full edit blueprint (cached STT)…" });
-          } else {
-            const { chunks, durationSec } = await extractAudioChunksForAI(file, 120, (_pct, stage) => {
-              setStep(1, { status: "active", detail: stage });
-              setSubStatus(stage);
-            });
-            pushFeed(`Audio decoded · 16kHz mono · ${chunks.length} chunk${chunks.length === 1 ? "" : "s"} ready`, "info");
-
-            // Run STT chunks concurrently with max concurrency 3 (fast, zero hanging)
-            const chunkResults: Array<{ text: string; language?: string; words: AIWordTimestamp[] }> = new Array(chunks.length);
-            let completed = 0;
-            let nextIdx = 0;
-            const workerCount = Math.min(3, chunks.length);
-            setSubStatus(`Transcribing ${chunks.length} chunks in parallel (×${workerCount})…`);
-
-            const runWorker = async () => {
-              while (nextIdx < chunks.length) {
-                const i = nextIdx++;
-                const ch = chunks[i];
-                setStep(1, {
-                  status: "active",
-                  detail: `Transcribing chunks (${completed}/${chunks.length} done)…`,
-                });
-                const res = await transcribeAudioChunk(ch, token, {
-                  captionLanguage: cfg.captionLanguage,
-                });
-                chunkResults[i] = res;
-                completed++;
-                const endSec = ch.offsetSeconds + ch.durationSec;
-                pushFeed(
-                  `STT chunk ${i + 1}/${chunks.length} done (${fmtTime(ch.offsetSeconds)}–${fmtTime(endSec)}) · ${res.words.length} words`,
-                  "done"
-                );
-                setSubStatus(`Transcribed ${completed}/${chunks.length} chunks…`);
-                setStep(1, {
-                  status: "active",
-                  detail: `Transcribing chunks (${completed}/${chunks.length} done)…`,
-                });
-              }
-            };
-            await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-
-            const mergedWords: AIWordTimestamp[] = [];
-            const textParts: string[] = [];
-            let detectedLang: string | undefined;
-            for (const cr of chunkResults) {
-              if (!cr) continue;
-              if (cr.text.trim()) textParts.push(cr.text.trim());
-              if (!detectedLang && cr.language && cr.language !== "auto") {
-                detectedLang = cr.language;
-              }
-              mergedWords.push(...cr.words);
+            if (typeof p.downloadPct === "number" && (p.downloadPct === 100 || p.downloadPct >= lastLoggedPct + 25)) {
+              lastLoggedPct = p.downloadPct;
+              pushFeed(p.stage, "info");
             }
-            mergedWords.sort((a, b) => a.start - b.start);
-            precomputed = {
-              text: textParts.join(" ").trim(),
-              language: detectedLang,
-              words: mergedWords,
-            };
-            txDurationSec = durationSec;
-            if (txCacheKey && mergedWords.length > 0) {
-              void saveCachedTranscript({
-                key: txCacheKey,
-                text: precomputed.text,
-                language: detectedLang,
-                durationSec,
-                words: mergedWords,
-                createdAt: Date.now(),
-              });
-            }
-          }
-
-          setStep(1, { status: "active", detail: "Directing full edit blueprint…" });
-          setSubStatus("Composing cuts, motion graphics, B-Roll & effects…");
-          pushFeed(`Sending ${precomputed.words.length} words + storyboard to AI Director…`, "accent");
-          result = await requestAIAnalyze(null, token, undefined, {
-            captionLanguage: cfg.captionLanguage,
-            vibe: cfg.vibe,
-            videoAspect,
+            setSubStatus(p.stage);
+            setStep(1, { status: "active", detail: p.stage });
+          },
+        });
+        rawWords = localTx.words;
+        txDurationSec = localTx.durationSec || txDurationSec;
+        provider = `Local Whisper (${localTx.backend.toUpperCase()})`;
+        pushFeed(
+          `On-device transcription done · ${rawWords.length} words (${localTx.backend.toUpperCase()})`,
+          "done"
+        );
+        if (txCacheKey && rawWords.length > 0) {
+          void saveCachedTranscript({
+            key: txCacheKey,
+            text: localTx.text,
+            language: cfg.captionLanguage,
             durationSec: txDurationSec,
-            precomputedTranscript: precomputed,
-            telemetry: telemetryPayload,
-            contactSheetBase64: tel?.contactSheetBase64 || undefined,
+            words: rawWords,
+            createdAt: Date.now(),
           });
         }
-
-        blueprint = result.blueprint;
-        transcriptSegs = result.transcript.segments;
-        words = result.transcript.words;
-        provider = result.provider;
-        usedByok = result.byok;
-
-        if (s.projectId) {
-          await saveAICache({
-            projectId: s.projectId,
-            fingerprint,
-            provider: result.provider,
-            language: result.language,
-            audioSec: result.audioSec,
-            blueprint: result.blueprint,
-            transcript: result.transcript.segments,
-            words: result.transcript.words,
-            createdAt: Date.now(),
-          }).catch(() => undefined);
-        }
       }
 
-      const wordCount = words.length || blueprint.captions.reduce((acc, c) => acc + c.text.split(/\s+/).filter(Boolean).length, 0);
+      words = sanitizeTranscriptWords(
+        rawWords,
+        videoDurationRef.current || tel?.duration || txDurationSec || undefined
+      );
       setStep(1, {
         status: "done",
-        detail: `${wordCount} words synced${fromCache ? " (cached)" : ""}`,
+        detail: `${words.length} words synced${fromCache ? " (cached)" : ""}`,
       });
+
+      // Step 3: Instant (<50ms) Local Smart AI Director Blueprint + parallel Cam join
+      setStep(2, { status: "active", detail: "Directing cuts, motion & effects locally…" });
+      setSubStatus("Joining speaker scan & planning edit blueprint…");
+      const camResEarly = await camPromise;
+      if (camResEarly) {
+        camSegments = camResEarly.cameraSegments;
+        camFaceProfile = camResEarly.faceProfile;
+        patchCounts({ cam: camSegments.length });
+        pushFeed(`Virtual 3-Cam: ${camSegments.length} angle switch${camSegments.length === 1 ? "" : "es"} mapped`, "done");
+      }
+
+      const videoAspect = await probeVideoAspect(file);
+      const localPlan = buildLocalDirectorBlueprint({
+        words,
+        durationSec: videoDurationRef.current || txDurationSec || 10,
+        videoAspect,
+        speakerCount: camFaceProfile?.speakerCount,
+        telemetry: tel,
+        vibe: cfg.vibe,
+      });
+
+      blueprint = localPlan.blueprint;
+      transcriptSegs = localPlan.transcript;
+
+      if (s.projectId) {
+        await saveAICache({
+          projectId: s.projectId,
+          fingerprint,
+          provider,
+          language: cfg.captionLanguage,
+          audioSec: txDurationSec,
+          blueprint,
+          transcript: transcriptSegs,
+          words,
+          createdAt: Date.now(),
+        }).catch(() => undefined);
+      }
+
       const archLabel = blueprint.detectedArchetype === "podcast_interview" ? "Podcast/Interview" : "Talking-Head";
       const fmtLabel = blueprint.detectedFormat === "long" ? "Long" : "Short";
-      pushFeed(`Detected: ${archLabel} · ${fmtLabel} · ${blueprint.detectedAspect ?? "auto"}`, "accent");
+      pushFeed(`Local Director: ${archLabel} · ${fmtLabel} · ${videoAspect}`, "accent");
     } catch (e) {
-      const msg =
-        e instanceof AudioExtractError || e instanceof AIAnalyzeError
-          ? e.message
-          : (e as Error).message || "AI Auto-Edit failed.";
-      if (e instanceof AIAnalyzeError && e.code === "insufficient_credits") {
-        openUpgrade("You've used your free AI Magic Cut credits. Upgrade to Pro for more edits.");
-      }
+      const msg = (e as Error).message || "Local AI Auto-Edit failed.";
       pushFeed(msg, "warn");
       setStep(1, { status: "error", detail: msg }, msg);
       return;
     }
 
-    // Step 3: Directing cuts, captions, zooms, effects & concurrent B-Roll search
-    setStep(2, { status: "active", detail: "Fetching B-Roll & mapping effects…" });
-    setSubStatus("Resolving B-Roll clips & motion layers…");
     const rawCutSec = [...blueprint.removed_retakes, ...blueprint.removed_fillers]
       .sort((a, b) => a.start - b.start)
       .reduce<Array<{ start: number; end: number }>>((acc, cur) => {
@@ -2521,63 +2412,15 @@ export default function StudioApp() {
     const retakeCount = blueprint.removed_retakes.length;
     const zoomCount = blueprint.zoom_points.length;
 
-    let resolvedBroll: BrollClip[] = [];
-    if (cfg.autoApply.broll && blueprint.brollSuggestions && blueprint.brollSuggestions.length > 0) {
-      const orientation = await probeVideoOrientation(file);
-      const settled = await Promise.allSettled(
-        blueprint.brollSuggestions.map(async (sug) => {
-          const res = await searchBrollStock(sug.query, orientation, 4);
-          const first = res.configured ? res.items[0] : undefined;
-          if (!first?.videoUrl) return null;
-          const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
-          const clip: BrollClip = {
-            id: uid(),
-            start: sug.start,
-            end: sug.end,
-            source: provider,
-            provider,
-            mediaType: "video",
-            url: getProxiedBrollUrl(first.videoUrl),
-            thumbnail: first.thumbnailUrl || first.thumbnail,
-            query: sug.query,
-            keyword: sug.query,
-            layout: sug.layout === "card" ? "card" : "full",
-            displayMode: sug.layout === "card" ? "pip" : s.defaultBrollMode,
-            author: first.author,
-          };
-          pushFeed(`B-Roll added: '${sug.query}' at ${fmtTime(sug.start)}`, "done");
-          return clip;
-        })
-      );
-      resolvedBroll = settled
-        .filter((r): r is PromiseFulfilledResult<BrollClip | null> => r.status === "fulfilled")
-        .map((r) => r.value)
-        .filter((c): c is BrollClip => c !== null);
-      patchCounts({ broll: resolvedBroll.length });
-    }
-
-    const brollSummary =
-      resolvedBroll.length > 0
-        ? ` · ${resolvedBroll.length} B-roll clip${resolvedBroll.length === 1 ? "" : "s"}`
-        : "";
+    const resolvedBroll: BrollClip[] = [];
     setStep(2, {
       status: "done",
-      detail: `Cut ${rawCutSec.toFixed(1)}s · ${retakeCount} ${retakeCount === 1 ? "retake" : "retakes"} · ${zoomCount} ${zoomCount === 1 ? "zoom" : "zooms"}${brollSummary}`,
+      detail: `Cut ${rawCutSec.toFixed(1)}s · ${retakeCount} ${retakeCount === 1 ? "retake" : "retakes"} · ${zoomCount} ${zoomCount === 1 ? "zoom" : "zooms"}`,
     });
 
-    // Step 4: Join concurrent Virtual 3-Cam scan + apply cuts, motion, effects & pre-warm
-    setStep(3, { status: "active", detail: "Finishing Virtual 3-Cam & preparing assets…" });
-    setSubStatus("Joining speaker detection & building timeline…");
-    let camSegments: CameraSegment[] = [];
-    let camFaceProfile: FaceProfile | null = null;
-    const camRes = await camPromise;
-    if (camRes) {
-      camSegments = camRes.cameraSegments;
-      camFaceProfile = camRes.faceProfile;
-      patchCounts({ cam: camSegments.length });
-      pushFeed(`Virtual 3-Cam: ${camSegments.length} angle switch${camSegments.length === 1 ? "" : "es"} mapped`, "done");
-    }
-    setStep(3, { status: "active", detail: "Preparing clean cutout, waves & B-Roll…" });
+    // Step 4: Apply cuts, motion graphics, effects & pre-warm frozen Spotlight cutout
+    setStep(3, { status: "active", detail: "Preparing clean speaker cutout & timeline…" });
+    setSubStatus("Pre-warming clean speaker cutout & timeline…");
 
     // Place side_element slide-ins opposite the primary speaker when face anchor is known
     const primaryFaceX = camFaceProfile?.left?.x ?? camFaceProfile?.right?.x;
@@ -2787,15 +2630,6 @@ export default function StudioApp() {
         minCutSec: nicheMinSilenceMs / 1000,
       });
     }
-    if (!fromCache && !usedByok && !isLifetime) {
-      void refreshPlan();
-    }
-
-    trackEvent("generated_preview", {
-      mode: "ai_director",
-      retakes: retakeCount,
-      fillers: blueprint.removed_fillers.length,
-    });
 
     const totalRetakes = aiCuts.filter((c) => c.kind === "retake").length;
     const totalFillers = aiCuts.filter((c) => c.kind === "filler").length;
@@ -2822,12 +2656,8 @@ export default function StudioApp() {
     s.projectId,
     s.settings,
     s.cuts,
-    user,
-    isLifetime,
-    getAccessToken,
-    openUpgrade,
+    s.localModelId,
     analyze,
-    refreshPlan,
   ]);
 
   const api: StudioApi = useMemo(
@@ -2883,6 +2713,7 @@ export default function StudioApp() {
       setSilenceCutsEnabled,
       setRetakeCutsEnabled,
       setDirectorConfig,
+      setLocalModelId,
       runDirectorAutoEdit,
       skipDirectorToStudio,
       changeVideoToUpload,
@@ -2938,7 +2769,6 @@ export default function StudioApp() {
       setPlaying,
       exportNow,
       cancelExport,
-      openUpgrade,
       saveNow: () => saveNow(false, true),
       openProject,
       removeProject,
@@ -2970,9 +2800,9 @@ export default function StudioApp() {
       setVirtualCamEnabled, setCameraTransitionAll, setSelectedCameraId,
       addCameraSegment, updateCameraSegment, deleteCameraSegment, rescanVirtualCameras,
       setRemoveDeadAir, setSilenceCutsEnabled, setRetakeCutsEnabled,
-      setDirectorConfig, runDirectorAutoEdit, skipDirectorToStudio, changeVideoToUpload,
+      setDirectorConfig, setLocalModelId, runDirectorAutoEdit, skipDirectorToStudio, changeVideoToUpload,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
-      batchAdd, batchAnalyzeAll, showToast, keptTimeAt, patch, openUpgrade,
+      batchAdd, batchAnalyzeAll, showToast, keptTimeAt, patch,
     ]
   );
 
@@ -3161,13 +2991,10 @@ export default function StudioApp() {
         )}
         <SettingsModal
           open={settingsOpen}
+          modelId={s.localModelId}
+          onChangeModel={setLocalModelId}
           onClose={() => setSettingsOpen(false)}
           onSaved={showToast}
-        />
-        <UpgradeModal
-          open={upgradeState.open}
-          reason={upgradeState.reason}
-          onClose={() => setUpgradeState({ open: false })}
         />
       </div>
     </Ctx.Provider>
@@ -3386,7 +3213,9 @@ function StudioHeader({ onOpenSettings }: { onOpenSettings: () => void }) {
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" />
         </svg>
       </button>
-      <AuthButton variant="dark" />
+      <span className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-keep/40 bg-keep/10 px-2 py-0.5 text-[10px] font-mono font-bold uppercase tracking-wider text-keep shrink-0">
+        Free · Local AI
+      </span>
     </header>
   );
 }
@@ -3456,30 +3285,6 @@ function probeVideoAspect(file: File): Promise<VideoAspect> {
         return done("square");
       }
       done("portrait");
-    };
-    v.onerror = () => {
-      clearTimeout(timer);
-      done("portrait");
-    };
-    v.src = url;
-  });
-}
-
-function probeVideoOrientation(file: File): Promise<"portrait" | "landscape"> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const v = document.createElement("video");
-    v.preload = "metadata";
-    const done = (o: "portrait" | "landscape") => {
-      v.removeAttribute("src");
-      v.load();
-      URL.revokeObjectURL(url);
-      resolve(o);
-    };
-    const timer = setTimeout(() => done("portrait"), 2500);
-    v.onloadedmetadata = () => {
-      clearTimeout(timer);
-      done(v.videoHeight > v.videoWidth ? "portrait" : "landscape");
     };
     v.onerror = () => {
       clearTimeout(timer);

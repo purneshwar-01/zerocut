@@ -9,9 +9,9 @@ const STEPS = [
   },
   {
     n: "02",
-    title: "AI Director builds the edit",
-    body: "One click runs Speech-Shield silence pacing, true retake removal, Virtual 3-Cam active-speaker switching, editorial motion graphics, auto B-roll, and 15 caption styles.",
-    tag: "1 free AI cut",
+    title: "Local AI builds the edit",
+    body: "On-device Whisper transcribes your audio while the local Smart Director applies Speech-Shield cuts, Virtual 3-Cam, editorial motion graphics, and 15 caption styles.",
+    tag: "100% on-device",
   },
   {
     n: "03",
@@ -35,8 +35,8 @@ export default function HowItWorks() {
             Three steps. Studio pace.
           </h2>
           <p className="text-dune-600 mt-6 text-lg max-w-2xl mx-auto leading-relaxed">
-            Built exclusively for Talking-Head creators and Podcast / Interview shows — start free
-            with 1 full AI Auto-Edit and upgrade only when you ship daily.
+            Built exclusively for Talking-Head creators and Podcast / Interview shows — 100% free
+            forever with no sign-up, no uploads, and unlimited local exports.
           </p>
         </div>
         <div className="mt-14 grid md:grid-cols-3 gap-6">
