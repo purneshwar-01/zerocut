@@ -18,6 +18,7 @@ import {
   captionFontFamily,
   evaluateZoomScale,
   getActiveHookText,
+  getVideoEnhanceCssFilter,
   renderCaptionTemplateOnCanvas,
   resolveActiveCaption,
 } from "@/lib/overlayRenderer";
@@ -64,6 +65,15 @@ export default function StudioPlayer() {
   const lastSegTimeRef = useRef<number>(0);
   const lastSegMsRef = useRef<number>(0);
   const segInFlightRef = useRef<boolean>(false);
+  const voiceChainRef = useRef<{
+    ctx: AudioContext;
+    hpf: BiquadFilterNode;
+    low: BiquadFilterNode;
+    mud: BiquadFilterNode;
+    pres: BiquadFilterNode;
+    air: BiquadFilterNode;
+    comp: DynamicsCompressorNode;
+  } | null>(null);
   const dragStateRef = useRef<{ type: "motion"; id: string; moved: boolean } | { type: "caption"; moved: boolean } | null>(null);
   const didDragRef = useRef(false);
   const [dragLabel, setDragLabel] = useState<string | null>(null);
@@ -399,6 +409,87 @@ export default function StudioPlayer() {
     [useVirtualCam, s.currentTime, s.cameraSegments, naturalDims.w, naturalDims.h, fittedBox.w, fittedBox.h]
   );
 
+  // Real-time Broadcast Voice DSP node chain matching enhanceVoicePcm() for live Studio preview parity
+  const applyLiveVoiceParams = useCallback(
+    (enabled: boolean, strength: "natural" | "podcast_pro" = "podcast_pro") => {
+      const chain = voiceChainRef.current;
+      if (!chain) return;
+      const now = chain.ctx.currentTime;
+      if (!enabled) {
+        chain.hpf.frequency.setTargetAtTime(10, now, 0.02);
+        chain.low.gain.setTargetAtTime(0, now, 0.02);
+        chain.mud.gain.setTargetAtTime(0, now, 0.02);
+        chain.pres.gain.setTargetAtTime(0, now, 0.02);
+        chain.air.gain.setTargetAtTime(0, now, 0.02);
+        chain.comp.ratio.setTargetAtTime(1, now, 0.02);
+        return;
+      }
+      const sc = strength === "podcast_pro" ? 1 : 0.6;
+      chain.hpf.frequency.setTargetAtTime(85, now, 0.02);
+      chain.low.gain.setTargetAtTime(1.8 * sc, now, 0.02);
+      chain.mud.gain.setTargetAtTime(-3.0 * sc, now, 0.02);
+      chain.pres.gain.setTargetAtTime(3.0 * sc, now, 0.02);
+      chain.air.gain.setTargetAtTime(1.5 * sc, now, 0.02);
+      chain.comp.threshold.setTargetAtTime(strength === "podcast_pro" ? -18 : -15, now, 0.02);
+      chain.comp.ratio.setTargetAtTime(strength === "podcast_pro" ? 3.2 : 2.2, now, 0.02);
+    },
+    []
+  );
+
+  const ensureLiveVoiceChain = useCallback(() => {
+    const el = videoRef.current;
+    if (!el || typeof window === "undefined") return;
+    if (!voiceChainRef.current) {
+      try {
+        const AC: typeof AudioContext =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const ctx = new AC();
+        const src = ctx.createMediaElementSource(el);
+        const hpf = ctx.createBiquadFilter();
+        hpf.type = "highpass";
+        hpf.frequency.value = 85;
+        hpf.Q.value = 0.707;
+        const low = ctx.createBiquadFilter();
+        low.type = "peaking";
+        low.frequency.value = 150;
+        low.Q.value = 0.9;
+        const mud = ctx.createBiquadFilter();
+        mud.type = "peaking";
+        mud.frequency.value = 360;
+        mud.Q.value = 1.2;
+        const pres = ctx.createBiquadFilter();
+        pres.type = "peaking";
+        pres.frequency.value = 3200;
+        pres.Q.value = 1.0;
+        const air = ctx.createBiquadFilter();
+        air.type = "highshelf";
+        air.frequency.value = 9500;
+        const comp = ctx.createDynamicsCompressor();
+        comp.attack.value = 0.008;
+        comp.release.value = 0.14;
+        src.connect(hpf);
+        hpf.connect(low);
+        low.connect(mud);
+        mud.connect(pres);
+        pres.connect(air);
+        air.connect(comp);
+        comp.connect(ctx.destination);
+        voiceChainRef.current = { ctx, hpf, low, mud, pres, air, comp };
+      } catch {
+        return;
+      }
+    }
+    if (voiceChainRef.current.ctx.state === "suspended") {
+      void voiceChainRef.current.ctx.resume();
+    }
+    applyLiveVoiceParams(s.settings.voicePolish, s.settings.voiceEnhanceStrength ?? "podcast_pro");
+  }, [videoRef, applyLiveVoiceParams, s.settings.voicePolish, s.settings.voiceEnhanceStrength]);
+
+  useEffect(() => {
+    applyLiveVoiceParams(s.settings.voicePolish, s.settings.voiceEnhanceStrength ?? "podcast_pro");
+  }, [applyLiveVoiceParams, s.settings.voicePolish, s.settings.voiceEnhanceStrength]);
+
   const showWatermark = !s.settings.hideWatermark;
   const isCropping = s.settings.ratio !== "original" || useVirtualCam;
   fittedBoxRefSize.current = fittedBox;
@@ -694,8 +785,12 @@ export default function StudioPlayer() {
             style={{
               transformOrigin: "center center",
               willChange: "transform",
+              filter: getVideoEnhanceCssFilter(s.settings.videoEnhanceMode),
             }}
-            onPlay={() => setPlaying(true)}
+            onPlay={() => {
+              ensureLiveVoiceChain();
+              setPlaying(true);
+            }}
             onPlaying={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onEnded={() => setPlaying(false)}

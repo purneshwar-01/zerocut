@@ -482,18 +482,37 @@ function drawBrollOverlay(
   ctx.restore();
 }
 
+export function getVideoEnhanceCssFilter(mode: Settings["videoEnhanceMode"]): string {
+  const m = mode ?? "studio_crisp";
+  if (m === "off") return "none";
+  if (m === "cinema_pop") return "contrast(1.11) saturate(1.12) brightness(1.01)";
+  return "contrast(1.06) saturate(1.07) brightness(1.02)";
+}
+
 export function renderVideoFrame(
   ctx: CanvasRenderingContext2D,
-  video: HTMLVideoElement,
+  video: HTMLVideoElement | VideoFrame,
   outW: number,
   outH: number,
   params: RenderFrameParams
 ): void {
   const { sourceTime, outputTime, settings, cues, zoomEvents, aiHookText, showWatermark, activeBroll } = params;
+  const srcW =
+    video instanceof HTMLVideoElement
+      ? video.videoWidth || outW
+      : video.displayWidth || video.codedWidth || outW;
+  const srcH =
+    video instanceof HTMLVideoElement
+      ? video.videoHeight || outH
+      : video.displayHeight || video.codedHeight || outH;
+  const videoFilter = getVideoEnhanceCssFilter(settings.videoEnhanceMode);
 
   ctx.save();
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, outW, outH);
+  if (videoFilter !== "none") {
+    ctx.filter = videoFilter;
+  }
 
   // 1) Virtual Multi-Cam crop (priority when enabled) OR Smart Auto-Reframe + Punch-In Zoom
   const efZoom = getEffectZoomScale(params.videoEffects, sourceTime, params.effectsEnabled !== false);
@@ -504,8 +523,8 @@ export function renderVideoFrame(
     const cam = getCameraTransformAtTime(
       sourceTime,
       params.cameraSegments!,
-      video.videoWidth || outW,
-      video.videoHeight || outH,
+      srcW,
+      srcH,
       outW,
       outH
     );
@@ -514,11 +533,11 @@ export function renderVideoFrame(
       ctx.scale(efZoom, efZoom);
       ctx.translate(-outW / 2, -outH / 2);
     }
-    ctx.drawImage(video, cam.sx, cam.sy, cam.sw, cam.sh, 0, 0, outW, outH);
+    ctx.drawImage(video as CanvasImageSource, cam.sx, cam.sy, cam.sw, cam.sh, 0, 0, outW, outH);
   } else {
     const crop = getCropRect(
-      video.videoWidth || outW,
-      video.videoHeight || outH,
+      srcW,
+      srcH,
       settings.ratio,
       settings.reframeOffsetX
     );
@@ -529,8 +548,9 @@ export function renderVideoFrame(
       ctx.scale(zoom, zoom);
       ctx.translate(-outW / 2, -outH / 2);
     }
-    ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
+    ctx.drawImage(video as CanvasImageSource, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
   }
+  ctx.filter = "none";
   ctx.restore();
 
   // 1b) Active B-Roll Cutaway / Floating Card (drawn below captions & watermark)

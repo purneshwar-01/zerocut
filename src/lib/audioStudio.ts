@@ -15,6 +15,7 @@ import {
   type SfxEvent,
   type SfxKind,
 } from "./sfxEngine";
+import { enhanceVoicePcm } from "./voiceEnhancer";
 
 export type { SfxEvent, SfxKind };
 
@@ -272,42 +273,18 @@ export async function renderMixedAudio(
 
   const ctx = new OfflineAudioContext(channels, totalLen, targetSampleRate);
 
-  // 1) Voice branch (+ optional Voice Polish: 80 Hz HPF + compressor + -14 LUFS gain)
+  // 1) Broadcast Studio Voice DSP (pure Float32Array: 85Hz HPF + noise reduction + 4-band EQ + comp + -14 LUFS)
+  if (settings.voicePolish) {
+    const strength = settings.voiceEnhanceStrength ?? "podcast_pro";
+    for (let ch = 0; ch < cutVoice.numberOfChannels; ch++) {
+      const enhanced = enhanceVoicePcm(cutVoice.getChannelData(ch), cutVoice.sampleRate, strength);
+      cutVoice.getChannelData(ch).set(enhanced);
+    }
+  }
+
   const voiceSrc = ctx.createBufferSource();
   voiceSrc.buffer = cutVoice;
-
-  if (settings.voicePolish) {
-    const hpf = ctx.createBiquadFilter();
-    hpf.type = "highpass";
-    hpf.frequency.value = 80;
-    hpf.Q.value = 0.707;
-
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -18;
-    comp.knee.value = 12;
-    comp.ratio.value = 3;
-    comp.attack.value = 0.008;
-    comp.release.value = 0.16;
-
-    const normGain = ctx.createGain();
-    normGain.gain.value = computeNormalizeGain(cutVoice);
-
-    // Gentle safety limiter ceiling at -1.0 dBFS
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -1.5;
-    limiter.knee.value = 0;
-    limiter.ratio.value = 16;
-    limiter.attack.value = 0.002;
-    limiter.release.value = 0.06;
-
-    voiceSrc.connect(hpf);
-    hpf.connect(comp);
-    comp.connect(normGain);
-    normGain.connect(limiter);
-    limiter.connect(ctx.destination);
-  } else {
-    voiceSrc.connect(ctx.destination);
-  }
+  voiceSrc.connect(ctx.destination);
   voiceSrc.start(0);
 
   // 2) Background mood music with smooth -22 dB auto-ducking during speech

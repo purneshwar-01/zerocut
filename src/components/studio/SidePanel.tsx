@@ -26,6 +26,7 @@ import type {
   MotionThemeId,
   MusicTrackId,
   PacingPresetId,
+  Settings,
   VideoEffectKind,
 } from "@/lib/types";
 import { VIDEO_EFFECT_CATALOG } from "@/lib/effects";
@@ -2098,23 +2099,76 @@ function StepAudio() {
   return (
     <div>
       <style>{`@keyframes zc-music-fill { from { width: 0%; } to { width: 100%; } }`}</style>
-      <Section title="Studio voice polish">
-        <div className="rounded-xl border border-line bg-panel2 p-3">
-          <label className="flex items-start gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={s.settings.voicePolish}
-              onChange={(e) => setSettings({ voicePolish: e.target.checked })}
-              className="mt-0.5"
-            />
-            <div>
-              <div className="text-xs font-bold text-cream">1-Click Voice Polish</div>
-              <div className="text-[11px] text-dune-400 mt-0.5 leading-relaxed">
-                80 Hz high-pass cut, light compressor, and{" "}
-                <span className="font-mono text-dune-200">-14 LUFS</span> loudness normalization.
+      <Section title="Studio enhancer">
+        <div className="rounded-xl border border-line bg-panel2 p-3 space-y-3">
+          <div>
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={s.settings.voicePolish}
+                onChange={(e) => setSettings({ voicePolish: e.target.checked })}
+                className="mt-0.5"
+              />
+              <div>
+                <div className="text-xs font-bold text-cream">Studio Voice Enhancer</div>
+                <div className="text-[11px] text-dune-400 mt-0.5 leading-relaxed">
+                  85 Hz rumble cut, adaptive noise reducer, 4-band broadcast EQ, compressor &amp;{" "}
+                  <span className="font-mono text-dune-200">-14 LUFS</span> loudness.
+                </div>
               </div>
+            </label>
+            {s.settings.voicePolish && (
+              <div className="grid grid-cols-2 gap-1.5 mt-2">
+                {(
+                  [
+                    ["natural", "Natural"],
+                    ["podcast_pro", "Podcast Pro"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSettings({ voiceEnhanceStrength: id })}
+                    className={`rounded-lg py-1 text-[10px] font-mono font-bold border ${
+                      (s.settings.voiceEnhanceStrength ?? "podcast_pro") === id
+                        ? "bg-accent text-ink border-accent"
+                        : "bg-ink border-line text-dune-300 hover:border-accent"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="pt-2 border-t border-line/70">
+            <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-dune-400 mb-1.5">
+              Video Quality Enhancer
             </div>
-          </label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ["off", "Off"],
+                  ["studio_crisp", "Studio Crisp"],
+                  ["cinema_pop", "Cinema Pop"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSettings({ videoEnhanceMode: id })}
+                  className={`rounded-lg py-1 text-[10px] font-mono font-bold border ${
+                    (s.settings.videoEnhanceMode ?? "studio_crisp") === id
+                      ? "bg-accent text-ink border-accent"
+                      : "bg-ink border-line text-dune-300 hover:border-accent"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </Section>
 
@@ -2445,12 +2499,14 @@ function StepExport() {
               <span className="text-dune-400">Video Bitrate</span>
               <span className="font-mono text-accent">
                 {(() => {
-                  const p = s.settings.exportBitratePreset ?? "balanced";
+                  const p = s.settings.exportBitratePreset ?? "high";
+                  const is4k = s.settings.exportResolution === "4k";
                   if (p === "draft") return "4 Mbps";
-                  if (p === "high") return "14 Mbps";
-                  if (p === "master") return "22 Mbps";
-                  if (p === "custom") return `${s.settings.exportCustomBitrateMbps ?? 8} Mbps`;
-                  return "8 Mbps";
+                  if (p === "balanced") return is4k ? "20 Mbps" : "12 Mbps";
+                  if (p === "high") return is4k ? "28 Mbps" : "14 Mbps";
+                  if (p === "master") return is4k ? "36 Mbps" : "22 Mbps";
+                  if (p === "custom") return `${s.settings.exportCustomBitrateMbps ?? 14} Mbps`;
+                  return is4k ? "28 Mbps" : "14 Mbps";
                 })()}
               </span>
             </div>
@@ -2458,7 +2514,7 @@ function StepExport() {
               {(
                 [
                   ["draft", "Draft 4M"],
-                  ["balanced", "Balanced 8M"],
+                  ["balanced", "Bal 12M"],
                   ["high", "High 14M"],
                   ["master", "Master 22M"],
                   ["custom", "Custom"],
@@ -2470,7 +2526,7 @@ function StepExport() {
                   disabled={fastModeOn}
                   onClick={() => setSettings({ exportBitratePreset: presetId })}
                   className={`rounded-md py-1 px-1 text-[9px] font-mono font-bold ${
-                    (s.settings.exportBitratePreset ?? "balanced") === presetId
+                    (s.settings.exportBitratePreset ?? "high") === presetId
                       ? "bg-accent text-ink border border-accent"
                       : "chip text-dune-300"
                   }`}
@@ -2479,18 +2535,40 @@ function StepExport() {
                 </button>
               ))}
             </div>
-            {(s.settings.exportBitratePreset ?? "balanced") === "custom" && (
+            {(s.settings.exportBitratePreset ?? "high") === "custom" && (
               <input
                 type="range"
                 min={2}
-                max={40}
+                max={45}
                 step={1}
-                value={s.settings.exportCustomBitrateMbps ?? 8}
+                value={s.settings.exportCustomBitrateMbps ?? 14}
                 onChange={(e) => setSettings({ exportCustomBitrateMbps: +e.target.value })}
                 aria-label="Custom video bitrate Mbps"
                 className="w-full"
               />
             )}
+          </div>
+
+          {/* Quick Studio Enhancer Toggles */}
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-panel2 border border-line px-2.5 py-2 text-[10px]">
+            <label className="flex items-center gap-1.5 cursor-pointer text-cream font-bold">
+              <input
+                type="checkbox"
+                checked={s.settings.voicePolish}
+                onChange={(e) => setSettings({ voicePolish: e.target.checked })}
+              />
+              Voice DSP
+            </label>
+            <select
+              value={s.settings.videoEnhanceMode ?? "studio_crisp"}
+              onChange={(e) => setSettings({ videoEnhanceMode: e.target.value as Settings["videoEnhanceMode"] })}
+              aria-label="Video quality enhancer"
+              className="bg-ink border border-line rounded px-1.5 py-0.5 text-[10px] font-mono text-cream"
+            >
+              <option value="off">Video: Off</option>
+              <option value="studio_crisp">Video: Studio Crisp</option>
+              <option value="cinema_pop">Video: Cinema Pop</option>
+            </select>
           </div>
 
           {/* Audio Bitrate */}

@@ -358,6 +358,8 @@ export type ExportFps = 24 | 30 | 60;
 export type ExportBitratePreset = "draft" | "balanced" | "high" | "master" | "custom";
 export type ExportAudioBitrate = 128 | 192 | 256;
 export type ExportEncoderMode = "auto" | "software" | "hardware";
+export type VideoEnhanceMode = "off" | "studio_crisp" | "cinema_pop";
+export type VoiceEnhanceStrength = "natural" | "podcast_pro";
 
 export interface Settings {
   // silence detection
@@ -386,8 +388,10 @@ export interface Settings {
   hookEnabled: boolean;
   hookText: string;
   reframeOffsetX: number; // -1 (left) .. 0 (center) .. +1 (right)
-  // audio studio (Phase 3)
+  // audio studio (Phase 3 + V3.2 DSP)
   voicePolish: boolean;
+  voiceEnhanceStrength?: VoiceEnhanceStrength;
+  videoEnhanceMode?: VideoEnhanceMode;
   musicTrackId: MusicTrackId;
   musicVolume: number; // 0..1
   autoDucking: boolean;
@@ -435,6 +439,8 @@ export const DEFAULT_SETTINGS: Settings = {
   hookText: "",
   reframeOffsetX: 0,
   voicePolish: true,
+  voiceEnhanceStrength: "podcast_pro",
+  videoEnhanceMode: "studio_crisp",
   musicTrackId: "none",
   musicVolume: 0.35,
   autoDucking: true,
@@ -450,8 +456,8 @@ export const DEFAULT_SETTINGS: Settings = {
   highlightSeconds: 30,
   exportResolution: "1080p",
   exportFps: 30,
-  exportBitratePreset: "balanced",
-  exportCustomBitrateMbps: 8,
+  exportBitratePreset: "high",
+  exportCustomBitrateMbps: 14,
   exportAudioBitrateKbps: 192,
   exportEncoderMode: "auto",
 };
