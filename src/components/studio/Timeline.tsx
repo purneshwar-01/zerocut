@@ -16,7 +16,7 @@ import { useStudio } from "./StudioApp";
 import { keepSegments } from "@/lib/cuts";
 import { fmtTime } from "@/lib/types";
 import { MUSIC_TRACKS } from "@/lib/audioStudio";
-import { getMotionCatalogEntry } from "@/lib/motionGraphics";
+import { getMotionCatalogEntry, getMotionFramingBadge } from "@/lib/motionGraphics";
 
 // Single source-of-truth pixel heights shared by left labels AND right scrollable track lanes
 const TRACK_H = {
@@ -726,40 +726,49 @@ export default function Timeline() {
               })}
             </div>
 
-            {/* Track 3: B-ROLL blocks in warm gold #e8a33d */}
+            {/* Track 3: B-ROLL blocks in warm gold #e8a33d (zero ghost blocks — only verified loaded URLs) */}
             <div style={{ height: TRACK_H.broll }} className="relative box-border shrink-0 border-b border-line/60 bg-panel/30">
-              {s.brollClips.map((b) => {
-                const left = pct(b.start);
-                const width = Math.max(1.2, pct(b.end) - left);
-                const selected = s.selectedBrollId === b.id;
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => {
-                      seek(b.start);
-                      setSelectedMotionId(null);
-                      setSelectedBrollId(selected ? null : b.id);
-                    }}
-                    title={`${b.query || "B-roll"} (${b.layout}) · ${fmtTime(b.start, true)}–${fmtTime(b.end, true)}`}
-                    className={`absolute top-1 bottom-1 rounded px-1 flex items-center gap-1 overflow-hidden border text-[9px] font-mono font-bold transition-colors ${
-                      selected
-                        ? "bg-gold text-ink border-cream z-20"
-                        : "bg-gold/80 text-ink border-ink/80 hover:bg-gold z-10"
-                    }`}
-                    style={{ left: `${left}%`, width: `${width}%` }}
-                  >
-                    {b.thumbnail && (
-                      <img
-                        src={b.thumbnail}
-                        alt=""
-                        className="w-3.5 h-3.5 rounded-[2px] object-cover shrink-0 border border-ink/40"
-                      />
-                    )}
-                    <span className="truncate">{b.query || "B-roll"}</span>
-                  </button>
-                );
-              })}
+              {s.brollClips
+                .filter((b) => Boolean(b.url))
+                .map((b) => {
+                  const left = pct(b.start);
+                  const width = Math.max(1.2, pct(b.end) - left);
+                  const selected = s.selectedBrollId === b.id;
+                  const modeBadge =
+                    (b.displayMode ?? (b.layout === "card" ? "pip" : "fullscreen")) === "split"
+                      ? "SPLIT"
+                      : (b.displayMode ?? (b.layout === "card" ? "pip" : "fullscreen")) === "pip"
+                        ? "PIP"
+                        : "FULL";
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        seek(b.start);
+                        setSelectedMotionId(null);
+                        setSelectedBrollId(selected ? null : b.id);
+                      }}
+                      title={`${b.query || "B-roll"} (${modeBadge}) · ${fmtTime(b.start, true)}–${fmtTime(b.end, true)}`}
+                      className={`absolute top-1 bottom-1 rounded px-1 flex items-center gap-1 overflow-hidden border text-[9px] font-mono font-bold transition-colors ${
+                        selected
+                          ? "bg-gold text-ink border-cream z-20"
+                          : "bg-gold/80 text-ink border-ink/80 hover:bg-gold z-10"
+                      }`}
+                      style={{ left: `${left}%`, width: `${width}%` }}
+                    >
+                      {b.thumbnail && (
+                        <img
+                          src={b.thumbnail}
+                          alt=""
+                          className="w-3.5 h-3.5 rounded-[2px] object-cover shrink-0 border border-ink/40"
+                        />
+                      )}
+                      <span className="px-0.5 rounded bg-ink/20 text-[7px] shrink-0">{modeBadge}</span>
+                      <span className="truncate">{b.query || "B-roll"}</span>
+                    </button>
+                  );
+                })}
             </div>
 
             {/* Track 3: MOTION blocks (click to select, drag body to move, drag edges to trim) */}
@@ -819,6 +828,9 @@ export default function Timeline() {
                       className="absolute left-0 inset-y-0 w-1.5 cursor-ew-resize hover:bg-cream/60"
                     />
                     <span className="shrink-0 leading-none">{entry.icon}</span>
+                    <span className="px-0.5 rounded bg-ink/35 text-[7px] shrink-0">
+                      {getMotionFramingBadge(m)}
+                    </span>
                     <span className="truncate">{m.title}</span>
                     <span
                       onPointerDown={(e) => {

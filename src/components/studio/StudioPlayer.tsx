@@ -483,11 +483,12 @@ export default function StudioPlayer() {
       }
       const activeCutout = activeSpotlight || needsDepthCutout || needsBehindWave ? personCutoutRef.current : null;
 
-      // 0) Behind-Speaker Wave Layer (Video -> Wave -> Foreground Person Cutout)
+      // 0) Behind-Speaker Depth Layer (Video -> Wave / Giant Word -> Foreground Person Cutout)
       if (needsBehindWave) {
         try {
-          renderBehindWaveOnCanvas(ctx, W, H, t, s.motionGraphics, s.motionAccentColor);
-          if (activeCutout && activeCutout.width > 0) {
+          const hasCutout = Boolean(activeCutout && activeCutout.width > 0);
+          renderBehindWaveOnCanvas(ctx, W, H, t, s.motionGraphics, s.motionAccentColor, hasCutout);
+          if (hasCutout && activeCutout) {
             ctx.drawImage(activeCutout, 0, 0, W, H);
           }
         } catch {
@@ -928,7 +929,10 @@ function BrollPreviewLayer({
   const localTime = Math.max(0, currentTime - clip.start);
   const dur = Math.max(0.5, clip.end - clip.start);
   const progress = Math.max(0, Math.min(1, localTime / dur));
-  const kenBurns = 1 + progress * 0.06;
+  const easedP = progress < 0.5 ? 4 * progress * progress * progress : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+  const kenBurns = 1 + easedP * 0.12;
+  const panDir = clip.id.length % 2 === 0 ? 1 : -1;
+  const panPct = (easedP - 0.5) * 4.5 * panDir;
   const fadeIn = Math.min(1, localTime / 0.25);
   const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.25);
   const alpha = isActive ? Math.max(0, Math.min(1, fadeIn * fadeOut)) : 0;
@@ -964,7 +968,7 @@ function BrollPreviewLayer({
         onLoad={() => onStatus("ready")}
         onError={() => onStatus("error")}
         className="w-full h-full object-cover pointer-events-none"
-        style={{ transform: `scale(${kenBurns})` }}
+        style={{ transform: `scale(${kenBurns}) translateX(${panPct}%)`, filter: "contrast(1.06) saturate(1.05)" }}
       />
     ) : (
       <video
@@ -978,7 +982,7 @@ function BrollPreviewLayer({
         onLoadedData={() => onStatus("ready")}
         onError={() => onStatus("error")}
         className="w-full h-full object-cover pointer-events-none"
-        style={{ transform: `scale(${kenBurns})` }}
+        style={{ transform: `scale(${kenBurns}) translateX(${panPct}%)`, filter: "contrast(1.06) saturate(1.05)" }}
       />
     );
 
@@ -994,14 +998,14 @@ function BrollPreviewLayer({
   if (mode === "split") {
     return isVertical ? (
       <div
-        className="absolute inset-x-0 top-0 h-1/2 overflow-hidden border-b-2 border-cream pointer-events-none"
+        className="absolute inset-x-0 top-0 h-1/2 overflow-hidden border-b-[3px] border-accent pointer-events-none"
         style={{ opacity: alpha }}
       >
         {inner}
       </div>
     ) : (
       <div
-        className="absolute inset-y-0 right-0 w-1/2 overflow-hidden border-l-2 border-cream pointer-events-none"
+        className="absolute inset-y-0 right-0 w-1/2 overflow-hidden border-l-[3px] border-accent pointer-events-none"
         style={{ opacity: alpha }}
       >
         {inner}

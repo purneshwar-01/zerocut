@@ -83,7 +83,16 @@ export type CaptionAnimationStyle =
   | "kinetic_slam"
   | "type_reveal";
 
-export type MotionDisplayMode = "cutaway" | "spotlight" | "overlay" | "behind";
+export type MotionDisplayMode =
+  | "no_bg_overlay"
+  | "full_screen"
+  | "split_screen"
+  | "behind_speaker"
+  // Legacy IDs preserved for backwards compatibility with saved projects
+  | "cutaway"
+  | "spotlight"
+  | "overlay"
+  | "behind";
 
 export type MotionThemeId =
   | "editorial_cream"
@@ -197,7 +206,7 @@ export interface BrollSuggestion {
 export interface BrollStockItem {
   id: string;
   keyword?: string;
-  provider?: "pexels" | "pixabay";
+  provider?: "wikimedia" | "pexels" | "pixabay";
   thumbnail: string;
   thumbnailUrl?: string;
   videoUrl: string;
@@ -211,8 +220,8 @@ export interface BrollClip {
   id: string;
   start: number;
   end: number;
-  source: "pexels" | "pixabay" | "local";
-  provider?: "pexels" | "pixabay";
+  source: "wikimedia" | "pexels" | "pixabay" | "local";
+  provider?: "wikimedia" | "pexels" | "pixabay";
   keyword?: string;
   mediaType: "video" | "image";
   url: string;

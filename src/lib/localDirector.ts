@@ -101,6 +101,7 @@ export interface LocalDirectorInput {
   speakerCount?: number;
   telemetry?: VideoTelemetryResult | null;
   vibe?: "snappy" | "clean" | "cinematic" | "calm";
+  verifiedBrollWindows?: Array<{ start: number; end: number }>;
 }
 
 export interface LocalDirectorOutput {
@@ -135,9 +136,13 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
     reason: c.retakeText || "Aborted false start",
   }));
 
-  // 3) Balanced full-video Motion Graphics (0% -> 95% spread, zero front-loading!)
+  // 3) Balanced full-video Motion Graphics (0% -> 95% spread, zero front-loading, 4 pro framing modes!)
+  // Cleanly avoid overlapping verified B-Roll windows; pace intentional beats every ~5-8s.
+  const brollWins = input.verifiedBrollWindows ?? [];
   const targetMotionCount =
-    detectedFormat === "long" ? Math.max(8, Math.min(16, Math.round(dur / 34))) : Math.min(5, Math.max(3, Math.round(dur / 18)));
+    detectedFormat === "long"
+      ? Math.max(8, Math.min(18, Math.round(dur / 30)))
+      : Math.min(6, Math.max(3, Math.round(dur / 14)));
   const motionGraphics: MotionGraphicItem[] = [];
   const winSize = dur / targetMotionCount;
 
@@ -154,8 +159,9 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
       ) ?? candidates[0];
     if (!chosen) continue;
 
-    // Avoid overlapping aborted retakes
+    // Avoid overlapping aborted retakes OR verified real B-Roll windows
     if (removed_retakes.some((r) => chosen.start < r.end && chosen.start + 3.2 > r.start)) continue;
+    if (brollWins.some((b) => chosen.start < b.end + 0.4 && chosen.start + 3.0 > b.start - 0.4)) continue;
 
     const start = Math.round(Math.max(1.5, Math.min(dur - 2.6, chosen.start)) * 100) / 100;
     const end = Math.round(Math.min(dur - 0.3, start + 3.4) * 100) / 100;
@@ -165,6 +171,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
     const fullPhrase = chosen.words.slice(0, 10).map((w) => w.word).join(" ").replace(/[.!?]+$/, "").slice(0, 68);
     const numStat = parseNumericStat(chosen.text);
 
+    // Intentional high-taste alternation across the 4 pro framing modes
     if (HOOK_ALERT_RE.test(chosen.text) && !numStat && i % 2 === 0) {
       const useNotif = i % 4 === 0;
       motionGraphics.push({
@@ -175,9 +182,10 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         end,
         title: useNotif ? (shortTitle || "Wait — watch this") : (fullPhrase || shortTitle || "Key Insight"),
         subtitle: useNotif ? (fullPhrase.slice(0, 48) || "Key point coming up") : "FEATURED BRIEF",
-        displayMode: useNotif ? "overlay" : "cutaway",
+        displayMode: useNotif ? "no_bg_overlay" : "full_screen",
       });
     } else if (numStat) {
+      const modeCycle = ["no_bg_overlay", "behind_speaker", "full_screen", "split_screen"] as const;
       const numCycle: Array<"kinetic_counter" | "stat_counter" | "bar_chart" | "line_chart" | "dot_matrix"> = [
         "kinetic_counter",
         "stat_counter",
@@ -199,7 +207,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         value: pickKind === "dot_matrix" ? Math.min(100, Math.round(numStat.value)) : numStat.value,
         fromValue: 0,
         unit: numStat.unit || (pickKind === "dot_matrix" || pickKind === "kinetic_counter" ? "%" : ""),
-        displayMode: "cutaway",
+        displayMode: modeCycle[i % modeCycle.length],
       });
     } else if (STEP_RE.test(chosen.text)) {
       const useBento = i % 2 === 0;
@@ -222,7 +230,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         end,
         title: useBento ? "Breakdown" : "Key Steps",
         steps: useBento ? parsedSteps.slice(0, 4) : parsedSteps.slice(0, 3),
-        displayMode: "cutaway",
+        displayMode: useBento ? "full_screen" : "split_screen",
       });
     } else if (CONTRAST_RE.test(chosen.text)) {
       const parts = chosen.text.split(/\b(?:vs\.?|versus|instead of|nahi|balki)\b/i);
@@ -235,7 +243,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         title: "The Shift",
         beforeText: (parts[0] ?? "Old Way").trim().slice(0, 36),
         afterText: (parts[1] ?? shortTitle).trim().slice(0, 36),
-        displayMode: "cutaway",
+        displayMode: "full_screen",
       });
     } else if (i % 4 === 1) {
       motionGraphics.push({
@@ -247,7 +255,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         title: shortTitle || "Key Insight",
         subtitle: "INSIGHT",
         side: i % 2 === 0 ? "right" : "left",
-        displayMode: "overlay",
+        displayMode: "no_bg_overlay",
       });
     } else if (i % 4 === 2) {
       motionGraphics.push({
@@ -257,7 +265,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         start,
         end,
         title: "Emphasis",
-        displayMode: "behind",
+        displayMode: "behind_speaker",
       });
     } else {
       const useSocial = i % 2 === 1;
@@ -270,7 +278,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         title: fullPhrase || "Key Takeaway",
         subtitle: useSocial ? "Creator Note" : "KEY TAKEAWAY",
         value: useSocial ? 12400 + i * 950 : undefined,
-        displayMode: "cutaway",
+        displayMode: useSocial ? "split_screen" : "no_bg_overlay",
       });
     }
   }

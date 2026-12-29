@@ -34,6 +34,7 @@ import {
   renderBehindWaveOnCanvas,
   renderMotionGraphicsOnCanvas,
 } from "./motionGraphics";
+import { drawKenBurnsImage } from "./realBroll";
 import { getCameraTransformAtTime } from "./virtualCam";
 import { clamp01, easeOutCubic, springIn } from "./motionMath";
 
@@ -396,7 +397,8 @@ function drawBrollOverlay(
   ctx: CanvasRenderingContext2D,
   outW: number,
   outH: number,
-  active: ActiveBrollFrame
+  active: ActiveBrollFrame,
+  accentColor = "#ff5a1f"
 ): void {
   const { clip, media, localTime } = active;
   const dur = Math.max(0.5, clip.end - clip.start);
@@ -405,24 +407,32 @@ function drawBrollOverlay(
   const fadeIn = Math.min(1, localTime / 0.25);
   const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.25);
   const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
-  const kenBurns = 1 + progress * 0.06;
+  const isImage = media instanceof HTMLImageElement;
+  const srcW = isImage ? media.naturalWidth : media.videoWidth;
+  const srcH = isImage ? media.naturalHeight : media.videoHeight;
+  const panDir = clip.id.length % 2 === 0 ? 1 : -1;
+  const drawSlot = (dx: number, dy: number, dw: number, dh: number) => {
+    if (isImage && srcW > 0 && srcH > 0) {
+      drawKenBurnsImage(ctx, media, srcW, srcH, dx, dy, dw, dh, progress, panDir);
+    } else {
+      drawMediaCover(ctx, media, dx, dy, dw, dh, 1 + progress * 0.1);
+    }
+  };
 
   if (mode === "split") {
     const isVertical = outH > outW;
     ctx.save();
     ctx.globalAlpha = alpha;
     if (isVertical) {
-      // Top half B-roll / bottom half speaker with crisp 2px divider
       const splitH = Math.round(outH / 2);
-      drawMediaCover(ctx, media, 0, 0, outW, splitH, kenBurns);
-      ctx.fillStyle = "#faf7ee";
-      ctx.fillRect(0, splitH - 1, outW, 2);
+      drawSlot(0, 0, outW, splitH);
+      ctx.fillStyle = accentColor;
+      ctx.fillRect(0, splitH - 1.5, outW, 3);
     } else {
-      // Left half speaker / right half B-roll with crisp 2px divider
       const splitW = Math.round(outW / 2);
-      drawMediaCover(ctx, media, splitW, 0, outW - splitW, outH, kenBurns);
-      ctx.fillStyle = "#faf7ee";
-      ctx.fillRect(splitW - 1, 0, 2, outH);
+      drawSlot(splitW, 0, outW - splitW, outH);
+      ctx.fillStyle = accentColor;
+      ctx.fillRect(splitW - 1.5, 0, 3, outH);
     }
     ctx.restore();
     return;
@@ -454,7 +464,7 @@ function drawBrollOverlay(
     ctx.save();
     roundRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.clip();
-    drawMediaCover(ctx, media, cardX, cardY, cardW, cardH, kenBurns);
+    drawSlot(cardX, cardY, cardW, cardH);
     ctx.restore();
 
     ctx.lineWidth = 2;
@@ -465,10 +475,10 @@ function drawBrollOverlay(
     return;
   }
 
-  // Full-screen B-roll cutaway with subtle Ken Burns slow zoom + 0.25s fade-in/out
+  // Full-screen B-roll cutaway with cinematic Ken Burns 1.00x -> 1.12x motion
   ctx.save();
   ctx.globalAlpha = alpha;
-  drawMediaCover(ctx, media, 0, 0, outW, outH, kenBurns);
+  drawSlot(0, 0, outW, outH);
   ctx.restore();
 }
 
@@ -525,7 +535,7 @@ export function renderVideoFrame(
 
   // 1b) Active B-Roll Cutaway / Floating Card (drawn below captions & watermark)
   if (activeBroll) {
-    drawBrollOverlay(ctx, outW, outH, activeBroll);
+    drawBrollOverlay(ctx, outW, outH, activeBroll, params.motionAccentColor || settings.brandAccent || "#ff5a1f");
   }
 
   // 1b-fx) Deterministic AI Video Effects & Transitions (flash, film burn, whip, vignette, rgb snap)
@@ -541,8 +551,17 @@ export function renderVideoFrame(
   if (params.motionGraphics && params.motionGraphics.length > 0) {
     const waveActive = hasActiveBehindWaveMotion(params.motionGraphics, sourceTime);
     if (waveActive) {
-      renderBehindWaveOnCanvas(ctx, outW, outH, sourceTime, params.motionGraphics, params.motionAccentColor);
-      if (params.personCutoutCanvas && params.personCutoutCanvas.width > 0) {
+      const hasCutout = Boolean(params.personCutoutCanvas && params.personCutoutCanvas.width > 0);
+      renderBehindWaveOnCanvas(
+        ctx,
+        outW,
+        outH,
+        sourceTime,
+        params.motionGraphics,
+        params.motionAccentColor,
+        hasCutout
+      );
+      if (hasCutout && params.personCutoutCanvas) {
         ctx.drawImage(params.personCutoutCanvas, 0, 0, outW, outH);
       }
     }

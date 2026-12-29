@@ -42,6 +42,7 @@ import TemplateFramePreview from "./TemplateFramePreview";
 import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
 import { checkExportDurationGuard } from "@/lib/deviceGuardrails";
+import { fetchVerifiedWikimediaClip } from "@/lib/realBroll";
 import { MUSIC_TRACKS, playPreviewMusicNote, playPreviewSfx, stopPreviewMusic } from "@/lib/audioStudio";
 
 export default function SidePanel() {
@@ -1007,21 +1008,26 @@ function StepMotion() {
 
                   {isSelected && (
                     <div className="px-2.5 pb-2.5 pt-2 border-t border-line/70 space-y-2 text-[11px]">
-                      {/* 3-Way Display Mode Switch */}
+                      {/* 4 Pro Studio Framing Modes */}
                       <div>
                         <span className="text-[9px] font-mono text-dune-400 uppercase block mb-1">
-                          Display Mode
+                          Framing Mode
                         </span>
-                        <div className="grid grid-cols-4 gap-1">
+                        <div className="grid grid-cols-2 gap-1">
                           {(
                             [
-                              ["cutaway", "Cutaway"],
-                              ["spotlight", "Spotlight"],
-                              ["overlay", "Overlay"],
-                              ["behind", "Behind"],
+                              ["no_bg_overlay", "No BG"],
+                              ["full_screen", "Full Screen"],
+                              ["split_screen", "Split 50/50"],
+                              ["behind_speaker", "Behind Speaker"],
                             ] as Array<[MotionDisplayMode, string]>
                           ).map(([dm, label]) => {
-                            const active = resolveMotionDisplayMode(m) === dm;
+                            const cur = resolveMotionDisplayMode(m);
+                            const active =
+                              cur === dm ||
+                              (dm === "no_bg_overlay" && cur === "overlay") ||
+                              (dm === "full_screen" && cur === "cutaway") ||
+                              (dm === "behind_speaker" && cur === "behind");
                             return (
                               <button
                                 key={dm}
@@ -1762,7 +1768,35 @@ function StepBroll() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const [replacingId, setReplacingId] = useState<string | null>(null);
+  const [swappingId, setSwappingId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+
+  const handleSwapWikimedia = async (clipId: string, currentQuery: string, currentUrl: string) => {
+    const nextQ = window.prompt("Enter a visual English search term for this B-Roll photo:", currentQuery || "office workspace");
+    if (!nextQ || !nextQ.trim()) return;
+    setSwappingId(clipId);
+    try {
+      const aspect = s.settings.ratio === "16:9" ? "landscape" : s.settings.ratio === "1:1" ? "square" : "portrait";
+      const hit = await fetchVerifiedWikimediaClip(nextQ.trim(), aspect, new Set([currentUrl]));
+      if (!hit) {
+        showToast("No verified high-res photo found for that query — kept current clip");
+        return;
+      }
+      updateBrollClip(clipId, {
+        source: "wikimedia",
+        provider: "wikimedia",
+        mediaType: "image",
+        url: hit.url,
+        thumbnail: hit.thumbnail,
+        query: nextQ.trim(),
+        keyword: nextQ.trim(),
+        author: hit.author,
+      });
+      showToast(`Swapped to "${nextQ.trim()}"`);
+    } finally {
+      setSwappingId(null);
+    }
+  };
 
   const handleFiles = (files: FileList | null) => {
     if (!files || !files.length) return;
@@ -1970,16 +2004,16 @@ function StepBroll() {
                                 : "bg-panel2 text-dune-400"
                           }`}
                         >
-                          {status === "ready" ? "Ready" : status === "error" ? "Error" : "local"}
+                          {status === "ready" ? "Ready" : status === "error" ? "Error" : b.source === "wikimedia" ? "photo" : "local"}
                         </span>
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 flex-wrap">
                     {(
                       [
                         ["fullscreen", "Full"],
-                        ["split", "Split"],
+                        ["split", "Split 50/50"],
                         ["pip", "PiP"],
                       ] as Array<[BrollDisplayMode, string]>
                     ).map(([m, lbl]) => (
@@ -1993,7 +2027,7 @@ function StepBroll() {
                             layout: m === "pip" ? "card" : "full",
                           });
                         }}
-                        className={`px-2 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${
                           curMode === m
                             ? "bg-gold text-ink border-gold"
                             : "bg-ink border-line text-dune-400 hover:text-cream"
@@ -2005,15 +2039,26 @@ function StepBroll() {
                     <div className="flex-1" />
                     <button
                       type="button"
+                      disabled={swappingId === b.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleSwapWikimedia(b.id, b.keyword || b.query || "", b.url);
+                      }}
+                      className="text-[9px] font-mono font-bold text-accent hover:underline px-1 disabled:opacity-40"
+                    >
+                      {swappingId === b.id ? "…" : "Swap"}
+                    </button>
+                    <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setReplacingId(b.id);
                         setSelectedBrollId(b.id);
                         replaceInputRef.current?.click();
                       }}
-                      className="text-[10px] font-mono font-bold text-gold hover:underline px-1"
+                      className="text-[9px] font-mono font-bold text-gold hover:underline px-1"
                     >
-                      Replace
+                      Local
                     </button>
                     <button
                       type="button"

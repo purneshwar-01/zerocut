@@ -18,7 +18,6 @@ import {
   easeOutExpo,
   fadeOutTail,
   formatAnimatedStat,
-  springIn,
   staggerProgress,
 } from "./motionMath";
 import {
@@ -195,16 +194,25 @@ export function resolveMotionPalette(
 
 export function resolveMotionDisplayMode(item: MotionGraphicItem): MotionDisplayMode {
   if (item.displayMode) return item.displayMode;
-  if (item.kind === "behind_wave") return "behind";
+  if (item.kind === "behind_wave") return "behind_speaker";
   if (item.kind === "lower_third" || item.kind === "speaker_intro") return "spotlight";
   if (
     item.kind === "callout_pill" ||
     item.kind === "side_element" ||
     item.kind === "notification_pop"
   ) {
-    return "overlay";
+    return "no_bg_overlay";
   }
-  return "cutaway";
+  return "full_screen";
+}
+
+export function getMotionFramingBadge(item: MotionGraphicItem): "NO-BG" | "FULL" | "SPLIT" | "DEPTH" | "SPOT" {
+  const mode = resolveMotionDisplayMode(item);
+  if (mode === "no_bg_overlay" || mode === "overlay") return "NO-BG";
+  if (mode === "split_screen") return "SPLIT";
+  if (mode === "behind_speaker" || mode === "behind") return "DEPTH";
+  if (mode === "spotlight") return "SPOT";
+  return "FULL";
 }
 
 export function hasActiveBehindWaveMotion(
@@ -212,12 +220,11 @@ export function hasActiveBehindWaveMotion(
   currentTime: number
 ): boolean {
   if (!motionGraphics) return false;
-  return motionGraphics.some(
-    (m) =>
-      currentTime >= m.start &&
-      currentTime <= m.end &&
-      resolveMotionDisplayMode(m) === "behind"
-  );
+  return motionGraphics.some((m) => {
+    if (currentTime < m.start || currentTime > m.end) return false;
+    const mode = resolveMotionDisplayMode(m);
+    return mode === "behind" || mode === "behind_speaker";
+  });
 }
 
 export function hasActiveSpotlightMotion(
@@ -1821,255 +1828,6 @@ export function getMotionGraphicBounds(
 
 export const getMotionGraphicRect = getMotionGraphicBounds;
 
-function drawOverlayPill(
-  ctx: CanvasRenderingContext2D,
-  item: MotionGraphicItem,
-  rect: MotionRect,
-  elapsed: number,
-  remaining: number,
-  theme: MotionThemePalette,
-  selected: boolean
-): void {
-  const enter = springIn(elapsed, 0.34);
-  const exit = fadeOutTail(remaining, 0.2);
-  const alpha = clamp01(enter) * exit;
-  if (alpha <= 0.01) return;
-
-  const { x, y, w, h } = rect;
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.translate(cx, cy);
-  ctx.scale(0.92 + 0.08 * enter, 0.92 + 0.08 * enter);
-  ctx.translate(-cx, -cy);
-
-  ctx.shadowColor = theme.shadow;
-  ctx.shadowBlur = 12;
-  ctx.shadowOffsetY = 4;
-  ctx.fillStyle = theme.bg;
-  roundRect(ctx, x, y, w, h, h / 2);
-  ctx.fill();
-  ctx.shadowBlur = 0;
-
-  ctx.strokeStyle = theme.border;
-  ctx.lineWidth = 1.5;
-  roundRect(ctx, x, y, w, h, h / 2);
-  ctx.stroke();
-
-  const dotR = Math.max(3, Math.round(h * 0.13));
-  const dotX = x + Math.max(12, Math.round(h * 0.44));
-  ctx.fillStyle = theme.accent;
-  ctx.beginPath();
-  ctx.arc(dotX, cy, dotR, 0, Math.PI * 2);
-  ctx.fill();
-
-  const tx = dotX + dotR + 8;
-  const maxTW = x + w - tx - 14;
-  ctx.font = `800 ${Math.max(9, Math.round(h * 0.32))}px ${TITLE_FONT}`;
-  ctx.fillStyle = theme.text;
-  ctx.textAlign = "left";
-  ctx.textBaseline = item.subtitle ? "bottom" : "middle";
-  ctx.fillText(truncateToWidth(ctx, item.title, maxTW), tx, item.subtitle ? cy + 1 : cy + 0.5);
-
-  if (item.subtitle) {
-    ctx.font = `500 ${Math.max(7, Math.round(h * 0.22))}px ${BODY_FONT}`;
-    ctx.fillStyle = theme.muted;
-    ctx.textBaseline = "top";
-    ctx.fillText(truncateToWidth(ctx, item.subtitle, maxTW), tx, cy + 2);
-  }
-
-  if (selected) {
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = theme.accent;
-    roundRect(ctx, x - 3, y - 3, w + 6, h + 6, h / 2 + 3);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  ctx.restore();
-}
-
-function inferSideTag(item: MotionGraphicItem): string {
-  const raw = (item.subtitle ?? "").trim().toUpperCase();
-  if (raw === "MENTIONED" || raw === "TOOL" || raw === "METRIC" || raw === "INSIGHT") return raw;
-  if (typeof item.value === "number" && isFinite(item.value)) return "METRIC";
-  if (/tool|app|stack|software|ai/i.test(item.title)) return "TOOL";
-  return "INSIGHT";
-}
-
-/**
- * Living side slide-in editorial callout (never darkens or covers the live speaker).
- * Enters with spring slide + 0.92->1.0 scale over 0.38s, breathes gently, exits over 0.32s.
- */
-function drawSideElement(
-  ctx: CanvasRenderingContext2D,
-  item: MotionGraphicItem,
-  rect: MotionRect,
-  elapsed: number,
-  remaining: number,
-  theme: MotionThemePalette,
-  selected: boolean
-): void {
-  const enter = springIn(elapsed, 0.38);
-  const exit = easeOutCubic(clamp01(remaining / 0.32));
-  const vis = clamp01(enter) * exit;
-  if (vis <= 0.01) return;
-
-  const side = item.side ?? "right";
-  const dir = side === "left" ? -1 : 1;
-  const slidePx = ((1 - enter) + (1 - exit)) * (rect.w * 0.55) * dir;
-  const breathe = Math.sin(elapsed * 2.2) * 1.6;
-  const scale = 0.92 + 0.08 * clamp01(enter);
-
-  const { x, y, w, h } = rect;
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  const padX = Math.max(10, Math.round(w * 0.08));
-  const padY = Math.max(8, Math.round(h * 0.14));
-  const radius = Math.max(10, Math.round(h * 0.18));
-
-  ctx.save();
-  ctx.globalAlpha = Math.min(1, vis);
-  ctx.translate(cx + slidePx, cy + breathe);
-  ctx.scale(scale, scale);
-  ctx.translate(-cx, -cy);
-
-  // Soft editorial drop shadow + crisp card fill
-  ctx.shadowColor = theme.shadow;
-  ctx.shadowBlur = Math.max(12, Math.round(h * 0.24));
-  ctx.shadowOffsetY = 6;
-  ctx.fillStyle = theme.bg;
-  roundRect(ctx, x, y, w, h, radius);
-  ctx.fill();
-  ctx.shadowBlur = 0;
-
-  ctx.strokeStyle = theme.border;
-  ctx.lineWidth = 1.5;
-  roundRect(ctx, x, y, w, h, radius);
-  ctx.stroke();
-
-  // Accent vertical edge strip on facing side
-  const stripW = Math.max(3, Math.round(w * 0.02));
-  ctx.fillStyle = theme.accent;
-  const stripX = side === "left" ? x + w - stripW : x;
-  roundRect(ctx, stripX, y + radius * 0.5, stripW, h - radius, stripW / 2);
-  ctx.fill();
-
-  const innerX = x + padX + (side === "left" ? 0 : stripW * 0.5);
-  const innerW = w - padX * 2 - stripW * 0.5;
-
-  // Pill label (MENTIONED / TOOL / METRIC / INSIGHT)
-  const tag = inferSideTag(item);
-  const tagFs = Math.max(7, Math.round(h * 0.115));
-  ctx.font = `800 ${tagFs}px ${MONO_FONT}`;
-  const tagW = ctx.measureText(tag).width + tagFs * 1.1;
-  const tagH = tagFs * 1.65;
-  ctx.fillStyle = theme.accent;
-  roundRect(ctx, innerX, y + padY, tagW, tagH, tagH / 2);
-  ctx.fill();
-  ctx.fillStyle = theme.accentText;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(tag, innerX + tagW / 2, y + padY + tagH / 2 + 0.5);
-
-  const hasStat = typeof item.value === "number" && isFinite(item.value);
-  const bodyTop = y + padY + tagH + Math.max(4, h * 0.07);
-  ctx.textAlign = "left";
-  ctx.textBaseline = "top";
-
-  if (hasStat) {
-    const statText = formatAnimatedStat(
-      item.fromValue ?? 0,
-      item.value!,
-      easeOutExpo(elapsed / 0.75),
-      item.unit ?? ""
-    );
-    const statFs = fitFontSize(
-      ctx,
-      statText,
-      innerW * 0.55,
-      Math.max(14, Math.round(h * 0.34)),
-      11,
-      (fs) => `900 ${fs}px ${TITLE_FONT}`
-    );
-    ctx.font = `900 ${statFs}px ${TITLE_FONT}`;
-    ctx.fillStyle = theme.text;
-    ctx.fillText(statText, innerX, bodyTop);
-
-    // Compact mini sparkline on the right of the metric
-    const spW = Math.min(Math.round(innerW * 0.36), Math.round(h * 0.62));
-    const spH = Math.max(12, Math.round(statFs * 0.76));
-    const spX = innerX + innerW - spW;
-    const spY = bodyTop + Math.max(2, (statFs - spH) / 2);
-    const pts = [0.22, 0.36, 0.32, 0.6, 0.55, 0.94];
-    const drawP = easeOutExpo(elapsed / 0.72);
-    ctx.save();
-    ctx.strokeStyle = theme.isLight && theme.accent.toUpperCase() === "#F4E84A" ? theme.text : theme.accent;
-    ctx.lineWidth = Math.max(1.8, Math.round(h * 0.028));
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    const maxSeg = Math.max(1, (pts.length - 1) * drawP);
-    for (let i = 0; i < pts.length; i++) {
-      if (i > maxSeg) break;
-      const px = spX + (i / (pts.length - 1)) * spW;
-      const py = spY + (1 - pts[i]) * spH;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-    ctx.restore();
-
-    const tFs = Math.max(8, Math.round(h * 0.145));
-    ctx.font = `700 ${tFs}px ${BODY_FONT}`;
-    ctx.fillStyle = theme.muted;
-    ctx.fillText(truncateToWidth(ctx, item.title, innerW), innerX, bodyTop + statFs + 2);
-  } else {
-    const titleFs = fitFontSize(
-      ctx,
-      item.title,
-      innerW,
-      Math.max(11, Math.round(h * 0.22)),
-      9,
-      (fs) => `800 ${fs}px ${TITLE_FONT}`
-    );
-    ctx.font = `800 ${titleFs}px ${TITLE_FONT}`;
-    ctx.fillStyle = theme.text;
-    ctx.fillText(truncateToWidth(ctx, item.title, innerW), innerX, bodyTop);
-
-    const sub = (item.subtitle ?? "").trim();
-    const showSub = sub && !["MENTIONED", "TOOL", "METRIC", "INSIGHT"].includes(sub.toUpperCase());
-    if (showSub) {
-      const sFs = Math.max(7, Math.round(h * 0.135));
-      ctx.font = `500 ${sFs}px ${BODY_FONT}`;
-      ctx.fillStyle = theme.muted;
-      ctx.fillText(truncateToWidth(ctx, sub, innerW), innerX, bodyTop + titleFs + 3);
-    }
-  }
-
-  // Animated mini accent progress bar along bottom edge
-  const barY = y + h - Math.max(4, Math.round(h * 0.08));
-  const barH = Math.max(2, Math.round(h * 0.028));
-  ctx.fillStyle = theme.border;
-  roundRect(ctx, innerX, barY, innerW, barH, barH / 2);
-  ctx.fill();
-  ctx.fillStyle = theme.accent;
-  roundRect(ctx, innerX, barY, innerW * easeOutExpo(elapsed / 0.65), barH, barH / 2);
-  ctx.fill();
-
-  if (selected) {
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = theme.accent;
-    roundRect(ctx, x - 3, y - 3, w + 6, h + 6, radius + 3);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  ctx.restore();
-}
-
 /**
  * 2-3 layered smooth Bezier/sine editorial ribbons sweeping behind the speaker.
  * Uses active palette accent & secondary colors (never forces dark orange).
@@ -2161,29 +1919,228 @@ function drawBehindSpeakerWave(
   ctx.restore();
 }
 
-/** Draw ONLY behind-speaker wave layers so callers composite Video -> Wave -> Speaker Cutout. */
+/** Draw ONLY behind-speaker layers (wave OR giant bold kinetic word/stat behind foreground matte). */
 export function renderBehindWaveOnCanvas(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   currentTime: number,
   motionGraphics: MotionGraphicItem[] | undefined,
-  customAccent?: string
+  customAccent?: string,
+  hasCutout = true
 ): void {
   if (!motionGraphics || motionGraphics.length === 0) return;
   for (let i = 0; i < motionGraphics.length; i++) {
     const item = motionGraphics[i];
     if (currentTime < item.start || currentTime > item.end) continue;
-    if (resolveMotionDisplayMode(item) !== "behind") continue;
+    const mode = resolveMotionDisplayMode(item);
+    if (mode !== "behind" && mode !== "behind_speaker") continue;
+    // If no segmentation matte is ready yet for a non-wave depth item, render cleanly in upper safe zone instead
+    if (!hasCutout && item.kind !== "behind_wave") continue;
     const theme = resolveMotionPalette(item.theme, customAccent);
-    drawBehindSpeakerWave(ctx, width, height, currentTime - item.start, item.end - currentTime, theme);
+    const elapsed = currentTime - item.start;
+    const remaining = item.end - currentTime;
+    if (item.kind === "behind_wave") {
+      drawBehindSpeakerWave(ctx, width, height, elapsed, remaining, theme);
+    } else {
+      drawBehindSpeakerHeadline(ctx, item, width, height, elapsed, remaining, theme);
+    }
   }
+}
+
+/** Giant bold kinetic word/stat animated BEHIND the speaker's head & shoulders. */
+function drawBehindSpeakerHeadline(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette
+): void {
+  const enter = spring(elapsed, { stiffness: 230, damping: 18, mass: 1 });
+  const exit = fadeOutTail(remaining, 0.24);
+  const alpha = clamp01(enter) * exit;
+  if (alpha <= 0.01) return;
+
+  const isVertical = h > w;
+  const minD = Math.min(w, h);
+  const displayStr =
+    typeof item.value === "number" && Number.isFinite(item.value)
+      ? formatAnimatedCounter(formatAnimatedStat(0, item.value, 1, item.unit ?? ""), easeOutExpo(elapsed / 0.85))
+      : (item.title || "KEY").split(/\s+/).slice(0, 2).join(" ").toUpperCase();
+
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.94;
+  const cy = isVertical ? h * 0.25 : h * 0.30;
+  const scale = 0.88 + 0.12 * Math.min(1.06, enter);
+  ctx.translate(w / 2, cy);
+  ctx.scale(scale, scale);
+
+  const fs = fitFontSize(
+    ctx,
+    displayStr,
+    w * 0.92,
+    Math.round(minD * (isVertical ? 0.24 : 0.27)),
+    28,
+    (f) => `900 ${f}px ${TITLE_FONT}`
+  );
+  ctx.font = `900 ${fs}px ${TITLE_FONT}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0,0,0,0.45)";
+  ctx.shadowBlur = Math.max(12, Math.round(fs * 0.16));
+  ctx.fillStyle = theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+  ctx.fillText(displayStr, 0, 0);
+  ctx.restore();
+}
+
+/**
+ * Pure transparent kinetic overlay (ZERO opaque box/rectangle/border!).
+ * Renders crisp typography, animated counter, and accent underline over video
+ * with soft dark text shadow only for readability.
+ */
+function drawNoBgOverlay(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette,
+  selected: boolean
+): void {
+  const enter = spring(elapsed, { stiffness: 270, damping: 19, mass: 1 });
+  const exit = fadeOutTail(remaining, 0.22);
+  const alpha = clamp01(enter) * exit;
+  if (alpha <= 0.01) return;
+
+  const isVertical = h > w;
+  const minD = Math.min(w, h);
+  const cx = typeof item.x === "number" ? Math.max(0.18, Math.min(0.82, item.x)) * w : w * 0.5;
+  const cy = typeof item.y === "number" ? Math.max(0.10, Math.min(0.75, item.y)) * h : h * (isVertical ? 0.16 : 0.15);
+  const floatY = Math.sin(elapsed * 2.0) * 2;
+  const slideY = (1 - Math.min(1.05, enter)) * 18 + floatY;
+  const maxTW = w * (isVertical ? 0.86 : 0.72);
+
+  const hasStat = typeof item.value === "number" && Number.isFinite(item.value);
+  const heroText = hasStat
+    ? formatAnimatedCounter(formatAnimatedStat(0, item.value!, 1, item.unit ?? ""), easeOutExpo(elapsed / 0.8))
+    : item.title || "";
+  const subText = hasStat ? item.title : item.subtitle;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(cx, cy + slideY);
+
+  // Ultra-soft radial readability tint behind text ONLY (no visible box or border!)
+  const rad = ctx.createRadialGradient(0, 0, minD * 0.02, 0, 0, Math.max(w * 0.36, minD * 0.34));
+  rad.addColorStop(0, "rgba(0,0,0,0.34)");
+  rad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = rad;
+  ctx.fillRect(-maxTW * 0.6, -minD * 0.16, maxTW * 1.2, minD * 0.32);
+
+  const heroFs = fitFontSize(
+    ctx,
+    heroText,
+    maxTW,
+    Math.round(minD * (hasStat ? 0.125 : 0.072)),
+    16,
+    (f) => `900 ${f}px ${TITLE_FONT}`
+  );
+  ctx.font = `900 ${heroFs}px ${TITLE_FONT}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const heroW = ctx.measureText(truncateToWidth(ctx, heroText, maxTW)).width;
+
+  // Crisp highlighter underline sweep under hero phrase
+  const accentHex = theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+  const lineW = heroW * easeOutExpo((elapsed - 0.14) / 0.42);
+  ctx.fillStyle = accentHex;
+  roundRect(ctx, -lineW / 2, heroFs * 0.46, lineW, Math.max(4, Math.round(heroFs * 0.1)), 3);
+  ctx.fill();
+
+  ctx.shadowColor = "rgba(0,0,0,0.72)";
+  ctx.shadowBlur = Math.max(8, Math.round(heroFs * 0.25));
+  ctx.shadowOffsetY = 2;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillText(truncateToWidth(ctx, heroText, maxTW), 0, 0);
+
+  if (subText) {
+    const subFs = Math.max(10, Math.round(minD * 0.032));
+    ctx.font = `700 ${subFs}px ${MONO_FONT}`;
+    ctx.fillStyle = accentHex;
+    ctx.shadowBlur = 6;
+    ctx.fillText(truncateToWidth(ctx, subText.toUpperCase(), maxTW), 0, heroFs * 0.72 + subFs * 0.55);
+  }
+
+  if (selected) {
+    ctx.shadowBlur = 0;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(-Math.min(maxTW, heroW + 24) / 2, -heroFs * 0.65, Math.min(maxTW, heroW + 24), heroFs * 1.65);
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+/**
+ * True 50/50 split-screen motion panel (Top 50% in 9:16, Right 50% in 16:9),
+ * leaving the opposite 50% cleanly open for the live face-centered speaker,
+ * separated by a sleek 3px accent divider wiping in with spring easing.
+ */
+function drawSplitScreenMotion(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette
+): void {
+  const exitP = fadeOutTail(remaining, 0.22);
+  const enter = spring(elapsed, { stiffness: 250, damping: 19, mass: 1 });
+  const alpha = clamp01(enter) * exitP;
+  if (alpha <= 0.01) return;
+
+  const isVertical = h > w;
+  const px = isVertical ? 0 : Math.round(w / 2);
+  const py = 0;
+  const pw = isVertical ? w : w - px;
+  const ph = isVertical ? Math.round(h / 2) : h;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.rect(px, py, pw, ph);
+  ctx.clip();
+
+  // Render full editorial cutaway neatly scaled inside the 50% panel
+  ctx.save();
+  ctx.translate(px, py);
+  drawFullCutaway(ctx, item, pw, ph, elapsed, remaining, theme);
+  ctx.restore();
+  ctx.restore();
+
+  // Sleek 3px accent divider wiping in
+  const wipe = easeOutExpo(elapsed / 0.36) * exitP;
+  ctx.save();
+  ctx.fillStyle = theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+  if (isVertical) {
+    const dw = w * wipe;
+    ctx.fillRect((w - dw) / 2, ph - 1.5, dw, 3);
+  } else {
+    const dh = h * wipe;
+    ctx.fillRect(px - 1.5, (h - dh) / 2, 3, dh);
+  }
+  ctx.restore();
 }
 
 /**
  * Single shared Canvas entry point for BOTH live preview (StudioPlayer + gallery)
  * and WebCodecs MP4 export. Pass `selectedId` ONLY in interactive preview.
- * Skips `mode === "behind"` (drawn earlier via `renderBehindWaveOnCanvas()`).
+ * Honors all 4 pro framing modes (`no_bg_overlay`, `full_screen`, `split_screen`, `behind_speaker`).
  */
 export function renderMotionGraphicsOnCanvas(
   ctx: CanvasRenderingContext2D,
@@ -2196,17 +2153,30 @@ export function renderMotionGraphicsOnCanvas(
   customAccent?: string
 ): void {
   if (!motionGraphics || motionGraphics.length === 0) return;
+  const hasCutout = Boolean(personCutout && personCutout.width > 0 && personCutout.height > 0);
   for (let i = 0; i < motionGraphics.length; i++) {
     const item = motionGraphics[i];
     if (currentTime < item.start || currentTime > item.end) continue;
     const mode = resolveMotionDisplayMode(item);
-    if (mode === "behind") continue;
     const theme = resolveMotionPalette(item.theme, customAccent);
     const elapsed = currentTime - item.start;
     const remaining = item.end - currentTime;
 
-    if (mode === "cutaway") {
+    if (mode === "behind" || mode === "behind_speaker") {
+      // Drawn earlier behind cutout via renderBehindWaveOnCanvas().
+      // Graceful fallback: if segmentation matte isn't ready yet, render cleanly as no_bg_overlay!
+      if (!hasCutout && item.kind !== "behind_wave") {
+        drawNoBgOverlay(ctx, item, width, height, elapsed, remaining, theme, Boolean(selectedId && item.id === selectedId));
+      }
+      continue;
+    }
+
+    if (mode === "cutaway" || mode === "full_screen") {
       drawFullCutaway(ctx, item, width, height, elapsed, remaining, theme);
+      continue;
+    }
+    if (mode === "split_screen") {
+      drawSplitScreenMotion(ctx, item, width, height, elapsed, remaining, theme);
       continue;
     }
     if (mode === "spotlight") {
@@ -2214,32 +2184,22 @@ export function renderMotionGraphicsOnCanvas(
       continue;
     }
 
-    const rect = getMotionGraphicBounds(item, width, height);
+    // no_bg_overlay / overlay: pure borderless typography (except notification_pop frosted alert banner)
     if (item.kind === "notification_pop") {
-      drawNotificationPop(
-        ctx,
-        item,
-        rect,
-        elapsed,
-        remaining,
-        theme,
-        Boolean(selectedId && item.id === selectedId)
-      );
+      const rect = getMotionGraphicBounds(item, width, height);
+      drawNotificationPop(ctx, item, rect, elapsed, remaining, theme, Boolean(selectedId && item.id === selectedId));
       continue;
     }
-    if (item.kind === "side_element") {
-      drawSideElement(
-        ctx,
-        item,
-        rect,
-        elapsed,
-        remaining,
-        theme,
-        Boolean(selectedId && item.id === selectedId)
-      );
-      continue;
-    }
-    drawOverlayPill(ctx, item, rect, elapsed, remaining, theme, Boolean(selectedId && item.id === selectedId));
+    drawNoBgOverlay(
+      ctx,
+      item,
+      width,
+      height,
+      elapsed,
+      remaining,
+      theme,
+      Boolean(selectedId && item.id === selectedId)
+    );
   }
 }
 

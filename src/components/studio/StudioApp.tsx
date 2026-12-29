@@ -59,6 +59,7 @@ import { computeTranscriptCacheKey, getCachedTranscript, saveCachedTranscript } 
 import { extractVideoTelemetry, type VideoTelemetryResult } from "@/lib/videoTelemetry";
 import { transcribeLocally, type LocalWhisperModelId } from "@/lib/localWhisper";
 import { buildLocalDirectorBlueprint } from "@/lib/localDirector";
+import { resolveRealBrollSlots } from "@/lib/realBroll";
 import {
   flagTranscript,
   highlightCuts,
@@ -2289,6 +2290,7 @@ export default function StudioApp() {
     let fromCache = false;
     let camSegments: CameraSegment[] = [];
     let camFaceProfile: FaceProfile | null = null;
+    const resolvedBrollOut: BrollClip[] = [];
 
     try {
       const txCacheKey = await computeTranscriptCacheKey(file, cfg.captionLanguage).catch(() => "");
@@ -2361,6 +2363,26 @@ export default function StudioApp() {
       }
 
       const videoAspect = await probeVideoAspect(file);
+
+      // Zero-Ghost B-Roll: resolve & verify real photos (prioritizing user local clips) BEFORE building timeline!
+      setSubStatus("Fetching & verifying real B-Roll frames…");
+      const userLocalClips = s.brollClips.filter((b) => b.source === "local" && Boolean(b.url));
+      const verifiedBroll = await resolveRealBrollSlots({
+        words,
+        durationSec: videoDurationRef.current || txDurationSec || 10,
+        videoAspect,
+        userLocalClips,
+        maxSlots: 4,
+      }).catch(() => userLocalClips);
+      if (verifiedBroll.length > 0) {
+        pushFeed(
+          `Verified ${verifiedBroll.length} real B-Roll clip${verifiedBroll.length === 1 ? "" : "s"} (0 ghost blocks)`,
+          "done"
+        );
+      } else {
+        pushFeed("No external B-Roll loaded — converting slots to crisp Motion moments", "info");
+      }
+
       const localPlan = buildLocalDirectorBlueprint({
         words,
         durationSec: videoDurationRef.current || txDurationSec || 10,
@@ -2368,10 +2390,13 @@ export default function StudioApp() {
         speakerCount: camFaceProfile?.speakerCount,
         telemetry: tel,
         vibe: cfg.vibe,
+        verifiedBrollWindows: verifiedBroll.map((b) => ({ start: b.start, end: b.end })),
       });
 
       blueprint = localPlan.blueprint;
       transcriptSegs = localPlan.transcript;
+      resolvedBrollOut.length = 0;
+      resolvedBrollOut.push(...verifiedBroll);
 
       if (s.projectId) {
         await saveAICache({
@@ -2412,10 +2437,11 @@ export default function StudioApp() {
     const retakeCount = blueprint.removed_retakes.length;
     const zoomCount = blueprint.zoom_points.length;
 
-    const resolvedBroll: BrollClip[] = [];
+    const resolvedBroll: BrollClip[] = resolvedBrollOut.filter((b) => Boolean(b.url));
+    patchCounts({ broll: resolvedBroll.length });
     setStep(2, {
       status: "done",
-      detail: `Cut ${rawCutSec.toFixed(1)}s · ${retakeCount} ${retakeCount === 1 ? "retake" : "retakes"} · ${zoomCount} ${zoomCount === 1 ? "zoom" : "zooms"}`,
+      detail: `Cut ${rawCutSec.toFixed(1)}s · ${retakeCount} ${retakeCount === 1 ? "retake" : "retakes"} · ${zoomCount} ${zoomCount === 1 ? "zoom" : "zooms"} · ${resolvedBroll.length} B-Roll`,
     });
 
     // Step 4: Apply cuts, motion graphics, effects & pre-warm frozen Spotlight cutout
