@@ -66,9 +66,9 @@ export default function SidePanel() {
   return (
     <aside className="h-full min-h-0 w-full bg-panel border-t lg:border-t-0 border-line flex flex-col">
       {/* Step Header */}
-      <div className="shrink-0 px-4 py-3 border-b border-line flex items-baseline justify-between gap-2">
-        <h2 className="font-display font-bold text-sm text-cream">{stepMeta[s.activeStep].title}</h2>
-        <span className="text-[10px] text-dune-500 truncate">{stepMeta[s.activeStep].subtitle}</span>
+      <div className="shrink-0 px-4 py-3.5 border-b border-line flex items-baseline justify-between gap-2">
+        <h2 className="font-display font-bold text-[15px] text-cream">{stepMeta[s.activeStep].title}</h2>
+        <span className="text-[11px] text-dune-400 truncate">{stepMeta[s.activeStep].subtitle}</span>
       </div>
 
       {/* Active Step Body */}
@@ -1386,6 +1386,7 @@ function StepZoom() {
     updateCameraSegment,
     deleteCameraSegment,
     rescanVirtualCameras,
+    swapCameraSides,
     setEffectsEnabled,
     addVideoEffectAt,
     removeVideoEffect,
@@ -1454,16 +1455,27 @@ function StepZoom() {
                 key={mode}
                 type="button"
                 onClick={() => setCameraTransitionAll(mode)}
-                className={`rounded-md py-1 text-[10px] font-mono font-bold border transition-colors ${
+                className={`rounded-md py-1.5 text-[11px] font-mono font-bold border transition-colors ${
                   s.cameraTransition === mode
                     ? "bg-keep text-ink border-keep"
-                    : "bg-ink border-line text-dune-400 hover:text-cream"
+                    : "bg-ink border-line text-dune-300 hover:text-cream"
                 }`}
               >
                 {mode === "cut" ? "Broadcast Cut" : "Smooth Pan"}
               </button>
             ))}
           </div>
+
+          {/* 1-click Left <-> Right speaker flip */}
+          {s.cameraSegments.length > 0 && (
+            <button
+              type="button"
+              onClick={swapCameraSides}
+              className="chip w-full rounded-md py-1.5 text-[11px] font-mono font-bold text-gold hover:border-gold"
+            >
+              ⇄ Swap Left / Right Speakers
+            </button>
+          )}
 
           {/* Quick-add buttons at playhead */}
           <div className="grid grid-cols-3 gap-1.5">
@@ -3009,9 +3021,9 @@ function CopyPackCard({
 
 function Section({ title, children, right }: { title: string; children: React.ReactNode; right?: React.ReactNode }) {
   return (
-    <div className="mb-5">
-      <div className="flex items-center justify-between mb-2.5 gap-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-widest text-dune-500">{title}</h3>
+    <div className="mb-6">
+      <div className="flex items-center justify-between mb-3 gap-2">
+        <h3 className="text-[11px] font-bold uppercase tracking-widest text-dune-400">{title}</h3>
         {right}
       </div>
       {children}

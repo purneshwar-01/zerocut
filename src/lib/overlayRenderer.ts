@@ -841,10 +841,10 @@ export function renderCaptionTemplateOnCanvas(
     power: isPowerWord(w.word),
   }));
 
-  const wordSpring = springIn(p.wordElapsed, 0.28);
+  const wordSpring = springIn(p.wordElapsed, 0.19);
   const animStyle: CaptionAnimationStyle = p.animationStyle ?? "spring_pop";
-  const cueFade = clamp01(p.cueElapsed / 0.16);
-  const wordEase = easeOutCubic(clamp01(p.wordElapsed / 0.24));
+  const cueFade = clamp01(p.cueElapsed / 0.12);
+  const wordEase = easeOutCubic(clamp01(p.wordElapsed / 0.16));
   const accent = p.accent || "#ff5a1f";
   const anchor = normalizeCaptionPos(p.pos);
   const maxWidth = outW * (p.ratio === "9:16" ? 0.8 : 0.86);
@@ -872,7 +872,7 @@ export function renderCaptionTemplateOnCanvas(
     const scaleFit = totalTextW + padX * 2 > maxPillW ? maxPillW / (totalTextW + padX * 2) : 1;
 
     const cx = outW * anchor.x;
-    const cy = Math.min(outH * 0.9, outH * anchor.y);
+    const cy = Math.min(outH * 0.91, Math.max(outH * 0.72, outH * anchor.y));
     const bounceY = (1 - Math.min(1, wordSpring)) * 3;
     ctx.translate(cx, cy + bounceY);
     if (scaleFit < 1) ctx.scale(scaleFit, scaleFit);

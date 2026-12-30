@@ -796,8 +796,8 @@ function drawFullCutaway(
   remaining: number,
   theme: MotionThemePalette
 ): void {
-  const exitP = fadeOutTail(remaining, 0.22);
-  const fade = clamp01(elapsed / 0.18) * exitP;
+  const exitP = fadeOutTail(remaining, 0.20);
+  const fade = clamp01(elapsed / 0.15) * exitP;
   if (fade <= 0.01) return;
 
   const isVertical = h > w;
@@ -2330,8 +2330,8 @@ function drawNoBgOverlay(
   selected: boolean,
   faceProfile?: FaceProfile | null
 ): void {
-  const enter = spring(elapsed, { stiffness: 270, damping: 19, mass: 1 });
-  const exit = fadeOutTail(remaining, 0.22);
+  const enter = spring(elapsed, { stiffness: 290, damping: 19, mass: 1 });
+  const exit = fadeOutTail(remaining, 0.20);
   const alpha = clamp01(enter) * exit;
   if (alpha <= 0.01) return;
 

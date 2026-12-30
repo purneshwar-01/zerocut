@@ -328,7 +328,9 @@ export default function DirectorBrief() {
                 {s.file?.name ?? s.name}
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-mono text-dune-400">
-                {telemetryLoading ? (
+                {outOfCredits ? (
+                  <span className="text-gold">Clip ready · Manual editor available</span>
+                ) : telemetryLoading ? (
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" />
                     Scanning audio &amp; frames…

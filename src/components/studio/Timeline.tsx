@@ -17,6 +17,7 @@ import { keepSegments } from "@/lib/cuts";
 import { fmtTime } from "@/lib/types";
 import { MUSIC_TRACKS } from "@/lib/audioStudio";
 import { getMotionCatalogEntry, getMotionFramingBadge } from "@/lib/motionGraphics";
+import StudioContextMenu from "./StudioContextMenu";
 
 // Single source-of-truth pixel heights shared by left labels AND right scrollable track lanes
 const TRACK_H = {
@@ -62,6 +63,7 @@ export default function Timeline() {
   const audioInputRef = useRef<HTMLInputElement>(null);
   const localBrollInputRef = useRef<HTMLInputElement>(null);
   const [cutDrag, setCutDrag] = useState<{ aPct: number; bPct: number; aSec: number; bSec: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; time: number } | null>(null);
   const scrubbingRef = useRef(false);
   const cutDragStartRef = useRef<number | null>(null);
   const draggingZoomIdxRef = useRef<number | null>(null);
@@ -559,6 +561,10 @@ export default function Timeline() {
         <div className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden bg-ink">
           <div
             ref={innerRef}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setCtxMenu({ x: e.clientX, y: e.clientY, time: timeFromClientX(e.clientX) });
+            }}
             className="relative min-w-full flex flex-col"
             style={{ width: `${s.timelineZoom * 100}%` }}
           >
@@ -962,6 +968,46 @@ export default function Timeline() {
           {s.brollClips.length} B-roll
         </span>
       </div>
+      <StudioContextMenu
+        pos={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
+        onClose={() => setCtxMenu(null)}
+        items={
+          ctxMenu
+            ? [
+                {
+                  label: "Split / Cut Here",
+                  shortcut: "D",
+                  onSelect: () => {
+                    const t0 = Math.max(0, ctxMenu.time - 0.5);
+                    const t1 = Math.min(dur, ctxMenu.time + 0.5);
+                    addRegionCut(t0, t1);
+                  },
+                },
+                {
+                  label: "Delete Segment",
+                  danger: true,
+                  onSelect: () => {
+                    if (selectedBroll) removeBrollClip(selectedBroll.id);
+                    else if (selectedMotion) removeMotionGraphic(selectedMotion.id);
+                    else if (selectedCam) deleteCameraSegment(selectedCam.id);
+                    else {
+                      const hitCut = activeCuts.find((c) => ctxMenu.time >= c.start && ctxMenu.time <= c.end);
+                      if (hitCut) removeCut(hitCut.id);
+                    }
+                  },
+                },
+                {
+                  label: "Add B-Roll Here",
+                  onSelect: () => {
+                    seek(ctxMenu.time);
+                    setActiveStep("broll");
+                  },
+                },
+                { label: "Jump to Start", onSelect: () => seek(0) },
+              ]
+            : []
+        }
+      />
     </div>
   );
 }

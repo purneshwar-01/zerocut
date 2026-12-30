@@ -345,7 +345,7 @@ export interface CaptionCoords {
   y: number; // normalized 0..1 relative to video box
 }
 export type CaptionPos = CaptionCoords;
-export const DEFAULT_CAPTION_POS: CaptionCoords = { x: 0.5, y: 0.8 };
+export const DEFAULT_CAPTION_POS: CaptionCoords = { x: 0.5, y: 0.855 };
 
 export function clampCaptionPos(pos: CaptionCoords): CaptionCoords {
   const x = isFinite(pos.x) ? Math.max(0.12, Math.min(0.88, pos.x)) : DEFAULT_CAPTION_POS.x;

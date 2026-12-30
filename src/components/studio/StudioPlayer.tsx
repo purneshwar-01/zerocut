@@ -41,6 +41,7 @@ import {
 } from "@/lib/personSegmentation";
 import { playPreviewSfx } from "@/lib/audioStudio";
 import { buildSfxEvents } from "@/lib/sfxEngine";
+import StudioContextMenu from "./StudioContextMenu";
 
 export default function StudioPlayer() {
   const {
@@ -50,6 +51,8 @@ export default function StudioPlayer() {
     togglePlay,
     togglePreviewCuts,
     setSettings,
+    setCaptionsOn,
+    addMotionGraphicAt,
     setBrollMediaStatus,
     setSelectedMotionId,
     updateMotionGraphic,
@@ -57,6 +60,7 @@ export default function StudioPlayer() {
     setPlaying,
     setCurrentTime,
   } = useStudio();
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const fittedBoxRef = useRef<HTMLDivElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -831,6 +835,10 @@ export default function StudioPlayer() {
       {/* Preview stage with ResizeObserver-measured pillarbox/letterbox viewport */}
       <div
         ref={stageRef}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setCtxMenu({ x: e.clientX, y: e.clientY });
+        }}
         className="flex-1 min-h-0 relative flex items-center justify-center bg-black overflow-hidden p-2"
       >
         <div
@@ -984,6 +992,33 @@ export default function StudioPlayer() {
             </div>
           )}
         </div>
+        <StudioContextMenu
+          pos={ctxMenu}
+          onClose={() => setCtxMenu(null)}
+          items={[
+            { label: s.playing ? "Pause" : "Play", shortcut: "Space", onSelect: togglePlay },
+            { label: s.captionsOn ? "Hide Captions" : "Show Captions", onSelect: () => setCaptionsOn(!s.captionsOn) },
+            {
+              label: "Cycle Framing Mode",
+              onSelect: () => {
+                const order = ["original", "9:16", "1:1", "16:9"] as const;
+                const next = order[(order.indexOf(s.settings.ratio) + 1) % order.length];
+                setSettings({ ratio: next });
+              },
+            },
+            {
+              label: "Add Motion Beat Here",
+              onSelect: () => {
+                addMotionGraphicAt("stamp_verdict", s.currentTime);
+                setActiveStep("motion");
+              },
+            },
+            {
+              label: "Reset Zoom",
+              onSelect: () => setSettings({ autoZoomIntensity: 1.12, reframeOffsetX: 0 }),
+            },
+          ]}
+        />
       </div>
 
       {/* Single Clean Playback Bar */}

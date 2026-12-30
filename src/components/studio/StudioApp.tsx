@@ -290,6 +290,7 @@ interface StudioApi {
   updateCameraSegment: (id: string, patch: Partial<CameraSegment>) => void;
   deleteCameraSegment: (id: string) => void;
   rescanVirtualCameras: () => Promise<void>;
+  swapCameraSides: () => void;
   setRemoveDeadAir: (enabled: boolean) => void;
   setSilenceCutsEnabled: (enabled: boolean) => void;
   setRetakeCutsEnabled: (enabled: boolean) => void;
@@ -548,31 +549,105 @@ export default function StudioApp() {
 
       const token = ++telemetryTokenRef.current;
       videoDurationRef.current = 0;
-      const telPromise = extractVideoTelemetry(f)
-        .then((res) => {
-          if (telemetryTokenRef.current === token) {
-            setS((prev) => ({
-              ...prev,
-              telemetry: res,
-              telemetryLoading: false,
-              duration: prev.duration > 0 ? prev.duration : res.duration,
-            }));
-          }
-          return res;
-        })
-        .catch(() => {
-          if (telemetryTokenRef.current === token) {
-            setS((prev) => ({ ...prev, telemetryLoading: false }));
-          }
-          return null;
+
+      // Zero-credit guard: skip audio extraction, silence scanning & 6-frame storyboard completely!
+      const outOfCreditsOnUpload =
+        !hasActiveByok() && !isLifetime && plan !== null && (plan.credits ?? 0) <= 0;
+
+      if (outOfCreditsOnUpload) {
+        telemetryPromiseRef.current = Promise.resolve(null);
+        // Lightweight single first-frame thumbnail + video.duration only (no audio decode / ML)
+        void new Promise<void>((resolve) => {
+          const pv = document.createElement("video");
+          pv.muted = true;
+          pv.playsInline = true;
+          pv.preload = "metadata";
+          const cleanup = () => {
+            pv.removeEventListener("loadeddata", onReady);
+            pv.removeEventListener("error", onErr);
+            pv.pause();
+            pv.removeAttribute("src");
+            pv.load();
+            resolve();
+          };
+          const onReady = () => {
+            const d = isFinite(pv.duration) && pv.duration > 0 ? pv.duration : 0;
+            let thumb = "";
+            try {
+              const cw = Math.min(360, pv.videoWidth || 320);
+              const ch = Math.max(90, Math.round((cw * (pv.videoHeight || 180)) / Math.max(1, pv.videoWidth || 320)));
+              const c = document.createElement("canvas");
+              c.width = cw;
+              c.height = ch;
+              const ctx = c.getContext("2d");
+              if (ctx) {
+                ctx.drawImage(pv, 0, 0, cw, ch);
+                thumb = c.toDataURL("image/jpeg", 0.72);
+              }
+              c.width = 0;
+              c.height = 0;
+            } catch {
+              /* ignore thumbnail error */
+            }
+            if (telemetryTokenRef.current === token) {
+              setS((prev) => ({
+                ...prev,
+                telemetryLoading: false,
+                duration: d > 0 ? d : prev.duration,
+                telemetry: {
+                  duration: d,
+                  thumbnailDataUrl: thumb,
+                  contactSheetBase64: "",
+                  energyPeaks: [],
+                  silenceGaps: [],
+                  motionResets: [],
+                },
+              }));
+            }
+            cleanup();
+          };
+          const onErr = () => {
+            if (telemetryTokenRef.current === token) {
+              setS((prev) => ({ ...prev, telemetryLoading: false }));
+            }
+            cleanup();
+          };
+          pv.addEventListener("loadeddata", onReady, { once: true });
+          pv.addEventListener("error", onErr, { once: true });
+          pv.src = url;
         });
-      telemetryPromiseRef.current = telPromise;
+
+        showToast("Your clip is ready — unlock Creator Pro to Auto-Edit");
+        if (!isNativeAndroid()) {
+          openUpgrade("Your clip is ready. Unlock AI Auto-Edit.");
+        }
+      } else {
+        const telPromise = extractVideoTelemetry(f)
+          .then((res) => {
+            if (telemetryTokenRef.current === token) {
+              setS((prev) => ({
+                ...prev,
+                telemetry: res,
+                telemetryLoading: false,
+                duration: prev.duration > 0 ? prev.duration : res.duration,
+              }));
+            }
+            return res;
+          })
+          .catch(() => {
+            if (telemetryTokenRef.current === token) {
+              setS((prev) => ({ ...prev, telemetryLoading: false }));
+            }
+            return null;
+          });
+        telemetryPromiseRef.current = telPromise;
+      }
 
       setS((prev) => ({
         ...prev,
         studioStage: "brief",
         telemetry: null,
-        telemetryLoading: true,
+        telemetryLoading: !outOfCreditsOnUpload,
         directorConfig: {
           ...DEFAULT_DIRECTOR_CONFIG,
           autoApply: { ...DEFAULT_DIRECTOR_CONFIG.autoApply },
@@ -628,7 +703,7 @@ export default function StudioApp() {
         relinkMode: false,
       }));
     },
-    []
+    [isLifetime, openUpgrade, plan, showToast]
   );
 
   /* Relink a saved project's video WITHOUT wiping cuts / transcript / captions.
@@ -2073,6 +2148,39 @@ export default function StudioApp() {
     showToast("Camera segment deleted");
   }, [showToast]);
 
+  /** 1-click Left <-> Right speaker flip for 2-person interviews when diarization maps opposite sides. */
+  const swapCameraSides = useCallback(() => {
+    hasUserEditRef.current = true;
+    setS((prev) => {
+      const fp = prev.faceProfile;
+      const nextFp = fp
+        ? {
+            ...fp,
+            left: fp.right,
+            right: fp.left,
+            speakerIdToSide: fp.speakerIdToSide
+              ? (Object.fromEntries(
+                  Object.entries(fp.speakerIdToSide).map(([k, v]) => [Number(k), v === "left" ? "right" : "left"])
+                ) as Record<number, "left" | "right">)
+              : undefined,
+          }
+        : null;
+      const nextSegs = prev.cameraSegments.map((seg) => {
+        if (seg.angle === "speaker_left") {
+          const anchor = nextFp?.right ?? { x: 0.72, y: seg.focusY, scale: seg.scale };
+          return { ...seg, angle: "speaker_right" as const, focusX: anchor.x, focusY: anchor.y, label: "Right" };
+        }
+        if (seg.angle === "speaker_right") {
+          const anchor = nextFp?.left ?? { x: 0.28, y: seg.focusY, scale: seg.scale };
+          return { ...seg, angle: "speaker_left" as const, focusX: anchor.x, focusY: anchor.y, label: "Left" };
+        }
+        return seg;
+      });
+      return { ...prev, faceProfile: nextFp, cameraSegments: nextSegs };
+    });
+    showToast("Swapped Left ↔ Right speakers");
+  }, [showToast]);
+
   const rescanVirtualCameras = useCallback(async () => {
     if (!s.videoUrl) {
       showToast("Load a video first to scan speakers");
@@ -2936,6 +3044,7 @@ export default function StudioApp() {
       updateCameraSegment,
       deleteCameraSegment,
       rescanVirtualCameras,
+      swapCameraSides,
       setRemoveDeadAir,
       setSilenceCutsEnabled,
       setRetakeCutsEnabled,
@@ -3025,7 +3134,7 @@ export default function StudioApp() {
       addMotionGraphicAt, updateMotionGraphic, removeMotionGraphic,
       setEffectsEnabled, addVideoEffectAt, removeVideoEffect,
       setVirtualCamEnabled, setCameraTransitionAll, setSelectedCameraId,
-      addCameraSegment, updateCameraSegment, deleteCameraSegment, rescanVirtualCameras,
+      addCameraSegment, updateCameraSegment, deleteCameraSegment, rescanVirtualCameras, swapCameraSides,
       setRemoveDeadAir, setSilenceCutsEnabled, setRetakeCutsEnabled,
       setDirectorConfig, runDirectorAutoEdit, skipDirectorToStudio, changeVideoToUpload,
       saveNow, openProject, removeProject, refreshProjects, exportProjectJson, importProjectJson,
@@ -3240,7 +3349,6 @@ const RAIL_STEPS: Array<{ id: StudioStep; num: string; label: string }> = [
   { id: "zoom", num: "4", label: "Zoom" },
   { id: "broll", num: "5", label: "B-Roll" },
   { id: "audio", num: "6", label: "Audio" },
-  { id: "export", num: "7", label: "Export" },
 ];
 
 function ToolRail() {
@@ -3425,15 +3533,20 @@ function StudioHeader({ onOpenSettings }: { onOpenSettings: () => void }) {
 
       <div className="h-5 w-px bg-line shrink-0" />
 
-      {/* Right: compact Export shortcut + Settings gear + circular Google Avatar dropdown */}
-      <button
-        type="button"
-        disabled={noVideo}
-        onClick={() => setActiveStep("export")}
-        className="btn-accent px-3 py-1 text-xs rounded-lg disabled:opacity-40 shrink-0"
-      >
-        Export
-      </button>
+      {/* Right: SINGLE primary Export button (hidden on Director Brief / Upload) + Settings + Avatar */}
+      {!noVideo && (
+        <button
+          type="button"
+          onClick={() => setActiveStep("export")}
+          className={`px-3 py-1 text-xs rounded-lg shrink-0 font-bold transition-colors ${
+            s.activeStep === "export"
+              ? "bg-cream text-ink border border-cream"
+              : "btn-accent"
+          }`}
+        >
+          Export
+        </button>
+      )}
       <button
         onClick={onOpenSettings}
         aria-label="Open Studio Settings"
