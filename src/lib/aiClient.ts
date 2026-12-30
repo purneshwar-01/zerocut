@@ -88,18 +88,95 @@ const CHUNK_TIMEOUT_MS = 25_000;
 const ANALYZE_TIMEOUT_MS = 45_000;
 const BROLL_TIMEOUT_MS = 8_000;
 
+export interface AuthSessionDeps {
+  getSession: () => Promise<{ access_token?: string | null; expires_at?: number | null } | null>;
+  refreshSession: () => Promise<string | null>;
+  nowSec?: () => number;
+  fetchImpl?: typeof fetch;
+}
+
+function defaultAuthDeps(): AuthSessionDeps {
+  return {
+    getSession: async () => {
+      const sb = getSupabase();
+      if (!sb) return null;
+      const { data } = await sb.auth.getSession();
+      return data.session ?? null;
+    },
+    refreshSession: async () => {
+      const sb = getSupabase();
+      if (!sb) return null;
+      const { data, error } = await sb.auth.refreshSession();
+      if (error || !data.session?.access_token) return null;
+      return data.session.access_token;
+    },
+  };
+}
+
+/** Proactively validate Supabase JWT and refresh if missing or expiring within minTtlSec. */
+export async function ensureFreshAccessToken(
+  minTtlSec = 120,
+  deps?: AuthSessionDeps
+): Promise<string | null> {
+  const d = deps ?? defaultAuthDeps();
+  const nowSec = d.nowSec ? d.nowSec() : Math.floor(Date.now() / 1000);
+  try {
+    const session = await d.getSession();
+    const token = session?.access_token ?? null;
+    const expiresAt = typeof session?.expires_at === "number" ? session.expires_at : null;
+    if (!token || (expiresAt !== null && expiresAt - nowSec <= minTtlSec)) {
+      return await d.refreshSession();
+    }
+    return token;
+  } catch {
+    try {
+      return await d.refreshSession();
+    } catch {
+      return null;
+    }
+  }
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs: number
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetchImpl(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Execute an authenticated request; on HTTP 401, call refreshSession() ONCE and
+ * retry with the refreshed Bearer token before surfacing the 401 response.
+ */
+export async function fetchWithAuthRetry(
+  url: string,
+  buildInit: (token: string) => RequestInit,
+  timeoutMs: number,
+  initialToken: string,
+  deps?: AuthSessionDeps
+): Promise<{ res: Response; token: string }> {
+  const d = deps ?? defaultAuthDeps();
+  const fetchFn = d.fetchImpl ?? fetch;
+  let token = initialToken;
+  let res = await fetchWithTimeout(url, buildInit(token), timeoutMs, fetchFn);
+  if (res.status !== 401) {
+    return { res, token };
+  }
+  const refreshed = await d.refreshSession().catch(() => null);
+  if (!refreshed) {
+    return { res, token };
+  }
+  token = refreshed;
+  res = await fetchWithTimeout(url, buildInit(token), timeoutMs, fetchFn);
+  return { res, token };
 }
 
 export async function transcribeAudioChunk(
@@ -112,12 +189,10 @@ export async function transcribeAudioChunk(
     throw new AIAnalyzeError("not_configured", "AI API URL is not configured yet.", 0);
   }
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${accessToken}`,
-  };
   const byok = readByokKeys();
+  const extraHeaders: Record<string, string> = {};
   if (hasActiveByok(byok)) {
-    headers["X-User-Groq-Key"] = byok.groqKey;
+    extraHeaders["X-User-Groq-Key"] = byok.groqKey;
   }
 
   const buildForm = () => {
@@ -136,19 +211,23 @@ export async function transcribeAudioChunk(
     return form;
   };
 
+  let activeToken = accessToken;
   let lastErr: AIAnalyzeError | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     let res: Response;
     try {
-      res = await fetchWithTimeout(
+      const outcome = await fetchWithAuthRetry(
         `${base}/api/transcribe-chunk`,
-        {
+        (tok) => ({
           method: "POST",
-          headers,
+          headers: { Authorization: `Bearer ${tok}`, ...extraHeaders },
           body: buildForm(),
-        },
-        CHUNK_TIMEOUT_MS
+        }),
+        CHUNK_TIMEOUT_MS,
+        activeToken
       );
+      res = outcome.res;
+      activeToken = outcome.token;
     } catch (err) {
       const isTimeout = err instanceof Error && err.name === "AbortError";
       lastErr = new AIAnalyzeError(
@@ -265,30 +344,30 @@ export async function requestAIAnalyze(
     form.append("contactSheetBase64", options.contactSheetBase64);
   }
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${accessToken}`,
-  };
+  const extraHeaders: Record<string, string> = {};
 
   // Optional BYOK headers — sent strictly when explicitly enabled in Advanced Settings.
   const byok = readByokKeys();
   if (hasActiveByok(byok)) {
-    headers["X-User-Groq-Key"] = byok.groqKey;
+    extraHeaders["X-User-Groq-Key"] = byok.groqKey;
     if (byok.geminiKey) {
-      headers["X-User-Gemini-Key"] = byok.geminiKey;
+      extraHeaders["X-User-Gemini-Key"] = byok.geminiKey;
     }
   }
 
   let res: Response;
   try {
-    res = await fetchWithTimeout(
+    const outcome = await fetchWithAuthRetry(
       `${base}/api/ai/analyze`,
-      {
+      (tok) => ({
         method: "POST",
-        headers,
+        headers: { Authorization: `Bearer ${tok}`, ...extraHeaders },
         body: form,
-      },
-      ANALYZE_TIMEOUT_MS
+      }),
+      ANALYZE_TIMEOUT_MS,
+      accessToken
     );
+    res = outcome.res;
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === "AbortError";
     throw new AIAnalyzeError(
@@ -399,8 +478,7 @@ export async function searchBrollStock(
     return { configured: true, items: [] };
   }
 
-  const sb = getSupabase();
-  const token = sb ? (await sb.auth.getSession()).data.session?.access_token ?? null : null;
+  const token = await ensureFreshAccessToken(120);
   if (!token) {
     throw new AIAnalyzeError("unauthorized", "Sign in with Google to search stock B-roll.", 401);
   }
@@ -410,11 +488,13 @@ export async function searchBrollStock(
 
   let res: Response;
   try {
-    res = await fetchWithTimeout(
+    const outcome = await fetchWithAuthRetry(
       url,
-      { headers: { Authorization: `Bearer ${token}` } },
-      BROLL_TIMEOUT_MS
+      (tok) => ({ headers: { Authorization: `Bearer ${tok}` } }),
+      BROLL_TIMEOUT_MS,
+      token
     );
+    res = outcome.res;
   } catch {
     throw new AIAnalyzeError("network_error", "Could not reach the B-roll search service.", 0);
   }

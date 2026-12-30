@@ -3,6 +3,8 @@
    needed to fit longer clips) and strictly caps payload at 15 MB so the full
    video is NEVER uploaded to any server. */
 
+import { getOrExtractFastAudio16kMono } from "./fastAudioExtract";
+
 export const MAX_AUDIO_PAYLOAD_BYTES = 15 * 1024 * 1024; // 15 MB strict cap
 export const TARGET_SAMPLE_RATE = 16000;
 
@@ -31,59 +33,30 @@ export function getFileFingerprint(file: Pick<File, "name" | "size" | "lastModif
   return `${file.name}::${file.size}::${file.lastModified}`;
 }
 
-/**
- * Decode a local video/audio file and extract a compact 16 kHz mono WAV blob
- * strictly <= 15 MB. Throws AudioExtractError with a clear user message if
- * oversized or undecodable.
- */
-export async function extractAudioForAI(
-  file: File,
-  onProgress?: (pct: number, stage: string) => void
-): Promise<ExtractedAudio> {
-  const fingerprint = getFileFingerprint(file);
-  onProgress?.(10, "Reading local audio track…");
-
-  const AC: typeof AudioContext =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const ctx = new AC();
-  let decoded: AudioBuffer;
-  try {
-    const raw = await file.arrayBuffer();
-    decoded = await ctx.decodeAudioData(raw);
-  } catch {
-    throw new AudioExtractError(
-      "decode_failed",
-      "Could not decode audio from this video. Try an MP4, MOV, or WebM with an audio track."
-    );
-  } finally {
-    void ctx.close();
-  }
-
-  if (!decoded.duration || decoded.duration <= 0.1 || decoded.numberOfChannels === 0) {
+/** Build a compact 16 kHz mono WAV blob (<= 15 MB) straight from cached PCM. */
+export function buildWavBlobFromPcm16k(
+  samples: Float32Array,
+  durationSec: number,
+  fileName: string,
+  fingerprint = ""
+): ExtractedAudio {
+  if (!durationSec || durationSec <= 0.1 || samples.length === 0) {
     throw new AudioExtractError(
       "no_audio",
       "This clip has no usable audio track for AI transcription."
     );
   }
 
-  onProgress?.(45, "Resampling to 16 kHz mono…");
-  const rawSamples = await resampleTo16kMono(decoded);
-  onProgress?.(68, "Balancing quiet speech & cutting rumble…");
-  const samples = preprocessNoisySpeech(rawSamples, TARGET_SAMPLE_RATE);
-
-  // Check if 16-bit PCM WAV fits under 15 MB (~7.8 min at 16 kHz mono).
+  // 16-bit PCM WAV fits under 15 MB up to ~7.8 min at 16 kHz mono.
   const wav16Size = 44 + samples.length * 2;
   if (wav16Size <= MAX_AUDIO_PAYLOAD_BYTES) {
-    onProgress?.(85, "Packaging compact audio…");
     const wav = encodeWav16kMono16Bit(samples, TARGET_SAMPLE_RATE);
     const blob = new Blob([wav], { type: "audio/wav" });
-    onProgress?.(100, "Audio ready");
     return {
       blob,
       mimeType: "audio/wav",
-      fileName: `${stripExt(file.name)}_16k.wav`,
-      durationSec: decoded.duration,
+      fileName: `${stripExt(fileName)}_16k.wav`,
+      durationSec,
       sampleRate: TARGET_SAMPLE_RATE,
       sizeBytes: blob.size,
       bitDepth: 16,
@@ -91,18 +64,16 @@ export async function extractAudioForAI(
     };
   }
 
-  // Fallback for longer clips (~7.8 to ~15.6 min): 8-bit unsigned mono WAV (half the size).
+  // Fallback for longer clips (~7.8 to ~15.6 min): 8-bit unsigned mono WAV.
   const wav8Size = 44 + samples.length;
   if (wav8Size <= MAX_AUDIO_PAYLOAD_BYTES) {
-    onProgress?.(85, "Compressing longer audio to fit 15 MB…");
     const wav = encodeWav16kMono8Bit(samples, TARGET_SAMPLE_RATE);
     const blob = new Blob([wav], { type: "audio/wav" });
-    onProgress?.(100, "Audio ready");
     return {
       blob,
       mimeType: "audio/wav",
-      fileName: `${stripExt(file.name)}_16k_compact.wav`,
-      durationSec: decoded.duration,
+      fileName: `${stripExt(fileName)}_16k_compact.wav`,
+      durationSec,
       sampleRate: TARGET_SAMPLE_RATE,
       sizeBytes: blob.size,
       bitDepth: 8,
@@ -111,66 +82,30 @@ export async function extractAudioForAI(
   }
 
   const sizeMb = (wav8Size / (1024 * 1024)).toFixed(1);
-  const mins = Math.ceil(decoded.duration / 60);
+  const mins = Math.ceil(durationSec / 60);
   throw new AudioExtractError(
     "too_large",
     `Audio is too long for AI Magic Cut (~${mins} min, ${sizeMb} MB compact — max 15 MB / ~15 min). Trim the clip first or use local silence cutting.`
   );
 }
 
-export interface AudioChunk {
-  blob: Blob;
-  fileName: string;
-  offsetSeconds: number;
-  durationSec: number;
-  index: number;
-  total: number;
-}
-
-/**
- * Decode a local video/audio file into sequential 120-second 16 kHz mono 16-bit WAV chunks
- * (~3.84 MB each, strictly under /api/transcribe-chunk's 6 MB limit) for long videos.
- */
-export async function extractAudioChunksForAI(
-  file: File,
-  chunkSeconds = 120,
-  onProgress?: (pct: number, stage: string) => void
-): Promise<{ chunks: AudioChunk[]; durationSec: number; fingerprint: string }> {
-  const fingerprint = getFileFingerprint(file);
-  onProgress?.(10, "Decoding audio for chunked transcription…");
-
-  const AC: typeof AudioContext =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const ctx = new AC();
-  let decoded: AudioBuffer;
-  try {
-    const raw = await file.arrayBuffer();
-    decoded = await ctx.decodeAudioData(raw);
-  } catch {
-    throw new AudioExtractError(
-      "decode_failed",
-      "Could not decode audio from this video. Try an MP4, MOV, or WebM with an audio track."
-    );
-  } finally {
-    void ctx.close();
-  }
-
-  if (!decoded.duration || decoded.duration <= 0.1 || decoded.numberOfChannels === 0) {
+/** Slice a cached 16 kHz mono Float32Array into WAV chunks in <200ms (zero re-decode). */
+export function buildWavChunksFromPcm16k(
+  samples: Float32Array,
+  durationSec: number,
+  fileName: string,
+  chunkSeconds = 120
+): AudioChunk[] {
+  if (!durationSec || durationSec <= 0.1 || samples.length === 0) {
     throw new AudioExtractError(
       "no_audio",
       "This clip has no usable audio track for AI transcription."
     );
   }
-
-  onProgress?.(40, "Resampling to 16 kHz mono…");
-  const rawSamples = await resampleTo16kMono(decoded);
-  onProgress?.(65, "Balancing quiet speech & cutting rumble…");
-  const samples = preprocessNoisySpeech(rawSamples, TARGET_SAMPLE_RATE);
   const safeChunkSec = Math.max(30, Math.min(150, chunkSeconds));
   const chunkLen = Math.round(safeChunkSec * TARGET_SAMPLE_RATE);
   const total = Math.max(1, Math.ceil(samples.length / chunkLen));
-  const baseName = stripExt(file.name);
+  const baseName = stripExt(fileName);
   const chunks: AudioChunk[] = [];
 
   for (let i = 0; i < total; i++) {
@@ -189,36 +124,72 @@ export async function extractAudioChunksForAI(
       total,
     });
   }
-
-  onProgress?.(100, "Audio chunks ready");
-  return { chunks, durationSec: decoded.duration, fingerprint };
+  return chunks;
 }
 
-/** High-quality anti-aliased mono resampling to 16 kHz via OfflineAudioContext. */
-async function resampleTo16kMono(buffer: AudioBuffer): Promise<Float32Array> {
-  const targetLen = Math.max(1, Math.ceil(buffer.duration * TARGET_SAMPLE_RATE));
-  if (typeof OfflineAudioContext !== "undefined") {
-    const offline = new OfflineAudioContext(1, targetLen, TARGET_SAMPLE_RATE);
-    const src = offline.createBufferSource();
-    src.buffer = buffer;
-    src.connect(offline.destination);
-    src.start(0);
-    const rendered = await offline.startRendering();
-    return rendered.getChannelData(0);
+/**
+ * Reuse the single-pass cached 16 kHz mono PCM (WebCodecs demux fast path) and
+ * package a compact WAV blob strictly <= 15 MB. Throws AudioExtractError if
+ * oversized or undecodable.
+ */
+export async function extractAudioForAI(
+  file: File,
+  onProgress?: (pct: number, stage: string) => void
+): Promise<ExtractedAudio> {
+  const fingerprint = getFileFingerprint(file);
+  onProgress?.(15, "Extracting 16 kHz audio…");
+
+  let fast;
+  try {
+    fast = await getOrExtractFastAudio16kMono(file);
+  } catch {
+    throw new AudioExtractError(
+      "decode_failed",
+      "Could not decode audio from this video. Try an MP4, MOV, or WebM with an audio track."
+    );
   }
-  // Fallback linear mixdown & resample
-  const out = new Float32Array(targetLen);
-  const chans = buffer.numberOfChannels;
-  const ratio = buffer.sampleRate / TARGET_SAMPLE_RATE;
-  const data: Float32Array[] = [];
-  for (let c = 0; c < chans; c++) data.push(buffer.getChannelData(c));
-  for (let i = 0; i < targetLen; i++) {
-    const idx = Math.min(buffer.length - 1, Math.floor(i * ratio));
-    let sum = 0;
-    for (let c = 0; c < chans; c++) sum += data[c][idx];
-    out[i] = sum / chans;
+
+  onProgress?.(85, "Packaging compact audio…");
+  const result = buildWavBlobFromPcm16k(fast.pcm, fast.durationSec, file.name, fingerprint);
+  onProgress?.(100, "Audio ready");
+  return result;
+}
+
+export interface AudioChunk {
+  blob: Blob;
+  fileName: string;
+  offsetSeconds: number;
+  durationSec: number;
+  index: number;
+  total: number;
+}
+
+/**
+ * Reuse the single-pass cached 16 kHz mono PCM and slice into 120-second 16-bit
+ * WAV chunks (~3.84 MB each, under /api/transcribe-chunk's 6 MB limit).
+ */
+export async function extractAudioChunksForAI(
+  file: File,
+  chunkSeconds = 120,
+  onProgress?: (pct: number, stage: string) => void
+): Promise<{ chunks: AudioChunk[]; durationSec: number; fingerprint: string }> {
+  const fingerprint = getFileFingerprint(file);
+  onProgress?.(15, "Preparing audio chunks…");
+
+  let fast;
+  try {
+    fast = await getOrExtractFastAudio16kMono(file);
+  } catch {
+    throw new AudioExtractError(
+      "decode_failed",
+      "Could not decode audio from this video. Try an MP4, MOV, or WebM with an audio track."
+    );
   }
-  return out;
+
+  onProgress?.(80, "Slicing 16 kHz WAV chunks…");
+  const chunks = buildWavChunksFromPcm16k(fast.pcm, fast.durationSec, file.name, chunkSeconds);
+  onProgress?.(100, "Audio chunks ready");
+  return { chunks, durationSec: fast.durationSec, fingerprint };
 }
 
 /**

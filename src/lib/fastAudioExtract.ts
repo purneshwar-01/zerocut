@@ -17,6 +17,52 @@ export interface FastAudioResult {
   elapsedMs: number;
 }
 
+/* Single-entry in-memory PCM cache + in-flight dedup so telemetry and STT
+   chunk slicing never decode the same file twice. */
+let cachedKey: string | null = null;
+let cachedResult: FastAudioResult | null = null;
+let inflightKey: string | null = null;
+let inflightPromise: Promise<FastAudioResult> | null = null;
+
+function fileCacheKey(file: Pick<File, "name" | "size" | "lastModified">): string {
+  return `${file.name}::${file.size}::${file.lastModified}`;
+}
+
+export function clearFastAudioCache(): void {
+  cachedKey = null;
+  cachedResult = null;
+  inflightKey = null;
+  inflightPromise = null;
+}
+
+export async function getOrExtractFastAudio16kMono(
+  file: File,
+  extractor: (f: File) => Promise<FastAudioResult> = extractFastAudio16kMono
+): Promise<FastAudioResult> {
+  const key = fileCacheKey(file);
+  if (cachedKey === key && cachedResult) {
+    return cachedResult;
+  }
+  if (inflightKey === key && inflightPromise) {
+    return inflightPromise;
+  }
+  const promise = extractor(file)
+    .then((res) => {
+      cachedKey = key;
+      cachedResult = res;
+      return res;
+    })
+    .finally(() => {
+      if (inflightKey === key) {
+        inflightKey = null;
+        inflightPromise = null;
+      }
+    });
+  inflightKey = key;
+  inflightPromise = promise;
+  return promise;
+}
+
 interface Mp4Box {
   type: string;
   start: number;

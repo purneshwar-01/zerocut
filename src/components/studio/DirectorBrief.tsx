@@ -49,7 +49,7 @@ export default function DirectorBrief() {
     changeVideoToUpload,
     openUpgrade,
   } = useStudio();
-  const { plan } = useAuth();
+  const { plan, signInWithGoogle } = useAuth();
   const byokActive = hasActiveByok();
 
   const { directorConfig, telemetry, telemetryLoading, directorProgress } = s;
@@ -283,6 +283,15 @@ export default function DirectorBrief() {
                 >
                   Open in Manual Studio
                 </button>
+                {/session|sign in|expired|unauthoriz/i.test(directorProgress.error ?? "") && (
+                  <button
+                    type="button"
+                    onClick={() => void signInWithGoogle("/studio")}
+                    className="rounded-xl px-4 py-2 text-xs font-bold bg-cream text-ink border-2 border-ink hover:bg-accent transition-colors"
+                  >
+                    Sign in again
+                  </button>
+                )}
               </div>
             </div>
           )}

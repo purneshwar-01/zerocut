@@ -57,7 +57,7 @@ import { ensureDevanagariFont } from "@/lib/overlayRenderer";
 import { AudioExtractError, extractAudioChunksForAI, extractAudioForAI, getFileFingerprint } from "@/lib/audioExtract";
 import { computeTranscriptCacheKey, getCachedTranscript, saveCachedTranscript } from "@/lib/transcriptCache";
 import { extractVideoTelemetry, type VideoTelemetryResult } from "@/lib/videoTelemetry";
-import { AIAnalyzeError, getProxiedBrollUrl, requestAIAnalyze, searchBrollStock, transcribeAudioChunk } from "@/lib/aiClient";
+import { AIAnalyzeError, ensureFreshAccessToken, getProxiedBrollUrl, requestAIAnalyze, searchBrollStock, transcribeAudioChunk } from "@/lib/aiClient";
 import { resolveRealBrollSlots } from "@/lib/realBroll";
 import { isNativeAndroid } from "@/lib/nativeBridge";
 import { hasActiveByok } from "@/lib/byok";
@@ -930,7 +930,7 @@ export default function StudioApp() {
       }
     }
 
-    const token = await getAccessToken();
+    const token = await ensureFreshAccessToken(120);
     if (!token) {
       showToast("Session expired — please sign in with Google again");
       return;
@@ -2393,6 +2393,32 @@ export default function StudioApp() {
       },
     }));
 
+    // 0s Auth Check: validate/refresh Supabase session BEFORE telemetry or audio decode!
+    const fingerprint = getFileFingerprint(file);
+    const earlyCached = await getAICache(s.projectId, fingerprint).catch(() => null);
+    let freshToken: string | null = null;
+    if (!earlyCached) {
+      const byokActiveEarly = hasActiveByok();
+      if (!user && !byokActiveEarly) {
+        setStep(0, { status: "error", detail: "Sign-in required" }, "Please sign in with Google to run AI Auto-Edit.");
+        pushFeed("Please sign in with Google to run AI Auto-Edit.", "warn");
+        return;
+      }
+      if (!byokActiveEarly && !isLifetime && plan !== null && (plan.credits ?? 0) <= 0) {
+        openUpgrade("You have used all available credits. Upgrade to continue.");
+        setStep(0, { status: "error", detail: "0 credits remaining" }, "You have used all available credits. Upgrade to continue.");
+        return;
+      }
+      setSubStatus("Checking session…");
+      freshToken = await ensureFreshAccessToken(120);
+      if (!freshToken && !byokActiveEarly) {
+        const msg = "Your session expired. Please sign in again.";
+        setStep(0, { status: "error", detail: "Session expired" }, msg);
+        pushFeed(msg, "warn");
+        return;
+      }
+    }
+
     // Step 1: Reuse cached or in-flight local telemetry (no double extraction)
     let tel: VideoTelemetryResult | null = s.telemetry;
     if (!tel && telemetryPromiseRef.current) {
@@ -2424,10 +2450,9 @@ export default function StudioApp() {
         })()
       : Promise.resolve(null);
 
-    // Step 2: Transcribe speech (cache check -> parallel 120s chunks (limit 3) + strict timeouts)
+    // Step 2: Transcribe speech (cache check -> parallel 120s chunks (limit 2) + strict timeouts)
     setStep(1, { status: "active", detail: "Preparing compact 16kHz audio…" });
     setSubStatus("Decoding 16kHz mono audio…");
-    const fingerprint = getFileFingerprint(file);
 
     let blueprint: AIBlueprint;
     let transcriptSegs: TranscriptSegment[];
@@ -2437,7 +2462,7 @@ export default function StudioApp() {
     let usedByok = false;
 
     try {
-      const cached = await getAICache(s.projectId, fingerprint).catch(() => null);
+      const cached = earlyCached;
       if (cached) {
         blueprint = cached.blueprint;
         transcriptSegs = cached.transcript;
@@ -2446,21 +2471,9 @@ export default function StudioApp() {
         fromCache = true;
         pushFeed(`Loaded cached AI blueprint (${words.length} words)`, "done");
       } else {
-        const byokActive = hasActiveByok();
-        if (!user && !byokActive) {
-          throw new Error("Please sign in with Google to run AI Auto-Edit.");
-        }
-        if (!byokActive && !isLifetime && plan !== null && (plan.credits ?? 0) <= 0) {
-          openUpgrade("You have used all available credits. Upgrade to continue.");
-          throw new AIAnalyzeError(
-            "insufficient_credits",
-            "You have used all available credits. Upgrade to continue.",
-            402
-          );
-        }
-        const token = await getAccessToken();
+        const token = freshToken || (await ensureFreshAccessToken(120));
         if (!token) {
-          throw new Error("Your session expired. Please sign in with Google again.");
+          throw new Error("Your session expired. Please sign in again.");
         }
 
         const videoAspect = await probeVideoAspect(file);
@@ -2521,11 +2534,11 @@ export default function StudioApp() {
             });
             pushFeed(`Audio decoded · 16kHz mono · ${chunks.length} chunk${chunks.length === 1 ? "" : "s"} ready`, "info");
 
-            // Run STT chunks concurrently with max concurrency 3 (fast, zero hanging)
+            // Run STT chunks concurrently with max concurrency 2 (fast, RPM-safe)
             const chunkResults: Array<{ text: string; language?: string; words: AIWordTimestamp[] }> = new Array(chunks.length);
             let completed = 0;
             let nextIdx = 0;
-            const workerCount = Math.min(3, chunks.length);
+            const workerCount = Math.min(2, chunks.length);
             setSubStatus(`Transcribing ${chunks.length} chunks in parallel (×${workerCount})…`);
 
             const runWorker = async () => {

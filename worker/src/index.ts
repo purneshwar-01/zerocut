@@ -16,6 +16,7 @@ import { z } from "zod";
 interface Bindings {
   SUPABASE_URL?: string;
   SUPABASE_ANON_KEY?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   SUPABASE_JWT_SECRET?: string;
   ALLOWED_ORIGIN?: string;
@@ -427,9 +428,65 @@ app.get("/api/health", (c) => {
 });
 
 /* ---------- Supabase bearer auth middleware ---------- */
+export async function verifySupabaseUserJwt(
+  env: Pick<Bindings, "SUPABASE_URL" | "SUPABASE_SERVICE_ROLE_KEY" | "SUPABASE_PUBLISHABLE_KEY" | "SUPABASE_ANON_KEY">,
+  token: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<
+  | { ok: true; user: { id: string; email: string } }
+  | { ok: false; status: number; error: "unauthorized" | "auth_failed"; message: string }
+> {
+  const url = `${(env.SUPABASE_URL ?? "").replace(/\/+$/, "")}/auth/v1/user`;
+  const primaryKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_ANON_KEY || "";
+  const fallbackKey = env.SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_ANON_KEY || "";
+  const candidateKeys = [primaryKey];
+  if (fallbackKey && fallbackKey !== primaryKey && primaryKey.startsWith("sb_")) {
+    candidateKeys.push(fallbackKey);
+  }
+
+  try {
+    let lastStatus = 401;
+    for (let i = 0; i < candidateKeys.length; i++) {
+      const apikey = candidateKeys[i];
+      const res = await fetchImpl(url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          apikey,
+        },
+      });
+      lastStatus = res.status;
+      if (res.ok) {
+        const user = (await res.json()) as { id?: string; email?: string };
+        if (!user.id) {
+          return { ok: false, status: 401, error: "unauthorized", message: "No user id in token" };
+        }
+        return { ok: true, user: { id: user.id, email: user.email ?? "" } };
+      }
+      if ((res.status === 401 || res.status === 403) && i + 1 < candidateKeys.length) {
+        console.warn(
+          JSON.stringify({
+            event: "auth_apikey_fallback",
+            status: res.status,
+            fromPrefix: apikey.startsWith("sb_secret_") ? "sb_secret" : "sb_other",
+          })
+        );
+        continue;
+      }
+      break;
+    }
+    return {
+      ok: false,
+      status: 401,
+      error: "unauthorized",
+      message: `Token rejected by Supabase (HTTP ${lastStatus})`,
+    };
+  } catch {
+    return { ok: false, status: 401, error: "auth_failed", message: "Authentication failed" };
+  }
+}
+
 const auth: MiddlewareHandler<Env> = async (c, next) => {
-  const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_ANON_KEY } = c.env;
-  if (!SUPABASE_URL) {
+  if (!c.env.SUPABASE_URL) {
     return c.json({ ok: false, error: "not_configured", message: "Supabase env vars missing" }, 503);
   }
   const header = c.req.header("Authorization") ?? "";
@@ -440,26 +497,13 @@ const auth: MiddlewareHandler<Env> = async (c, next) => {
   if (!token) {
     return c.json({ ok: false, error: "unauthorized", message: "Invalid token" }, 401);
   }
-  try {
-    const res = await fetch(`${SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/user`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        apikey: SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY || "",
-      },
-    });
-    if (!res.ok) {
-      return c.json({ ok: false, error: "unauthorized", message: "Token rejected by Supabase" }, 401);
-    }
-    const user = (await res.json()) as { id?: string; email?: string };
-    if (!user.id) {
-      return c.json({ ok: false, error: "unauthorized", message: "No user id in token" }, 401);
-    }
-    c.set("userId", user.id);
-    c.set("email", user.email ?? "");
-    await next();
-  } catch {
-    return c.json({ ok: false, error: "auth_failed", message: "Authentication failed" }, 401);
+  const verified = await verifySupabaseUserJwt(c.env, token);
+  if (!verified.ok) {
+    return c.json({ ok: false, error: verified.error, message: verified.message }, 401);
   }
+  c.set("userId", verified.user.id);
+  c.set("email", verified.user.email);
+  await next();
 };
 
 /* ---------- Supabase REST helper (service role, server-only) ---------- */

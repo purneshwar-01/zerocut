@@ -1,6 +1,8 @@
 /* Local browser-side video telemetry & 3x2 contact sheet extractor.
    100% client-side, zero new dependencies, safe cleanup & graceful fallbacks. */
 
+import { getOrExtractFastAudio16kMono } from "./fastAudioExtract";
+
 export interface TelemetryEnergyPeak {
   time: number;
   intensity: number; // normalized 0..1
@@ -33,7 +35,8 @@ const MAX_CONTACT_SHEET_BASE64_CHARS = 210_000;
 const THUMB_MAX_WIDTH = 480;
 const MOTION_W = 64;
 const MOTION_H = 36;
-const SEEK_TIMEOUT_MS = 1600;
+const SEEK_TIMEOUT_MS = 1500;
+const VISUAL_TELEMETRY_MAX_MS = 5000;
 const MAX_ENERGY_PEAKS = 12;
 const MIN_PEAK_SPACING_SEC = 2.5;
 const MIN_SILENCE_GAP_SEC = 0.45;
@@ -180,153 +183,6 @@ function meanAbsDiff(a: Uint8Array, b: Uint8Array): number {
     sum += Math.abs(a[i] - b[i]);
   }
   return sum / len;
-}
-
-async function extractAudioTelemetry(file: File): Promise<{
-  duration: number;
-  energyPeaks: TelemetryEnergyPeak[];
-  silenceGaps: TelemetrySilenceGap[];
-}> {
-  const AC: typeof AudioContext | undefined =
-    window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AC) {
-    return { duration: 0, energyPeaks: [], silenceGaps: [] };
-  }
-
-  const ctx = new AC();
-  try {
-    const rawBuf = await file.arrayBuffer();
-    const audio = await ctx.decodeAudioData(rawBuf);
-    const sr = audio.sampleRate;
-    const duration = isFinite(audio.duration) ? audio.duration : 0;
-    const len = audio.length;
-    const chans = audio.numberOfChannels;
-    if (len === 0 || sr <= 0 || duration <= 0) {
-      return { duration, energyPeaks: [], silenceGaps: [] };
-    }
-
-    // Mix down to mono Float32Array
-    const mono = new Float32Array(len);
-    for (let c = 0; c < chans; c++) {
-      const ch = audio.getChannelData(c);
-      for (let i = 0; i < len; i++) mono[i] += ch[i];
-    }
-    if (chans > 1) {
-      const inv = 1 / chans;
-      for (let i = 0; i < len; i++) mono[i] *= inv;
-    }
-
-    // 1) Energy peaks over 0.5s RMS windows (top 8-12 vocal emphasis spikes, spaced >= 2.5s)
-    const peakWinSamples = Math.max(1, Math.round(sr * 0.5));
-    const nPeakWins = Math.ceil(len / peakWinSamples);
-    const peakRms = new Float32Array(nPeakWins);
-    for (let w = 0; w < nPeakWins; w++) {
-      const s = w * peakWinSamples;
-      const e = Math.min(len, s + peakWinSamples);
-      let sum = 0;
-      for (let i = s; i < e; i++) {
-        const v = mono[i];
-        sum += v * v;
-      }
-      peakRms[w] = Math.sqrt(sum / Math.max(1, e - s));
-    }
-
-    const sortedPeakRms = Float32Array.from(peakRms).sort();
-    const refPeak = Math.max(percentile(sortedPeakRms, 0.98), 1e-6);
-
-    const candidates: TelemetryEnergyPeak[] = [];
-    for (let w = 0; w < nPeakWins; w++) {
-      const val = peakRms[w];
-      const norm = Math.min(1, val / refPeak);
-      if (norm < 0.25) continue;
-      const prev = w > 0 ? peakRms[w - 1] : 0;
-      const next = w + 1 < nPeakWins ? peakRms[w + 1] : 0;
-      // Favor local emphasis peaks, or strong plateau windows
-      if (val >= prev * 0.95 && val >= next * 0.95) {
-        candidates.push({
-          time: round2(Math.min(duration, (w + 0.5) * 0.5)),
-          intensity: round2(norm),
-        });
-      }
-    }
-
-    candidates.sort((a, b) => b.intensity - a.intensity);
-    const pickedPeaks: TelemetryEnergyPeak[] = [];
-    for (const cand of candidates) {
-      if (pickedPeaks.length >= MAX_ENERGY_PEAKS) break;
-      const tooClose = pickedPeaks.some((p) => Math.abs(p.time - cand.time) < MIN_PEAK_SPACING_SEC);
-      if (!tooClose) pickedPeaks.push(cand);
-    }
-    pickedPeaks.sort((a, b) => a.time - b.time);
-
-    // 2) Silence gaps over 50ms speech-band RMS windows (>= 0.45s below rolling noise floor)
-    // Light 1st-order 150 Hz high-pass suppresses hall/AC rumble so noise-floor stays accurate.
-    const silWinSec = 0.05;
-    const silWinSamples = Math.max(1, Math.round(sr * silWinSec));
-    const nSilWins = Math.ceil(len / silWinSamples);
-    const silRms = new Float32Array(nSilWins);
-    const hpRc = 1 / (2 * Math.PI * 150);
-    const hpAlpha = hpRc / (hpRc + 1 / sr);
-    let hpPrevX = mono[0] ?? 0;
-    let hpPrevY = 0;
-    for (let w = 0; w < nSilWins; w++) {
-      const s = w * silWinSamples;
-      const e = Math.min(len, s + silWinSamples);
-      let sum = 0;
-      for (let i = s; i < e; i++) {
-        const x = mono[i];
-        const y = hpAlpha * (hpPrevY + x - hpPrevX);
-        hpPrevX = x;
-        hpPrevY = y;
-        sum += y * y;
-      }
-      silRms[w] = Math.sqrt(sum / Math.max(1, e - s));
-    }
-
-    const sortedSilRms = Float32Array.from(silRms).sort();
-    const p90 = percentile(sortedSilRms, 0.9);
-    // Rolling 10th-percentile noise floor (±12s) computed on 1s blocks for O(n) speed
-    const blockWins = Math.max(1, Math.round(1 / silWinSec));
-    const nBlocks = Math.ceil(nSilWins / blockWins);
-    const localP10 = new Float32Array(nBlocks);
-    for (let b = 0; b < nBlocks; b++) {
-      const s = Math.max(0, (b - 12) * blockWins);
-      const e = Math.min(nSilWins, (b + 13) * blockWins);
-      const slice = Float32Array.from(silRms.subarray(s, e)).sort();
-      localP10[b] = percentile(slice, 0.1);
-    }
-
-    const silenceGaps: TelemetrySilenceGap[] = [];
-    let gapStart: number | null = null;
-    for (let w = 0; w < nSilWins; w++) {
-      const blockFloor = localP10[Math.min(nBlocks - 1, Math.floor(w / blockWins))];
-      const silenceThreshold = Math.max(0.006, blockFloor * 1.45, p90 * 0.1);
-      const quiet = silRms[w] < silenceThreshold;
-      if (quiet && gapStart === null) {
-        gapStart = w * silWinSec;
-      } else if (!quiet && gapStart !== null) {
-        const gapEnd = w * silWinSec;
-        if (gapEnd - gapStart >= MIN_SILENCE_GAP_SEC) {
-          silenceGaps.push({ start: round2(gapStart), end: round2(Math.min(duration, gapEnd)) });
-        }
-        gapStart = null;
-      }
-    }
-    if (gapStart !== null) {
-      const gapEnd = duration;
-      if (gapEnd - gapStart >= MIN_SILENCE_GAP_SEC) {
-        silenceGaps.push({ start: round2(gapStart), end: round2(gapEnd) });
-      }
-    }
-
-    return {
-      duration: round2(duration),
-      energyPeaks: pickedPeaks,
-      silenceGaps: silenceGaps.slice(0, MAX_SILENCE_GAPS),
-    };
-  } finally {
-    void ctx.close().catch(() => undefined);
-  }
 }
 
 async function extractVisualTelemetry(
@@ -529,19 +385,35 @@ export async function extractVideoTelemetry(
   const onProgress = options?.onProgress;
 
   onProgress?.("Reading audio energy & visual frames…");
-  const [visualResult, audioResult] = await Promise.all([
-    extractVisualTelemetry(file, onProgress).catch(() => ({
+  const emptyVisual = {
+    duration: 0,
+    thumbnailDataUrl: "",
+    contactSheetBase64: "",
+    motionResets: [] as number[],
+  };
+  let visualTimer: ReturnType<typeof setTimeout> | null = null;
+  const visualWithTimeout = Promise.race([
+    extractVisualTelemetry(file, onProgress).catch(() => emptyVisual),
+    new Promise<typeof emptyVisual>((resolve) => {
+      visualTimer = setTimeout(() => resolve(emptyVisual), VISUAL_TELEMETRY_MAX_MS);
+    }),
+  ]).finally(() => {
+    if (visualTimer) clearTimeout(visualTimer);
+  });
+
+  // Single-pass cached 16 kHz PCM — reuses the exact same decode as STT chunk slicing!
+  const fastAudioPromise = getOrExtractFastAudio16kMono(file)
+    .then((fast) => computeTelemetryFromPcm16k(fast.pcm, fast.durationSec, 16000))
+    .catch(() => ({
       duration: 0,
       thumbnailDataUrl: "",
       contactSheetBase64: "",
-      motionResets: [] as number[],
-    })),
-    extractAudioTelemetry(file).catch(() => ({
-      duration: 0,
       energyPeaks: [] as TelemetryEnergyPeak[],
       silenceGaps: [] as TelemetrySilenceGap[],
-    })),
-  ]);
+      motionResets: [] as number[],
+    }));
+
+  const [visualResult, audioResult] = await Promise.all([visualWithTimeout, fastAudioPromise]);
 
   // Prefer real <video> element duration so padded AAC tracks never stretch timeline into a black tail
   const duration = round2(
