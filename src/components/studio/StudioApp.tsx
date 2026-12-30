@@ -2498,7 +2498,7 @@ export default function StudioApp() {
             useChunked = true;
           } else {
             pushFeed(`Audio decoded · 16kHz mono (${(extracted.sizeBytes / 1024 / 1024).toFixed(1)} MB)`, "info");
-            setStep(1, { status: "active", detail: "Sending audio & storyboard to AI Director…" });
+            setStep(1, { status: "active", detail: "Sending audio to AI Director…" });
             setSubStatus("Transcribing speech & directing blueprint…");
             result = await requestAIAnalyze(extracted, token, undefined, {
               captionLanguage: cfg.captionLanguage,
@@ -2506,7 +2506,6 @@ export default function StudioApp() {
               archetypeHint: s.detectedArchetype ?? "auto",
               videoAspect,
               telemetry: telemetryPayload,
-              contactSheetBase64: tel?.contactSheetBase64 || undefined,
             });
           }
         }
@@ -2601,7 +2600,7 @@ export default function StudioApp() {
 
           setStep(1, { status: "active", detail: "Directing full edit blueprint…" });
           setSubStatus("Composing cuts, motion graphics, B-Roll & effects…");
-          pushFeed(`Sending ${precomputed.words.length} words + storyboard to AI Director…`, "accent");
+          pushFeed(`Sending ${precomputed.words.length} words to AI Director…`, "accent");
           result = await requestAIAnalyze(null, token, undefined, {
             captionLanguage: cfg.captionLanguage,
             vibe: cfg.vibe,
@@ -2609,7 +2608,6 @@ export default function StudioApp() {
             durationSec: txDurationSec,
             precomputedTranscript: precomputed,
             telemetry: telemetryPayload,
-            contactSheetBase64: tel?.contactSheetBase64 || undefined,
           });
         }
 

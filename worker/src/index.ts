@@ -48,6 +48,7 @@ interface Bindings {
 interface Variables {
   userId: string;
   email: string;
+  authMs?: number;
 }
 
 type Env = { Bindings: Bindings; Variables: Variables };
@@ -71,7 +72,11 @@ const IP_ANALYZE_HOURLY_MAX = 16;
 const RATE_LIMIT_MAX_KEYS = 10_000;
 const STT_TIMEOUT_MS = 18_000;
 const LLM_TIMEOUT_MS = 8_000;
-const ANALYZE_DEADLINE_MS = 24_000;
+const ANALYZE_DEADLINE_MS = 20_000;
+const OUTER_ANALYZE_CAP_MS = 22_000;
+const SUPABASE_TIMEOUT_MS = 5_000;
+const CF_AI_TIMEOUT_MS = 6_000;
+const PROBE_TIMEOUT_MS = 5_000;
 const BROLL_TIMEOUT_MS = 8_000;
 
 export interface ProviderAttemptLog {
@@ -422,8 +427,233 @@ app.onError((err, c) => {
   return c.json({ ok: false, error: "internal_error", message: "Unexpected server error" }, 500);
 });
 
+interface ProbeResult {
+  ok: boolean;
+  status: number | string;
+  ms: number;
+  errorCode: string | null;
+  availableModels?: string[];
+}
+
+async function runSingleProbe(fn: () => Promise<{ ok: boolean; status: number | string; errorCode?: string | null; availableModels?: string[] }>): Promise<ProbeResult> {
+  const t0 = Date.now();
+  try {
+    const r = await fn();
+    return {
+      ok: r.ok,
+      status: r.status,
+      ms: Date.now() - t0,
+      errorCode: r.errorCode ?? null,
+      ...(r.availableModels ? { availableModels: r.availableModels } : {}),
+    };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "error";
+    const isTimeout = /timeout|abort/i.test(msg);
+    return {
+      ok: false,
+      status: isTimeout ? "timeout" : "error",
+      ms: Date.now() - t0,
+      errorCode: isTimeout ? "TIMEOUT" : safeErrorSnippet(msg).slice(0, 80),
+    };
+  }
+}
+
+async function probeAllProviders(env: Bindings): Promise<Record<string, ProbeResult>> {
+  const groqKey = getKeyPool(env.GROQ_API_KEY, env.GROQ_API_KEYS)[0] ?? "";
+  const geminiKey = getKeyPool(env.GEMINI_API_KEY, env.GEMINI_API_KEYS)[0] ?? "";
+  const orKey = getKeyPool(env.OPENROUTER_API_KEY, env.OPENROUTER_API_KEYS)[0] ?? "";
+  const pexelsKey = getKeyPool(env.PEXELS_API_KEY, env.PEXELS_API_KEYS)[0] ?? "";
+  const pixabayKey = getKeyPool(env.PIXABAY_API_KEY, env.PIXABAY_API_KEYS)[0] ?? "";
+  const sbKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_ANON_KEY || "";
+
+  const entries = await Promise.all([
+    (async () => {
+      if (!groqKey) return ["groq", { ok: false, status: "unconfigured", ms: 0, errorCode: "MISSING_KEY" }] as const;
+      return [
+        "groq",
+        await runSingleProbe(async () => {
+          const res = await fetchWithTimeout(
+            "https://api.groq.com/openai/v1/chat/completions",
+            {
+              method: "POST",
+              headers: { Authorization: `Bearer ${groqKey}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                model: "openai/gpt-oss-120b",
+                max_completion_tokens: 16,
+                messages: [{ role: "user", content: "hi" }],
+              }),
+            },
+            PROBE_TIMEOUT_MS,
+            "probe-groq"
+          );
+          if (res.ok) return { ok: true, status: res.status, errorCode: null };
+          let availableModels: string[] | undefined;
+          if (res.status === 404) {
+            try {
+              const mr = await fetchWithTimeout(
+                "https://api.groq.com/openai/v1/models",
+                { headers: { Authorization: `Bearer ${groqKey}` } },
+                3000,
+                "probe-groq-models"
+              );
+              if (mr.ok) {
+                const md = (await mr.json()) as { data?: Array<{ id?: string }> };
+                availableModels = (md.data ?? []).map((m) => m.id ?? "").filter((id) => id && !/whisper|guard|tts|audio|embed/i.test(id)).slice(0, 12);
+              }
+            } catch { /* ignore */ }
+          }
+          return { ok: false, status: res.status, errorCode: `HTTP_${res.status}`, availableModels };
+        }),
+      ] as const;
+    })(),
+    (async () => {
+      if (!geminiKey) return ["gemini", { ok: false, status: "unconfigured", ms: 0, errorCode: "MISSING_KEY" }] as const;
+      return [
+        "gemini",
+        await runSingleProbe(async () => {
+          const res = await fetchWithTimeout(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: "hi" }] }],
+                generationConfig: { maxOutputTokens: 16 },
+              }),
+            },
+            PROBE_TIMEOUT_MS,
+            "probe-gemini"
+          );
+          if (res.ok) return { ok: true, status: res.status, errorCode: null };
+          let availableModels: string[] | undefined;
+          if (res.status === 404) {
+            try {
+              const mr = await fetchWithTimeout(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                { headers: { "x-goog-api-key": geminiKey } },
+                3000,
+                "probe-gemini-models"
+              );
+              if (mr.ok) {
+                const md = (await mr.json()) as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> };
+                availableModels = (md.models ?? [])
+                  .filter((m) => (m.supportedGenerationMethods ?? []).includes("generateContent"))
+                  .map((m) => (m.name ?? "").replace(/^models\//, ""))
+                  .filter((n) => /flash/i.test(n))
+                  .slice(0, 12);
+              }
+            } catch { /* ignore */ }
+          }
+          return { ok: false, status: res.status, errorCode: `HTTP_${res.status}`, availableModels };
+        }),
+      ] as const;
+    })(),
+    (async () => {
+      if (!orKey) return ["openrouter", { ok: false, status: "unconfigured", ms: 0, errorCode: "MISSING_KEY" }] as const;
+      return [
+        "openrouter",
+        await runSingleProbe(async () => {
+          const res = await fetchWithTimeout(
+            "https://openrouter.ai/api/v1/chat/completions",
+            {
+              method: "POST",
+              headers: { Authorization: `Bearer ${orKey}`, "Content-Type": "application/json", "X-Title": "ZeroCut" },
+              body: JSON.stringify({
+                model: "openrouter/free",
+                max_tokens: 5,
+                messages: [{ role: "user", content: "hi" }],
+              }),
+            },
+            PROBE_TIMEOUT_MS,
+            "probe-openrouter"
+          );
+          return { ok: res.ok, status: res.status, errorCode: res.ok ? null : `HTTP_${res.status}` };
+        }),
+      ] as const;
+    })(),
+    (async () => {
+      if (!env.AI) return ["cfAi", { ok: false, status: "unconfigured", ms: 0, errorCode: "MISSING_BINDING" }] as const;
+      const ai = env.AI;
+      return [
+        "cfAi",
+        await runSingleProbe(async () => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const raw = (await Promise.race([
+              ai.run("@cf/meta/llama-3.1-8b-instruct-fast", {
+                messages: [{ role: "user", content: "hi" }],
+                max_tokens: 16,
+              }),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error("timeout")), PROBE_TIMEOUT_MS);
+              }),
+            ])) as { response?: string };
+            const ok = typeof raw?.response === "string" && raw.response.length > 0;
+            return { ok, status: ok ? 200 : "empty", errorCode: ok ? null : "EMPTY_RESPONSE" };
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }),
+      ] as const;
+    })(),
+    (async () => {
+      if (!env.SUPABASE_URL || !sbKey) {
+        return ["supabase", { ok: false, status: "unconfigured", ms: 0, errorCode: "MISSING_KEY" }] as const;
+      }
+      return [
+        "supabase",
+        await runSingleProbe(async () => {
+          const headers: Record<string, string> = sbKey.startsWith("sb_")
+            ? { apikey: sbKey }
+            : { apikey: sbKey, Authorization: `Bearer ${sbKey}` };
+          const res = await fetchWithTimeout(
+            `${env.SUPABASE_URL!.replace(/\/+$/, "")}/rest/v1/`,
+            { method: "GET", headers },
+            PROBE_TIMEOUT_MS,
+            "probe-supabase"
+          );
+          // /rest/v1/ returns 200 (OpenAPI spec) or 401/403 if key rejected
+          return { ok: res.ok, status: res.status, errorCode: res.ok ? null : `HTTP_${res.status}` };
+        }),
+      ] as const;
+    })(),
+    (async () => {
+      if (!pexelsKey) return ["pexels", { ok: false, status: "unconfigured", ms: 0, errorCode: "MISSING_KEY" }] as const;
+      return [
+        "pexels",
+        await runSingleProbe(async () => {
+          const res = await fetchWithTimeout(
+            "https://api.pexels.com/videos/search?query=office&per_page=1&size=medium",
+            { headers: { Authorization: pexelsKey } },
+            PROBE_TIMEOUT_MS,
+            "probe-pexels"
+          );
+          return { ok: res.ok, status: res.status, errorCode: res.ok ? null : `HTTP_${res.status}` };
+        }),
+      ] as const;
+    })(),
+    (async () => {
+      if (!pixabayKey) return ["pixabay", { ok: false, status: "unconfigured", ms: 0, errorCode: "MISSING_KEY" }] as const;
+      return [
+        "pixabay",
+        await runSingleProbe(async () => {
+          const res = await fetchWithTimeout(
+            `https://pixabay.com/api/videos/?key=${encodeURIComponent(pixabayKey)}&q=office&per_page=3&safesearch=true`,
+            undefined,
+            PROBE_TIMEOUT_MS,
+            "probe-pixabay"
+          );
+          return { ok: res.ok, status: res.status, errorCode: res.ok ? null : `HTTP_${res.status}` };
+        }),
+      ] as const;
+    })(),
+  ]);
+
+  return Object.fromEntries(entries);
+}
+
 /* ---------- health (read-only configured booleans + key counts only, NEVER keys) ---------- */
-app.get("/api/health", (c) => {
+app.get("/api/health", async (c) => {
   const poolCounts = {
     groq: getKeyPool(c.env.GROQ_API_KEY, c.env.GROQ_API_KEYS).length,
     deepgram: getKeyPool(c.env.DEEPGRAM_API_KEY, c.env.DEEPGRAM_API_KEYS).length,
@@ -435,7 +665,7 @@ app.get("/api/health", (c) => {
     pexels: getKeyPool(c.env.PEXELS_API_KEY, c.env.PEXELS_API_KEYS).length,
     pixabay: getKeyPool(c.env.PIXABAY_API_KEY, c.env.PIXABAY_API_KEYS).length,
   };
-  return c.json({
+  const payload: Record<string, unknown> = {
     ok: true,
     service: "zerocut-api",
     agents: ["stt_cuts", "kinetic_choreographer", "broll_curator"],
@@ -452,7 +682,11 @@ app.get("/api/health", (c) => {
     },
     poolCounts,
     coolingDownCount: activeCooldownCount(),
-  });
+  };
+  if (c.req.query("probe") === "1") {
+    payload.probe = await probeAllProviders(c.env);
+  }
+  return c.json(payload);
 });
 
 /* ---------- Supabase bearer auth middleware ---------- */
@@ -476,12 +710,18 @@ export async function verifySupabaseUserJwt(
     let lastStatus = 401;
     for (let i = 0; i < candidateKeys.length; i++) {
       const apikey = candidateKeys[i];
-      const res = await fetchImpl(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          apikey,
+      const res = await fetchWithTimeout(
+        url,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            apikey,
+          },
         },
-      });
+        SUPABASE_TIMEOUT_MS,
+        "supabase-auth",
+        fetchImpl
+      );
       lastStatus = res.status;
       if (res.ok) {
         const user = (await res.json()) as { id?: string; email?: string };
@@ -525,7 +765,9 @@ const auth: MiddlewareHandler<Env> = async (c, next) => {
   if (!token) {
     return c.json({ ok: false, error: "unauthorized", message: "Invalid token" }, 401);
   }
+  const authT0 = Date.now();
   const verified = await verifySupabaseUserJwt(c.env, token);
+  c.set("authMs", Date.now() - authT0);
   if (!verified.ok) {
     return c.json({ ok: false, error: verified.error, message: verified.message }, 401);
   }
@@ -554,13 +796,21 @@ async function sbFetchRaw(
 ): Promise<Response | null> {
   const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } = env;
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) return null;
-  return fetch(`${SUPABASE_URL.replace(/\/+$/, "")}${path}`, {
-    ...init,
-    headers: {
-      ...supabaseServiceHeaders(SUPABASE_SERVICE_ROLE_KEY),
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
+  return fetchWithTimeout(
+    `${SUPABASE_URL.replace(/\/+$/, "")}${path}`,
+    {
+      ...init,
+      headers: {
+        ...supabaseServiceHeaders(SUPABASE_SERVICE_ROLE_KEY),
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
     },
+    SUPABASE_TIMEOUT_MS,
+    "supabase-rest"
+  ).catch((err) => {
+    console.warn(JSON.stringify({ event: "supabase_rest_error", path: path.split("?")[0], reason: err instanceof Error ? err.message : "error" }));
+    return null;
   });
 }
 
@@ -2278,7 +2528,7 @@ WORDS: ${indexed}`;
               method: "POST",
               headers: { Authorization: `Bearer ${s.key}`, "Content-Type": "application/json" },
               body: JSON.stringify({
-                model: "llama-3.1-8b-instant",
+                model: "openai/gpt-oss-20b",
                 temperature: 0.1,
                 max_completion_tokens: 1400,
                 messages: [
@@ -2310,7 +2560,7 @@ WORDS: ${indexed}`;
           if (budget < 800) break;
           try {
             const res = await fetchWithTimeout(
-              "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
+              "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
               {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
@@ -2710,31 +2960,31 @@ async function runBrollCuratorChain(
     }));
   };
 
-  // Fast <1s Groq llama-3.1-8b-instant primary, then llama-3.3-70b-versatile, Gemini 2.5 Flash Lite, OpenRouter
+  // Verified live Groq models first (openai/gpt-oss-20b -> qwen/qwen3.8-27b), then Gemini flash-lite-latest, OpenRouter
   for (const s of keys.groqSlots) {
     attempts.push({
-      name: `groq-llama-3.1-8b-instant(${s.slot})`,
-      model: "llama-3.1-8b-instant",
+      name: `groq-gpt-oss-20b(${s.slot})`,
+      model: "openai/gpt-oss-20b",
       circuitKey: s.slot,
-      run: (t) => parseBroll(`broll-groq-8b(${s.slot})`, "https://api.groq.com/openai/v1/chat/completions", s.key, "llama-3.1-8b-instant", t, true),
+      run: (t) => parseBroll(`broll-groq-20b(${s.slot})`, "https://api.groq.com/openai/v1/chat/completions", s.key, "openai/gpt-oss-20b", t, true),
     });
   }
   for (const s of keys.groqSlots) {
     attempts.push({
-      name: `groq-llama-3.3-70b-versatile(${s.slot})`,
-      model: "llama-3.3-70b-versatile",
+      name: `groq-qwen3.8-27b(${s.slot})`,
+      model: "qwen/qwen3.8-27b",
       circuitKey: s.slot,
-      run: (t) => parseBroll(`broll-groq-70b(${s.slot})`, "https://api.groq.com/openai/v1/chat/completions", s.key, "llama-3.3-70b-versatile", t, true),
+      run: (t) => parseBroll(`broll-groq-qwen(${s.slot})`, "https://api.groq.com/openai/v1/chat/completions", s.key, "qwen/qwen3.8-27b", t, true),
     });
   }
   for (const s of keys.geminiSlots) {
     attempts.push({
-      name: `gemini-2.5-flash-lite(${s.slot})`,
-      model: "gemini-2.5-flash-lite",
+      name: `gemini-flash-lite-latest(${s.slot})`,
+      model: "gemini-flash-lite-latest",
       circuitKey: s.slot,
       run: async (t) => {
         const res = await fetchWithTimeout(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent`,
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
@@ -2867,8 +3117,9 @@ export async function runMasterLLMChain(
   const providerAttempts: ProviderAttemptLog[] = [];
   const attempts: Array<{ name: string; model: string; circuitKey: string; groqModel?: string; run: (timeoutMs: number) => Promise<AIBlueprint> }> = [];
   const groqHardcoded = [
-    { name: "groq-llama-3.3-70b-versatile", model: "llama-3.3-70b-versatile" },
-    { name: "groq-llama-3.1-8b-instant", model: "llama-3.1-8b-instant" },
+    { name: "groq-gpt-oss-120b", model: "openai/gpt-oss-120b" },
+    { name: "groq-gpt-oss-20b", model: "openai/gpt-oss-20b" },
+    { name: "groq-qwen3.8-27b", model: "qwen/qwen3.8-27b" },
   ];
 
   const geminiSlots: KeyPoolSlot[] =
@@ -2913,8 +3164,8 @@ export async function runMasterLLMChain(
       });
     }
   }
-  // 2) Gemini Flash failover (verified live models only, native x-goog-api-key header)
-  for (const model of ["gemini-2.5-flash-lite", "gemini-2.5-flash"]) {
+  // 2) Gemini Flash failover (verified live aliases only, native x-goog-api-key header)
+  for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest"]) {
     for (const s of geminiSlots) {
       attempts.push({
         name: `${model}(${s.slot})`,
@@ -2968,14 +3219,14 @@ export async function runMasterLLMChain(
   if (keys.aiBinding) {
     const ab = keys.aiBinding;
     attempts.push({
-      name: "cf-ai-llama-3.1-8b",
-      model: "@cf/meta/llama-3.1-8b-instruct",
+      name: "cf-ai-llama-3.1-8b-fast",
+      model: "@cf/meta/llama-3.1-8b-instruct-fast",
       circuitKey: "cf-ai-llm",
       run: async (t) => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const raw = (await Promise.race([
-            ab.run("@cf/meta/llama-3.1-8b-instruct", {
+            ab.run("@cf/meta/llama-3.1-8b-instruct-fast", {
               messages: [
                 { role: "system", content: "You output strict JSON blueprints only." },
                 { role: "user", content: prompt.slice(0, 14_000) },
@@ -2983,7 +3234,7 @@ export async function runMasterLLMChain(
               max_tokens: 2048,
             }),
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error("cf-ai-llm:timeout")), Math.max(100, t));
+              timer = setTimeout(() => reject(new Error("cf-ai-llm:timeout")), Math.max(100, Math.min(CF_AI_TIMEOUT_MS, t)));
             }),
           ])) as { response?: string };
           const txt = typeof raw?.response === "string" ? raw.response : "";
@@ -3316,13 +3567,20 @@ app.post("/api/transcribe-chunk", auth, async (c) => {
 app.post("/api/ai/analyze", auth, async (c) => {
   const analyzeStartedAt = Date.now();
   const analyzeDeadlineMs = analyzeStartedAt + ANALYZE_DEADLINE_MS;
+  const authMs = c.get("authMs") ?? 0;
+  let creditMs = 0;
+  let hinglishMs = 0;
+  let agent2Ms = 0;
+  let agent3Ms = 0;
   const userId = c.get("userId");
   const jwtEmail = c.get("email");
   const ipHash = await hashClientIp(c.req.raw, c.env);
 
   // 1) Resolve server-side owner/lifetime status & enforce credit gate BEFORE parsing payload or calling any API
   const byokGroqEarly = sanitizeKeyHeader(c.req.header("X-User-Groq-Key"));
+  const accessT0 = Date.now();
   const access = await resolveUserAccess(c.env, userId, jwtEmail, ipHash);
+  creditMs += Date.now() - accessT0;
   if (isCreditGateBlocked(access, Boolean(byokGroqEarly))) {
     return c.json(INSUFFICIENT_CREDITS_PAYLOAD, 402);
   }
@@ -3331,15 +3589,17 @@ app.post("/api/ai/analyze", auth, async (c) => {
   const rl = checkBucket(userRateBuckets, userId, USER_RATE_LIMIT_MAX);
   if (!rl.allowed) {
     c.header("Retry-After", String(rl.retryAfterSec));
-    await logUsage(c.env, {
-      user_id: userId,
-      action: "ai_analyze",
-      provider: "rate_limit",
-      audio_sec: 0,
-      credits_used: 0,
-      status: "rate_limited",
-      ip_hash: ipHash || undefined,
-    });
+    c.executionCtx.waitUntil(
+      logUsage(c.env, {
+        user_id: userId,
+        action: "ai_analyze",
+        provider: "rate_limit",
+        audio_sec: 0,
+        credits_used: 0,
+        status: "rate_limited",
+        ip_hash: ipHash || undefined,
+      })
+    );
     return c.json(
       { ok: false, error: "rate_limited", message: `Rate limit exceeded. Retry in ${rl.retryAfterSec}s.` },
       429
@@ -3348,6 +3608,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
 
   // 3) Early Content-Length check (strict 25 MB audio cap)
   const contentLength = Number(c.req.header("Content-Length") ?? "0");
+  let payloadBytes = isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
   if (contentLength > MAX_MULTIPART_BYTES) {
     return c.json(
       { ok: false, error: "payload_too_large", message: "Audio payload exceeds 25 MB maximum." },
@@ -3366,6 +3627,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
   let precomputed: z.infer<typeof PrecomputedTranscriptSchema> | null = null;
   const precomputedRaw = form.get("precomputedTranscript");
   if (typeof precomputedRaw === "string" && precomputedRaw.trim().length > 0 && precomputedRaw.length <= 650_000) {
+    if (payloadBytes === 0) payloadBytes = precomputedRaw.length;
     try {
       const parsedPre = PrecomputedTranscriptSchema.safeParse(JSON.parse(precomputedRaw));
       if (parsedPre.success && parsedPre.data.words.length > 0) {
@@ -3523,7 +3785,9 @@ app.post("/api/ai/analyze", auth, async (c) => {
       }
     }
 
+    const deductT0 = Date.now();
     const deduction = await deductCreditAtomic(c.env, userId);
+    creditMs += Date.now() - deductT0;
     if (!deduction.success) {
       return c.json(
         {
@@ -3543,6 +3807,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
   let currentStage: "stt" | "llm" = "stt";
   let lastWhisper: WhisperResult | null = null;
 
+  const runAnalyze = async (): Promise<Response> => {
   try {
     // 6) Step 1: Use precomputed chunked transcript when provided (long videos), else 3-tier STT failover
     let whisper: WhisperResult & { sttProvider: string };
@@ -3584,6 +3849,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
     );
     // True 95%+ Romanized Hinglish transliteration & phonetic cleanup pass (1-to-1 timestamp preservation, max 6s)
     if (captionLanguage === "hinglish" && cleanWords.length > 0) {
+      const hT0 = Date.now();
       cleanWords = await transliterateHinglishWords(
         cleanWords,
         {
@@ -3600,6 +3866,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
         },
         Math.min(analyzeDeadlineMs - 10_000, Date.now() + 6_000)
       );
+      hinglishMs = Date.now() - hT0;
     }
     if (cleanWords.length !== whisper.words.length || captionLanguage === "hinglish") {
       whisper = {
@@ -3664,20 +3931,34 @@ app.post("/api/ai/analyze", auth, async (c) => {
 
     const parallelStart = Date.now();
     const [choreoSettled, brollSettled] = await Promise.allSettled([
-      runMasterLLMChain(
-        llmKeys,
-        choreographerPrompt,
-        contactSheetBase64,
-        (p) => c.executionCtx.waitUntil(p),
-        { deadlineMs: analyzeDeadlineMs }
-      ),
-      runBrollCuratorChain(
-        { groqSlots, geminiSlots, openRouterSlots },
-        brollPrompt,
-        whisper.words,
-        Math.max(0.5, audioSec),
-        analyzeDeadlineMs
-      ),
+      (async () => {
+        const t0 = Date.now();
+        try {
+          return await runMasterLLMChain(
+            llmKeys,
+            choreographerPrompt,
+            undefined, // text-first Groq Agent 2 — omit bloated base64 images
+            (p) => c.executionCtx.waitUntil(p),
+            { deadlineMs: analyzeDeadlineMs }
+          );
+        } finally {
+          agent2Ms = Date.now() - t0;
+        }
+      })(),
+      (async () => {
+        const t0 = Date.now();
+        try {
+          return await runBrollCuratorChain(
+            { groqSlots, geminiSlots, openRouterSlots },
+            brollPrompt,
+            whisper.words,
+            Math.max(0.5, audioSec),
+            analyzeDeadlineMs
+          );
+        } finally {
+          agent3Ms = Date.now() - t0;
+        }
+      })(),
     ]);
     const agentElapsedMs = Date.now() - parallelStart;
 
@@ -3898,15 +4179,35 @@ app.post("/api/ai/analyze", auth, async (c) => {
       videoEffects,
     };
 
-    await logUsage(c.env, {
-      user_id: userId,
-      action: "ai_analyze",
-      provider: access.isLifetime ? `${usedProvider}:lifetime` : usedProvider,
-      audio_sec: Math.round(audioSec * 100) / 100,
-      credits_used: creditDeducted ? 1 : 0,
-      status: "ok",
-      ip_hash: ipHash || undefined,
-    });
+    // Non-blocking usage log so Supabase latency never delays returning the AI blueprint
+    c.executionCtx.waitUntil(
+      logUsage(c.env, {
+        user_id: userId,
+        action: "ai_analyze",
+        provider: access.isLifetime ? `${usedProvider}:lifetime` : usedProvider,
+        audio_sec: Math.round(audioSec * 100) / 100,
+        credits_used: creditDeducted ? 1 : 0,
+        status: "ok",
+        ip_hash: ipHash || undefined,
+      })
+    );
+
+    const totalMs = Date.now() - analyzeStartedAt;
+    console.log(
+      JSON.stringify({
+        event: "ai_analyze_ok",
+        provider,
+        payloadBytes,
+        authMs,
+        creditMs,
+        hinglishMs,
+        agent2Ms,
+        agent3Ms,
+        totalMs,
+        deadlineHit,
+        fallback: usedFallbackBlueprint,
+      })
+    );
 
     return c.json({
       ok: true,
@@ -3915,7 +4216,13 @@ app.post("/api/ai/analyze", auth, async (c) => {
         choreographerProvider: provider,
         brollProvider: brollCuratorResult.provider,
         elapsedMs: agentElapsedMs,
-        totalMs: Date.now() - analyzeStartedAt,
+        totalMs,
+        payloadBytes,
+        authMs,
+        creditMs,
+        hinglishMs,
+        agent2Ms,
+        agent3Ms,
         deadlineHit,
         fallback: usedFallbackBlueprint,
         providerAttempts,
@@ -3955,20 +4262,37 @@ app.post("/api/ai/analyze", auth, async (c) => {
     // with full transcript + energy-peak zooms/silence segments so the user is never blocked.
     if (currentStage === "llm" && lastWhisper && lastWhisper.words.length > 0) {
       const fallbackBlueprint = buildDeterministicFallbackBlueprint(audioSec, telemetry, videoAspect, archetypeHint);
-      await logUsage(c.env, {
-        user_id: userId,
-        action: "ai_analyze",
-        provider: "local-fallback",
-        audio_sec: Math.round(audioSec * 100) / 100,
-        credits_used: 0,
-        status: "ok",
-        ip_hash: ipHash || undefined,
-      });
+      c.executionCtx.waitUntil(
+        logUsage(c.env, {
+          user_id: userId,
+          action: "ai_analyze",
+          provider: "local-fallback",
+          audio_sec: Math.round(audioSec * 100) / 100,
+          credits_used: 0,
+          status: "ok",
+          ip_hash: ipHash || undefined,
+        })
+      );
 
       return c.json({
         ok: true,
         degraded: true,
         provider: "local-fallback",
+        agentTelemetry: {
+          choreographerProvider: "local-fallback",
+          brollProvider: "local-noun-extractor",
+          elapsedMs: Date.now() - analyzeStartedAt,
+          totalMs: Date.now() - analyzeStartedAt,
+          payloadBytes,
+          authMs,
+          creditMs,
+          hinglishMs,
+          agent2Ms,
+          agent3Ms,
+          deadlineHit: true,
+          fallback: true,
+          providerAttempts: [],
+        },
         debugReason,
         refunded,
         byok: isByok,
@@ -3987,15 +4311,17 @@ app.post("/api/ai/analyze", auth, async (c) => {
       });
     }
 
-    await logUsage(c.env, {
-      user_id: userId,
-      action: "ai_analyze",
-      provider: `${usedProvider}:err(${currentStage})`,
-      audio_sec: Math.round(audioSec * 100) / 100,
-      credits_used: 0,
-      status: "error",
-      ip_hash: ipHash || undefined,
-    });
+    c.executionCtx.waitUntil(
+      logUsage(c.env, {
+        user_id: userId,
+        action: "ai_analyze",
+        provider: `${usedProvider}:err(${currentStage})`,
+        audio_sec: Math.round(audioSec * 100) / 100,
+        credits_used: 0,
+        status: "error",
+        ip_hash: ipHash || undefined,
+      })
+    );
 
     return c.json(
       {
@@ -4012,6 +4338,103 @@ app.post("/api/ai/analyze", auth, async (c) => {
       },
       502
     );
+  }
+  };
+
+  // Unbreakable outer 22s Promise.race — physically impossible for /api/ai/analyze to hang past 22s
+  let outerTimer: ReturnType<typeof setTimeout> | undefined;
+  const remainingOuterMs = Math.max(500, OUTER_ANALYZE_CAP_MS - (Date.now() - analyzeStartedAt));
+  try {
+    return await Promise.race([
+      runAnalyze(),
+      new Promise<Response>((resolve) => {
+        outerTimer = setTimeout(() => {
+          const totalMs = Date.now() - analyzeStartedAt;
+          console.error(
+            JSON.stringify({
+              event: "ai_analyze_outer_timeout",
+              payloadBytes,
+              authMs,
+              creditMs,
+              hinglishMs,
+              agent2Ms,
+              agent3Ms,
+              totalMs,
+            })
+          );
+          const fallbackWords = lastWhisper?.words ?? precomputed?.words ?? [];
+          const fallbackDur = Math.max(0.5, audioSec || safeDurationHint || telemetry?.duration || 1);
+          const fallbackBroll = extractDeterministicBrollSuggestions(fallbackWords, fallbackDur);
+          const fallbackBp = buildFallbackBlueprint(fallbackWords, fallbackDur, telemetry, fallbackBroll, videoAspect);
+          if (fallbackWords.length > 0) {
+            resolve(
+              c.json({
+                ok: true,
+                degraded: true,
+                provider: "local-outer-deadline-fallback",
+                agentTelemetry: {
+                  choreographerProvider: "local-outer-deadline-fallback",
+                  brollProvider: "local-noun-extractor",
+                  elapsedMs: totalMs,
+                  totalMs,
+                  payloadBytes,
+                  authMs,
+                  creditMs,
+                  hinglishMs,
+                  agent2Ms,
+                  agent3Ms,
+                  deadlineHit: true,
+                  fallback: true,
+                  providerAttempts: [{ provider: "outer-race", model: "22s-cap", status: "deadline", ms: totalMs }],
+                },
+                byok: isByok,
+                isLifetime: access.isLifetime,
+                creditsRemaining,
+                audioSec: fallbackDur,
+                language: lastWhisper?.language ?? precomputed?.language ?? legacyLanguage ?? "auto",
+                captionLanguage,
+                vibe,
+                transcript: {
+                  text: lastWhisper?.text ?? precomputed?.text ?? "",
+                  segments: lastWhisper?.segments ?? buildSegmentsFromWords(fallbackWords),
+                  words: fallbackWords,
+                },
+                blueprint: fallbackBp,
+              })
+            );
+          } else {
+            resolve(
+              c.json(
+                {
+                  ok: false,
+                  error: "ai_timeout",
+                  stage: currentStage,
+                  message: "AI analysis hit the 22s server deadline. Falling back to local silence mode.",
+                  agentTelemetry: {
+                    choreographerProvider: "timeout",
+                    brollProvider: "timeout",
+                    elapsedMs: totalMs,
+                    totalMs,
+                    payloadBytes,
+                    authMs,
+                    creditMs,
+                    hinglishMs,
+                    agent2Ms,
+                    agent3Ms,
+                    deadlineHit: true,
+                    fallback: true,
+                    providerAttempts: [],
+                  },
+                },
+                504
+              )
+            );
+          }
+        }, remainingOuterMs);
+      }),
+    ]);
+  } finally {
+    if (outerTimer) clearTimeout(outerTimer);
   }
 });
 

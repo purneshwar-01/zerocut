@@ -49,6 +49,12 @@ export interface AIAnalyzeResponse {
     brollProvider: string;
     elapsedMs: number;
     totalMs?: number;
+    payloadBytes?: number;
+    authMs?: number;
+    creditMs?: number;
+    hinglishMs?: number;
+    agent2Ms?: number;
+    agent3Ms?: number;
     deadlineHit?: boolean;
     fallback?: boolean;
     providerAttempts?: Array<{ provider: string; model: string; status: number | string; ms: number }>;
@@ -104,22 +110,69 @@ export interface AuthSessionDeps {
   fetchImpl?: typeof fetch;
 }
 
+const AUTH_SESSION_TIMEOUT_MS = 4_000;
+const MAX_CLIENT_METADATA_BYTES = 120_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 function defaultAuthDeps(): AuthSessionDeps {
   return {
     getSession: async () => {
       const sb = getSupabase();
       if (!sb) return null;
-      const { data } = await sb.auth.getSession();
-      return data.session ?? null;
+      return withTimeout(
+        sb.auth.getSession().then(({ data }) => data.session ?? null),
+        AUTH_SESSION_TIMEOUT_MS,
+        null
+      );
     },
     refreshSession: async () => {
       const sb = getSupabase();
       if (!sb) return null;
-      const { data, error } = await sb.auth.refreshSession();
-      if (error || !data.session?.access_token) return null;
-      return data.session.access_token;
+      return withTimeout(
+        sb.auth.refreshSession().then(({ data, error }) =>
+          error || !data.session?.access_token ? null : data.session.access_token
+        ),
+        AUTH_SESSION_TIMEOUT_MS,
+        null
+      );
     },
   };
+}
+
+function compactTranscriptForUpload(tx: PrecomputedTranscript, maxBytes = 110_000): string {
+  const full = JSON.stringify(tx);
+  if (full.length <= maxBytes) return full;
+  // Compact word timings to 2 decimals & omit redundant full text string
+  const compactWords = tx.words.map((w) => ({
+    word: w.word,
+    start: Math.round(w.start * 100) / 100,
+    end: Math.round(w.end * 100) / 100,
+    ...(typeof w.speaker === "number" ? { speaker: w.speaker } : {}),
+  }));
+  const trimmed = JSON.stringify({
+    text: "",
+    language: tx.language,
+    words: compactWords,
+  });
+  if (trimmed.length <= maxBytes) return trimmed;
+  // Last-resort stride cap for extremely long recordings (>1h) so upload stays < 120 KB
+  const ratio = Math.ceil(trimmed.length / maxBytes);
+  return JSON.stringify({
+    text: "",
+    language: tx.language,
+    words: compactWords.filter((_, idx) => idx % ratio === 0),
+  });
 }
 
 /** Proactively validate Supabase JWT and refresh if missing or expiring within minTtlSec. */
@@ -319,7 +372,7 @@ export async function requestAIAnalyze(
 
   const form = new FormData();
   if (options?.precomputedTranscript && options.precomputedTranscript.words.length > 0) {
-    form.append("precomputedTranscript", JSON.stringify(options.precomputedTranscript));
+    form.append("precomputedTranscript", compactTranscriptForUpload(options.precomputedTranscript));
     const dur = options.durationSec ?? audio?.durationSec ?? options.telemetry?.duration ?? 0;
     form.append("duration_sec", String(Math.round(dur * 100) / 100));
   } else if (audio) {
@@ -347,11 +400,12 @@ export async function requestAIAnalyze(
     form.append("videoAspect", options.videoAspect);
   }
   if (options?.telemetry) {
-    form.append("telemetry", JSON.stringify(options.telemetry));
+    const telJson = JSON.stringify(options.telemetry);
+    if (telJson.length <= MAX_CLIENT_METADATA_BYTES) {
+      form.append("telemetry", telJson);
+    }
   }
-  if (options?.contactSheetBase64) {
-    form.append("contactSheetBase64", options.contactSheetBase64);
-  }
+  // Intentionally omit base64 contactSheet images — Agent 2 is Groq text-first (<120 KB payload)
 
   const extraHeaders: Record<string, string> = {};
 
