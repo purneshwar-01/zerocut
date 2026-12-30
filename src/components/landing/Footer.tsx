@@ -13,11 +13,11 @@ export default function Footer() {
               </span>
             </div>
             <p className="text-base text-dune-300 leading-relaxed max-w-sm mb-6">
-              100% free forever, zero-upload browser AI video editing. Your footage, audio, and
-              exports never leave your device.
+              Privacy-first AI video editing. Your video stays on your device — edit faster, post
+              cleaner, and scale only when you&apos;re ready.
             </p>
             <Link to="/studio" className="btn btn-accent px-6 py-3 text-sm">
-              Open Studio — Free →
+              Start editing — free
             </Link>
           </div>
           <div className="text-base">
@@ -31,17 +31,20 @@ export default function Footer() {
             </ul>
           </div>
           <div className="text-base">
-            <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Legal</div>
+            <div className="font-mono text-xs font-bold uppercase tracking-widest text-dune-400 mb-4">Legal &amp; Trust</div>
             <ul className="space-y-3 text-dune-300">
+              <li><Link to="/billing" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Payment &amp; Security</Link></li>
               <li><Link to="/privacy" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Privacy Policy</Link></li>
               <li><Link to="/terms" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Terms of Service</Link></li>
+              <li><Link to="/refund" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Refund Policy</Link></li>
+              <li><Link to="/delete-account" className="hover:text-cream underline-offset-4 hover:underline decoration-accent decoration-2">Delete Account</Link></li>
               <li><a href="mailto:purneshwar.dev@gmail.com" className="font-mono text-sm text-accent hover:underline underline-offset-4">purneshwar.dev@gmail.com</a></li>
             </ul>
           </div>
         </div>
         <div className="mt-16 pt-6 border-t border-dune-700 text-[13px] text-dune-400 flex flex-wrap gap-3 justify-between">
           <span>© 2026 ZeroCut. All rights reserved.</span>
-          <span>100% Free Forever · On-Device Browser AI</span>
+          <span>Browser-native AI video editing</span>
         </div>
       </div>
     </footer>

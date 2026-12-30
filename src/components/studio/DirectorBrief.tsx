@@ -1,11 +1,12 @@
-/* ZeroCut V3.0A Stage 1 (Director Brief) & Stage 2 (Live On-Device AI Director Progress).
-   100% Free Forever · Zero login · Zero credits · Runs completely on-device. */
+/* Stage 1 (Director Brief) & Stage 2 (Live AI Director Progress).
+   Fits comfortably inside locked 100vh Studio viewport using strict Paper & Ink tokens. */
 
 import { useEffect, useRef, useState } from "react";
 import { useStudio } from "./StudioApp";
 import type { CaptionLanguage, DirectorVibe } from "@/lib/types";
 import { fmtTime } from "@/lib/types";
-import { LOCAL_WHISPER_MODELS } from "@/lib/localWhisper";
+import { hasActiveByok } from "@/lib/byok";
+import { useAuth } from "@/lib/auth";
 
 const CAPTION_LANGUAGES: Array<{ id: CaptionLanguage; label: string; hint?: string }> = [
   { id: "auto", label: "Auto", hint: "same as speech" },
@@ -22,31 +23,34 @@ const VIBES: Array<{ id: DirectorVibe; label: string }> = [
 ];
 
 const AUTO_APPLY_ITEMS: Array<{
-  key: "cuts" | "captions" | "zooms" | "audio";
+  key: "cuts" | "captions" | "zooms" | "audio" | "broll";
   label: string;
 }> = [
   { key: "cuts", label: "Cuts & Retakes" },
   { key: "captions", label: "Captions" },
   { key: "zooms", label: "Smart Zooms" },
   { key: "audio", label: "Audio Polish" },
+  { key: "broll", label: "Auto B-Roll" },
 ];
 
 const STAGE2_LABELS = [
   "Scanning audio energy & visual frames",
-  "Running on-device Whisper STT",
-  "Building local Director blueprint",
-  "Applying timeline, cuts & 3-Cam",
+  "Transcribing speech",
+  "Directing cuts, captions & zooms",
+  "Building your edited timeline",
 ] as const;
 
 export default function DirectorBrief() {
   const {
     s,
     setDirectorConfig,
-    setLocalModelId,
     runDirectorAutoEdit,
     skipDirectorToStudio,
     changeVideoToUpload,
+    openUpgrade,
   } = useStudio();
+  const { plan } = useAuth();
+  const byokActive = hasActiveByok();
 
   const { directorConfig, telemetry, telemetryLoading, directorProgress } = s;
   const isDirecting = s.studioStage === "directing";
@@ -61,9 +65,12 @@ export default function DirectorBrief() {
     }
     const start = Date.now();
     const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - start) / 1000));
+      const sec = Math.floor((Date.now() - start) / 1000);
+      setElapsedSec(sec);
     }, 1000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+    };
   }, [isDirecting, hasError]);
 
   useEffect(() => {
@@ -75,6 +82,27 @@ export default function DirectorBrief() {
   const langLabel =
     CAPTION_LANGUAGES.find((l) => l.id === directorConfig.captionLanguage)?.label ?? "Auto";
 
+  const isLifetime = plan?.plan === "lifetime" || plan?.isLifetime === true;
+  const creditsLeft = typeof plan?.credits === "number" ? plan.credits : null;
+  const outOfCredits = !isLifetime && !byokActive && creditsLeft !== null && creditsLeft <= 0;
+  const creditHint = isLifetime
+    ? "Lifetime · Unlimited"
+    : byokActive
+      ? "BYOK active · 0 credits used"
+      : creditsLeft !== null
+        ? creditsLeft <= 0
+          ? "0 free edits left"
+          : `1 credit per AI edit · ${creditsLeft} left`
+        : "1 credit per AI edit · 1 free on sign-in";
+
+  const handleAutoEditClick = () => {
+    if (outOfCredits) {
+      openUpgrade("You've used your free AI edit. Upgrade to continue auto-editing.");
+      return;
+    }
+    void runDirectorAutoEdit();
+  };
+
   if (isDirecting) {
     return (
       <div className="flex-1 min-h-0 flex items-center justify-center p-4 lg:p-6 overflow-y-auto bg-ink">
@@ -83,10 +111,10 @@ export default function DirectorBrief() {
           <div className="flex items-center justify-between gap-3 mb-6">
             <div>
               <div className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-accent mb-1">
-                On-Device AI Director
+                AI Director
               </div>
               <h1 className="font-display font-extrabold text-xl lg:text-2xl text-cream tracking-tight">
-                {hasError ? "Couldn't finish auto-edit" : "Directing locally"}
+                {hasError ? "Couldn't finish auto-edit" : "Directing your cut"}
               </h1>
             </div>
             <span className="chip rounded-full px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-dune-300 shrink-0">
@@ -94,6 +122,7 @@ export default function DirectorBrief() {
             </span>
           </div>
 
+          {/* Vertical step timeline — NO fake progress percentages */}
           <ol className="relative space-y-5">
             {STAGE2_LABELS.map((label, idx) => {
               const st = directorProgress.steps[idx];
@@ -146,6 +175,11 @@ export default function DirectorBrief() {
                       >
                         {label}
                       </span>
+                      {idx === 1 && (
+                        <span className="rounded px-1.5 py-0.5 bg-panel2 border border-line font-mono text-[10px] text-dune-300">
+                          {langLabel}
+                        </span>
+                      )}
                     </div>
                     {st.detail && (
                       <p
@@ -169,7 +203,7 @@ export default function DirectorBrief() {
                           />
                         </div>
                         <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dune-400">
-                          <span className="truncate">{directorProgress.activeSubStatus || st.detail || "Working locally…"}</span>
+                          <span className="truncate">{directorProgress.activeSubStatus || st.detail || "Working…"}</span>
                           <span className="tabular-nums text-accent font-bold shrink-0">{elapsedSec}s</span>
                         </div>
                       </div>
@@ -180,11 +214,13 @@ export default function DirectorBrief() {
             })}
           </ol>
 
+          {/* Live Director Counters Chip Row */}
           <div className="mt-5 pt-4 border-t border-line flex flex-wrap gap-1.5">
             {(
               [
                 ["Cuts", directorProgress.counts.cuts, "text-cut border-cut/40"],
                 ["Motion", directorProgress.counts.motion, "text-accent border-accent/40"],
+                ["B-Roll", directorProgress.counts.broll, "text-gold border-gold/40"],
                 ["Effects", directorProgress.counts.effects, "text-cream border-line"],
                 ["Cam", directorProgress.counts.cam, "text-keep border-keep/40"],
               ] as const
@@ -199,6 +235,7 @@ export default function DirectorBrief() {
             ))}
           </div>
 
+          {/* Scrollable Live Real-Time Activity Feed */}
           {directorProgress.feed.length > 0 && (
             <div
               className="mt-3 max-h-40 overflow-y-auto rounded-xl bg-ink border border-line p-2.5 space-y-1 font-mono text-[10px]"
@@ -237,7 +274,7 @@ export default function DirectorBrief() {
                   onClick={() => void runDirectorAutoEdit()}
                   className="btn-accent rounded-xl px-4 py-2 text-xs border-2 border-ink"
                 >
-                  Retry Local Auto-Edit
+                  Retry Auto-Edit
                 </button>
                 <button
                   type="button"
@@ -254,6 +291,7 @@ export default function DirectorBrief() {
     );
   }
 
+  // Stage 1: Clean 2-column Director Brief card (fits inside 100vh without scrolling on desktop)
   const displayDur = telemetry?.duration || s.duration || 0;
   const frameCount = telemetry?.contactSheetBase64 ? 6 : 0;
 
@@ -261,6 +299,7 @@ export default function DirectorBrief() {
     <div className="flex-1 min-h-0 flex items-center justify-center p-4 lg:p-6 overflow-y-auto bg-ink">
       <div className="max-w-4xl w-full bg-panel border-2 border-line rounded-2xl p-5 lg:p-7 shadow-[6px_6px_0_0_#0b0a08]">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+          {/* Left Column: Preview thumbnail + file metadata + Change video */}
           <div className="md:col-span-5 flex flex-col gap-3">
             <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-ink border-2 border-line flex items-center justify-center">
               {telemetry?.thumbnailDataUrl ? (
@@ -299,7 +338,7 @@ export default function DirectorBrief() {
                     {telemetry.silenceGaps.length} pauses · {telemetry.energyPeaks.length} peaks · {frameCount} frames
                   </span>
                 ) : (
-                  <span>Ready to direct locally</span>
+                  <span>Ready to direct</span>
                 )}
               </div>
             </div>
@@ -313,10 +352,11 @@ export default function DirectorBrief() {
             </button>
           </div>
 
-          <div className="md:col-span-7 flex flex-col gap-4">
+          {/* Right Column: Language, Vibe, Auto-Apply, Primary CTA */}
+          <div className="md:col-span-7 flex flex-col gap-5">
             <div>
               <div className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-accent mb-1">
-                On-Device AI Director
+                Director Brief
               </div>
               <h1 className="font-display font-extrabold text-2xl text-cream tracking-tight leading-tight">
                 How should ZeroCut edit this?
@@ -337,6 +377,7 @@ export default function DirectorBrief() {
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      title={lang.hint ?? lang.label}
                       onClick={() => setDirectorConfig({ captionLanguage: lang.id })}
                       className={`rounded-xl px-2.5 py-2 border-2 text-center transition-colors ${
                         selected
@@ -350,33 +391,6 @@ export default function DirectorBrief() {
                           {lang.hint}
                         </div>
                       )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Local Whisper Model */}
-            <div>
-              <div className="font-mono text-[10px] font-bold uppercase tracking-widest text-dune-400 mb-2">
-                Local AI model
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {LOCAL_WHISPER_MODELS.map((m) => {
-                  const selected = s.localModelId === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setLocalModelId(m.id)}
-                      className={`rounded-xl px-3 py-2 border-2 text-left transition-colors ${
-                        selected
-                          ? "bg-accent/20 border-accent text-cream"
-                          : "bg-panel2 border-line text-dune-300 hover:border-dune-500"
-                      }`}
-                    >
-                      <div className="text-xs font-bold">{m.label}</div>
-                      <div className="text-[9px] font-mono text-dune-400">{m.sizeNote}</div>
                     </button>
                   );
                 })}
@@ -411,7 +425,7 @@ export default function DirectorBrief() {
               </div>
             </div>
 
-            {/* Auto-Apply */}
+            {/* Auto-Apply Toggles */}
             <div>
               <div className="font-mono text-[10px] font-bold uppercase tracking-widest text-dune-400 mb-2">
                 Auto-apply
@@ -446,18 +460,19 @@ export default function DirectorBrief() {
               </div>
             </div>
 
+            {/* Primary CTA + Secondary Skip */}
             <div className="pt-1 flex flex-col items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => void runDirectorAutoEdit()}
+                onClick={handleAutoEditClick}
                 className="w-full rounded-xl bg-accent text-ink border-2 border-ink font-display font-extrabold text-sm py-3.5 shadow-[4px_4px_0_0_#0b0a08] hover:translate-y-[-1px] active:translate-y-[1px] transition-transform flex items-center justify-center gap-2"
               >
                 <span aria-hidden="true">✦</span>
-                Auto-Edit Locally (Free)
+                {outOfCredits ? "Upgrade to Auto-Edit" : "Auto-Edit Video"}
               </button>
               <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span className="font-mono text-keep font-bold">
-                  100% Free Forever · Runs locally on your device
+                <span className={`font-mono ${isLifetime ? "text-keep font-bold" : outOfCredits ? "text-gold font-bold" : "text-dune-500"}`}>
+                  {creditHint}
                 </span>
                 <button
                   type="button"

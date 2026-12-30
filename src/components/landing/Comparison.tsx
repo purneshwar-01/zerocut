@@ -1,14 +1,14 @@
 import { useReveal } from "./useReveal";
 
 const ROWS: Array<[string, string, string]> = [
-  ["Cost", "$50–$150/video freelance or $29–$79/mo SaaS", "100% Free Forever ($0)"],
-  ["Sign-up & Credit Walls", "Account + card / strict limits", "Zero Login · Unlimited Exports"],
-  ["Watermarks", "Locked behind paid plans", "Zero Watermarks Ever"],
-  ["Raw Video Privacy", "Uploaded to cloud servers", "100% On-Device · Never Uploaded"],
-  ["Works Offline", "Requires constant server API", "Yes — after first AI model cache"],
+  ["Cost per month", "$50–$150/video freelance or $49+/mo cloud", "$29/mo Creator Pro (unlimited up to 30 min)"],
   ["Virtual 3-Cam (1 camera)", "Not included", "Auto 1.95× Left / Right / Wide"],
-  ["Speech-Shield Cuts", "Manual or cuts emphasis", "Local Silence + True Retake Engine"],
-  ["Motion Graphs & Captions", "Hours in After Effects", "15 templates + 4 palettes auto-placed"],
+  ["True Retake vs Style Repeat", "Cuts emphasis or manual timeline", "2-Engine Speech-Shield Cuts"],
+  ["Editorial Graphs & Waves", "Hours in After Effects", "Auto-placed in seconds (4 palettes)"],
+  ["B-Roll & Auto-Effects", "Manual stock search & keyframes", "Auto Pexels / Pixabay + 6 effects"],
+  ["Captions & Hierarchy", "Basic single-line subtitles", "15 kinetic & Small-Small-BIG templates"],
+  ["Privacy & Export Speed", "Slow cloud upload queues", "100% local 4K 60fps WebCodecs MP4"],
+  ["Audio Polish & Crossfade", "Separate DAW / harsh jump cuts", "Voice polish, auto-ducking & 35ms fade"],
 ];
 
 export default function Comparison() {
@@ -22,11 +22,13 @@ export default function Comparison() {
             Compare
           </div>
           <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
-            ZeroCut vs Paid Cloud Editors
+            ZeroCut vs Freelance Editors
+            <br />
+            <span className="text-dune-500">&amp; Typical AI Tools</span>
           </h2>
           <p className="text-dune-600 mt-5 text-lg max-w-2xl mx-auto leading-relaxed">
-            No monthly subscription tax, no cloud upload queues, and no accounts. Everything runs
-            directly inside your browser.
+            Most AI editors stop at basic trims and upload gigabytes to slow cloud queues. ZeroCut
+            gives you a full multi-cam, motion-graphics, and B-roll edit privately in your browser.
           </p>
         </div>
 
@@ -37,13 +39,13 @@ export default function Comparison() {
                 Capability
               </div>
               <div className="px-5 py-4 font-bold border-b-2 border-[#171410] border-l-2 bg-[#e7e1cf] text-[#5C5850]">
-                Paid Cloud / Freelance
+                Freelance / Typical AI
               </div>
               <div
                 className="px-5 py-4 font-bold border-b-2 border-[#171410] border-l-2"
                 style={{ backgroundColor: "#171410", color: "#faf7ee" }}
               >
-                ZeroCut (On-Device)
+                ZeroCut Studio
               </div>
               {ROWS.map(([feature, other, ours], i) => {
                 const bg = i % 2 === 0 ? "#faf7ee" : "#f2eee3";
@@ -75,6 +77,9 @@ export default function Comparison() {
             </div>
           </div>
         </div>
+        <p className="text-[12px] font-mono text-[#5C5850] mt-5 text-center">
+          No credit card required to start · Try 1 full AI Auto-Edit free on sign-in
+        </p>
       </div>
     </section>
   );

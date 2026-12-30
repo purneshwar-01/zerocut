@@ -23,8 +23,8 @@ const CORE_PILLARS = [
   ],
   [
     "05",
-    "Local B-Roll & Media Overlays",
-    "Drop your own MP4, WebM, or image cutaways directly onto the timeline in Full, Split, or PiP layouts — instant playback with zero uploads.",
+    "Relevant Pexels / Pixabay B-Roll",
+    "Auto-matched stock B-Roll ranked by topic relevance and aspect ratio across Full, Split, and PiP layouts — with instant clip swapping.",
   ],
   [
     "06",

@@ -3,19 +3,22 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "ZeroCut - browser-native AI video editor. Auto-cut silences, filler words and retakes. Free forever, everything runs on your device.",
+  "description": "ZeroCut - AI video editor for talking-head creators and podcasts. Auto-cut silences and retakes, Virtual 3-Cam, motion graphics, B-Roll, and Studio Voice DSP.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy",
+    "worker:typecheck": "npm run typecheck --prefix worker",
+    "worker:dev": "npm run dev --prefix worker",
     "cap:sync": "npm run build && npx cap sync"
   },
   "dependencies": {
     "@capacitor/core": "^9.2.1",
     "@huggingface/transformers": "^4.4.0",
     "@mediapipe/tasks-vision": "^1.5.0",
+    "@supabase/supabase-js": "^2.121.0",
     "mp4-muxer": "^5.2.2",
     "mp4box": "^2.6.0",
     "react": "^19.1.0",

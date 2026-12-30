@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import ErrorBoundary from "@/components/ErrorBoundary";
+import { AuthProvider } from "@/lib/auth";
 import Landing from "@/pages/Landing";
 import NotFound from "@/pages/NotFound";
 
@@ -8,6 +9,9 @@ import NotFound from "@/pages/NotFound";
 const Studio = lazy(() => import("@/pages/Studio"));
 const Privacy = lazy(() => import("@/pages/Privacy"));
 const Terms = lazy(() => import("@/pages/Terms"));
+const Refund = lazy(() => import("@/pages/Refund"));
+const Billing = lazy(() => import("@/pages/Billing"));
+const DeleteAccount = lazy(() => import("@/pages/DeleteAccount"));
 
 function RouteFallback({ dark = false }: { dark?: boolean }) {
   return (
@@ -27,36 +31,62 @@ function RouteFallback({ dark = false }: { dark?: boolean }) {
 export default function App() {
   return (
     <ErrorBoundary variant="app">
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Landing />} />
-          <Route
-            path="/studio"
-            element={
-              <Suspense fallback={<RouteFallback dark />}>
-                <Studio />
-              </Suspense>
-            }
-          />
-          <Route
-            path="/privacy"
-            element={
-              <Suspense fallback={<RouteFallback />}>
-                <Privacy />
-              </Suspense>
-            }
-          />
-          <Route
-            path="/terms"
-            element={
-              <Suspense fallback={<RouteFallback />}>
-                <Terms />
-              </Suspense>
-            }
-          />
-          <Route path="*" element={<NotFound />} />
-        </Routes>
-      </BrowserRouter>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<Landing />} />
+            <Route
+              path="/studio"
+              element={
+                <Suspense fallback={<RouteFallback dark />}>
+                  <Studio />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/privacy"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <Privacy />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/terms"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <Terms />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/refund"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <Refund />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/billing"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <Billing />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/delete-account"
+              element={
+                <Suspense fallback={<RouteFallback />}>
+                  <DeleteAccount />
+                </Suspense>
+              }
+            />
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
     </ErrorBoundary>
   );
 }

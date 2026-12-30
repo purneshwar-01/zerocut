@@ -5,28 +5,32 @@ import { useReveal } from "./useReveal";
 
 const QA: [string, string][] = [
   [
-    "Is ZeroCut really 100% free forever?",
-    "Yes. There are zero subscriptions, zero credit limits, zero watermarks, and zero login walls. Because every AI model and video exporter runs inside your own browser, there is no server bill limiting how many videos you edit.",
+    "What do I get for free?",
+    "Signing in with Google unlocks ZeroCut Studio with 1 free full AI Auto-Edit (no credit card required), including Speech-Shield silence pacing, true retake removal, Virtual 3-Cam, kinetic captions, editorial motion graphics, and 720p MP4 export. Upgrade to Creator Pro ($29/mo) or Studio ($79/mo) whenever you ship daily.",
   ],
   [
-    "Does my video or audio ever get uploaded?",
-    "Never. ZeroCut has no backend API, no database, and no cloud AI servers. Your raw video, audio, transcript, and exported MP4 stay 100% on your device.",
+    "Does my raw video get uploaded?",
+    "No. Your raw footage stays private on your device. Only a lightweight audio track is processed briefly when you run AI Magic Cut to detect retakes, fillers, and word timings — you never have to upload gigabytes of video.",
   ],
   [
-    "How does the on-device AI transcription work?",
-    "On first use, your browser downloads a compact quantized Whisper model (~40 MB Fast or ~75 MB HD) directly from Hugging Face CDN and caches it locally. It uses WebGPU for fast GPU acceleration when available and falls back smoothly to WASM CPU.",
+    "Why do I need to sign in with Google?",
+    "Sign-in keeps your free AI Magic Cut credit balance secure, protects your account, and lets you manage or delete your data anytime.",
   ],
   [
-    "Does it work offline?",
-    "Yes. After the initial Whisper and vision models are cached in your browser, you can transcribe, edit, add motion graphics, drop local B-roll, and export MP4s completely offline.",
+    "Does ZeroCut support multiple languages?",
+    "Yes. ZeroCut supports multilingual creators with accurate word-level transcription, smart filler detection, and crisp kinetic captions rendered cleanly in both preview and final MP4 exports.",
   ],
   [
     "Which browsers work best?",
-    "Chrome, Edge, and modern Chromium browsers deliver the fastest WebGPU transcription and hardware-accelerated WebCodecs MP4 export.",
+    "Chrome, Edge, and modern Chromium browsers give the fastest editing and export experience. ZeroCut works across every modern desktop and mobile browser.",
   ],
   [
-    "Can I add my own B-roll clips and screenshots?",
-    "Yes. In the B-Roll tab, drop any local MP4, WebM, PNG, or JPG file straight from your device and snap it onto Full, Split-Screen, or PiP timeline slots in one click.",
+    "What video lengths and resolutions are supported?",
+    "Shorts, Reels, talking heads, and podcasts up to 4K are supported. On mobile devices, 1–5 minute clips export fastest (up to 10 min); desktops smoothly handle up to 20 minutes with 4K ready.",
+  ],
+  [
+    "Can I delete my account and data?",
+    "Yes — permanently and instantly. Open your avatar menu and choose Delete account anytime to erase your cloud account, credits, and saved projects.",
   ],
 ];
 
@@ -37,9 +41,7 @@ export default function FAQ() {
     <section id="faq" className="py-24 px-5 bg-paper">
       <div ref={ref} className={`max-w-3xl mx-auto ${revealClass}`}>
         <div className="text-center">
-          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">
-            FAQ
-          </div>
+          <div className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-brand mb-4">FAQ</div>
           <h2 className="font-display font-extrabold tracking-tight leading-[1.02] text-4xl md:text-6xl">
             Straight answers.
           </h2>

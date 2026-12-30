@@ -12,6 +12,7 @@ import { DEFAULT_CAPTION_POS, PACING_PRESETS, fmtBytes, fmtTime, normalizeCaptio
 import type {
   BrandFontWeight,
   BrollDisplayMode,
+  BrollStockItem,
   CameraAngle,
   CaptionAnimationStyle,
   Cut,
@@ -42,8 +43,9 @@ import {
 import TemplateFramePreview from "./TemplateFramePreview";
 import { PRESET_VIBES } from "@/lib/presets";
 import { BRAND_ACCENT_SWATCHES } from "@/lib/brandKit";
+import { getProxiedBrollUrl, searchBrollStock } from "@/lib/aiClient";
 import { checkExportDurationGuard } from "@/lib/deviceGuardrails";
-import { fetchVerifiedWikimediaClip } from "@/lib/realBroll";
+import { uid } from "@/lib/types";
 import { MUSIC_TRACKS, playPreviewMusicNote, playPreviewSfx, stopPreviewMusic } from "@/lib/audioStudio";
 
 export default function SidePanel() {
@@ -54,7 +56,7 @@ export default function SidePanel() {
     captions: { title: "2. Captions & Words", subtitle: "12 live templates & click-to-cut editor" },
     motion: { title: "3. Motion", subtitle: "Editorial charts, timelines & spotlight" },
     zoom: { title: "4. Zoom & Cam", subtitle: "Virtual 3-cam angles, zooms & reframe" },
-    broll: { title: "5. B-Roll", subtitle: "Local videos, images, split-screen & PiP" },
+    broll: { title: "5. B-Roll", subtitle: "Stock videos, split-screen & PiP overlays" },
     audio: { title: "6. Audio & SFX", subtitle: "Voice polish, mood music & ducking" },
     export: { title: "7. Export", subtitle: "Hardware MP4, Brand Kit & Copy Pack" },
   };
@@ -150,7 +152,7 @@ function StepCut() {
             disabled={!s.file}
             className="chip w-full font-semibold rounded-xl py-2 text-xs hover:border-accent disabled:opacity-40"
           >
-            Scan dead air locally
+            Scan dead air locally (0 credits)
           </button>
         )}
         {s.analyzing.active && (
@@ -1751,7 +1753,16 @@ function StepZoom() {
   );
 }
 
-/* ---------------- Step 5: Dedicated Local B-Roll & Media Dropzone ---------------- */
+/* ---------------- Step 5: Dedicated B-Roll Tab (Pexels + Pixabay + 3 Display Modes) ---------------- */
+
+const BROLL_QUICK_CHIPS = [
+  "office laptop",
+  "startup team",
+  "city skyline",
+  "coffee desk",
+  "podcast mic",
+  "money chart",
+];
 
 function StepBroll() {
   const {
@@ -1760,160 +1771,84 @@ function StepBroll() {
     setBrollEnabled,
     setDefaultBrollMode,
     setSelectedBrollId,
-    addLocalBrollFile,
+    addBrollClip,
     updateBrollClip,
     removeBrollClip,
     showToast,
   } = useStudio();
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const replaceInputRef = useRef<HTMLInputElement>(null);
-  const [replacingId, setReplacingId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [configured, setConfigured] = useState(true);
+  const [error, setError] = useState("");
+  const [items, setItems] = useState<BrollStockItem[]>([]);
   const [swappingId, setSwappingId] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState(false);
+  const orientation = s.settings.ratio === "16:9" ? "landscape" : "portrait";
 
-  const handleSwapWikimedia = async (clipId: string, currentQuery: string, currentUrl: string) => {
-    const nextQ = window.prompt("Enter a visual English search term for this B-Roll photo:", currentQuery || "office workspace");
-    if (!nextQ || !nextQ.trim()) return;
-    setSwappingId(clipId);
+  const runSearch = async (rawQ: string) => {
+    const q = rawQ.trim();
+    if (!q) return;
+    setQuery(q);
+    setLoading(true);
+    setError("");
     try {
-      const aspect = s.settings.ratio === "16:9" ? "landscape" : s.settings.ratio === "1:1" ? "square" : "portrait";
-      const hit = await fetchVerifiedWikimediaClip(nextQ.trim(), aspect, new Set([currentUrl]));
-      if (!hit) {
-        showToast("No verified high-res photo found for that query — kept current clip");
-        return;
+      const res = await searchBrollStock(q, orientation, 6);
+      setConfigured(res.configured);
+      setItems(res.items);
+      if (res.configured && res.items.length === 0) {
+        setError("No stock clips matched that keyword.");
       }
-      updateBrollClip(clipId, {
-        source: "wikimedia",
-        provider: "wikimedia",
-        mediaType: "image",
-        url: hit.url,
-        thumbnail: hit.thumbnail,
-        query: nextQ.trim(),
-        keyword: nextQ.trim(),
-        author: hit.author,
-      });
-      showToast(`Swapped to "${nextQ.trim()}"`);
+    } catch (e) {
+      setError((e as Error).message || "Stock search failed.");
     } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePickStock = (item: BrollStockItem) => {
+    const videoUrl = getProxiedBrollUrl(item.videoUrl);
+    const thumb = item.thumbnailUrl || item.thumbnail;
+    const provider = item.provider ?? (item.id.startsWith("pxb-") ? "pixabay" : "pexels");
+    const targetSwap = swappingId ?? s.selectedBrollId;
+    if (targetSwap && s.brollClips.some((b) => b.id === targetSwap)) {
+      updateBrollClip(targetSwap, {
+        source: provider,
+        provider,
+        mediaType: "video",
+        url: videoUrl,
+        thumbnail: thumb,
+        query: query.trim() || item.keyword || "B-roll",
+        keyword: query.trim() || item.keyword || "B-roll",
+        author: item.author,
+      });
       setSwappingId(null);
+      showToast(`Swapped B-roll (${provider})`);
+      return;
     }
-  };
 
-  const handleFiles = (files: FileList | null) => {
-    if (!files || !files.length) return;
-    let added = 0;
-    let cursor = Math.max(0, s.currentTime);
-    for (const file of Array.from(files)) {
-      if (
-        file.type.startsWith("video/") ||
-        file.type.startsWith("image/") ||
-        /\.(mp4|webm|mov|jpe?g|png|webp)$/i.test(file.name)
-      ) {
-        addLocalBrollFile(file, cursor);
-        cursor += 3.5;
-        added++;
-      }
-    }
-    if (added === 0) {
-      showToast("Pick an MP4, WebM, MOV, JPG, PNG, or WebP file");
-    }
-  };
-
-  const handleReplace = (file: File) => {
-    if (!replacingId) return;
-    const isImg = file.type.startsWith("image/") || /\.(jpe?g|png|webp)$/i.test(file.name);
-    const url = URL.createObjectURL(file);
-    updateBrollClip(replacingId, {
-      source: "local",
-      provider: undefined,
-      mediaType: isImg ? "image" : "video",
-      url,
-      thumbnail: isImg ? url : undefined,
-      query: file.name.replace(/\.[^.]+$/, "").slice(0, 32),
-      keyword: file.name.replace(/\.[^.]+$/, "").slice(0, 32),
+    const start = Math.max(0, Math.round(s.currentTime * 100) / 100);
+    const maxEnd = s.duration > start + 0.5 ? Math.min(s.duration, start + 3.5) : start + 3.5;
+    addBrollClip({
+      id: uid(),
+      start,
+      end: Math.round(Math.max(start + 0.5, maxEnd) * 100) / 100,
+      source: provider,
+      provider,
+      mediaType: "video",
+      url: videoUrl,
+      thumbnail: thumb,
+      query: query.trim() || item.keyword || "B-roll",
+      keyword: query.trim() || item.keyword || "B-roll",
+      layout: s.defaultBrollMode === "pip" ? "card" : "full",
+      displayMode: s.defaultBrollMode,
+      author: item.author,
     });
-    setReplacingId(null);
-    showToast("Replaced B-roll clip locally");
   };
 
   return (
     <div>
-      {/* Hidden file pickers */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        accept=".mp4,.webm,.mov,.jpg,.jpeg,.png,.webp,video/*,image/*"
-        className="hidden"
-        onChange={(e) => {
-          handleFiles(e.target.files);
-          e.target.value = "";
-        }}
-      />
-      <input
-        ref={replaceInputRef}
-        type="file"
-        accept=".mp4,.webm,.mov,.jpg,.jpeg,.png,.webp,video/*,image/*"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) handleReplace(f);
-          e.target.value = "";
-        }}
-      />
-
-      {/* Local Media Dropzone */}
-      <Section title="Add local B-Roll & media">
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            handleFiles(e.dataTransfer.files);
-          }}
-          onClick={() => fileInputRef.current?.click()}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              fileInputRef.current?.click();
-            }
-          }}
-          className={`rounded-xl border-2 border-dashed p-5 text-center cursor-pointer transition-colors ${
-            dragOver
-              ? "border-accent bg-accent/10"
-              : "border-line bg-panel2/60 hover:border-gold"
-          }`}
-        >
-          <div className="w-9 h-9 rounded-xl bg-ink border border-line text-gold mx-auto grid place-items-center mb-2 font-mono font-bold text-sm">
-            +
-          </div>
-          <p className="text-xs font-bold text-cream">
-            Drop local video or image here
-          </p>
-          <p className="text-[10px] font-mono text-dune-400 mt-1">
-            MP4, WebM, MOV, PNG, JPG, WebP · 100% on-device
-          </p>
-          <button
-            type="button"
-            className="mt-3 chip rounded-lg px-3.5 py-1.5 text-[11px] font-semibold hover:border-gold"
-            onClick={(e) => {
-              e.stopPropagation();
-              fileInputRef.current?.click();
-            }}
-          >
-            Choose files at {fmtTime(s.currentTime, true)}
-          </button>
-        </div>
-      </Section>
-
       {/* Global Auto B-Roll Toggle & Default Mode */}
-      <Section title="Display settings">
+      <Section title="B-Roll settings">
         <div className="rounded-xl border border-line bg-panel2 p-3 space-y-2.5">
           <label className="flex items-center gap-2 text-xs font-bold text-cream cursor-pointer">
             <input
@@ -1957,10 +1892,10 @@ function StepBroll() {
       <Section title={`Timeline clips (${s.brollClips.length})`}>
         {s.brollClips.length === 0 ? (
           <p className="text-xs text-dune-500">
-            No B-roll clips yet. Drop any local video or image above to insert a 3.5s cutaway at the playhead.
+            No B-roll clips placed yet. Search Pexels &amp; Pixabay below to insert a 3.5s clip at the playhead.
           </p>
         ) : (
-          <div className="space-y-2 max-h-[300px] overflow-y-auto pr-0.5">
+          <div className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5">
             {s.brollClips.map((b) => {
               const selected = s.selectedBrollId === b.id;
               const status = s.brollMediaStatus[b.id];
@@ -1985,12 +1920,12 @@ function StepBroll() {
                       />
                     ) : (
                       <div className="w-12 h-8 rounded bg-panel2 border border-line grid place-items-center text-[9px] font-mono text-gold shrink-0">
-                        {b.mediaType === "image" ? "IMG" : "VID"}
+                        CLIP
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="text-[11px] font-bold text-cream truncate">
-                        {b.keyword || b.query || "Local clip"}
+                        {b.keyword || b.query || "B-roll clip"}
                       </div>
                       <div className="flex items-center gap-1.5 text-[9px] font-mono text-dune-400">
                         <span className="tabular-nums">
@@ -2005,16 +1940,16 @@ function StepBroll() {
                                 : "bg-panel2 text-dune-400"
                           }`}
                         >
-                          {status === "ready" ? "Ready" : status === "error" ? "Error" : b.source === "wikimedia" ? "photo" : "local"}
+                          {status === "ready" ? "Ready" : status === "error" ? "Error" : b.provider ?? b.source}
                         </span>
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 flex-wrap">
+                  <div className="flex items-center gap-1">
                     {(
                       [
                         ["fullscreen", "Full"],
-                        ["split", "Split 50/50"],
+                        ["split", "Split"],
                         ["pip", "PiP"],
                       ] as Array<[BrollDisplayMode, string]>
                     ).map(([m, lbl]) => (
@@ -2028,7 +1963,7 @@ function StepBroll() {
                             layout: m === "pip" ? "card" : "full",
                           });
                         }}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                        className={`px-2 py-0.5 rounded text-[9px] font-mono font-bold border ${
                           curMode === m
                             ? "bg-gold text-ink border-gold"
                             : "bg-ink border-line text-dune-400 hover:text-cream"
@@ -2040,26 +1975,15 @@ function StepBroll() {
                     <div className="flex-1" />
                     <button
                       type="button"
-                      disabled={swappingId === b.id}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void handleSwapWikimedia(b.id, b.keyword || b.query || "", b.url);
-                      }}
-                      className="text-[9px] font-mono font-bold text-accent hover:underline px-1 disabled:opacity-40"
-                    >
-                      {swappingId === b.id ? "…" : "Swap"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setReplacingId(b.id);
+                        setSwappingId(b.id);
                         setSelectedBrollId(b.id);
-                        replaceInputRef.current?.click();
+                        void runSearch(b.keyword || b.query || "office");
                       }}
-                      className="text-[9px] font-mono font-bold text-gold hover:underline px-1"
+                      className="text-[10px] font-mono font-bold text-gold hover:underline px-1"
                     >
-                      Local
+                      Swap
                     </button>
                     <button
                       type="button"
@@ -2075,6 +1999,90 @@ function StepBroll() {
                 </div>
               );
             })}
+          </div>
+        )}
+      </Section>
+
+      {/* Live Stock Search (Pexels + Pixabay) */}
+      <Section
+        title={swappingId ? "Swap selected clip" : "Stock search (Pexels & Pixabay)"}
+        right={
+          swappingId ? (
+            <button
+              type="button"
+              onClick={() => setSwappingId(null)}
+              className="text-[10px] text-dune-400 hover:text-cream"
+            >
+              Cancel swap
+            </button>
+          ) : undefined
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void runSearch(query);
+          }}
+          className="flex gap-1.5 mb-2"
+        >
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search stock videos…"
+            className="flex-1 bg-ink border border-line rounded-lg px-2.5 py-1.5 text-xs text-cream focus:outline-none focus:border-gold"
+          />
+          <button
+            type="submit"
+            disabled={loading || !query.trim()}
+            className="btn-accent rounded-lg px-3 py-1.5 text-xs disabled:opacity-40"
+          >
+            {loading ? "…" : "Go"}
+          </button>
+        </form>
+
+        <div className="flex flex-wrap gap-1 mb-2.5">
+          {BROLL_QUICK_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => void runSearch(chip)}
+              className="chip rounded-full px-2 py-0.5 text-[9px] font-mono hover:border-gold"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+
+        {!configured && (
+          <p className="text-[11px] text-gold bg-gold/10 border border-gold/40 rounded-lg p-2">
+            Stock B-Roll API keys are not configured on the server yet.
+          </p>
+        )}
+        {error && <p className="text-[11px] text-cut mb-2">{error}</p>}
+
+        {items.length > 0 && (
+          <div className="grid grid-cols-2 gap-2">
+            {items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handlePickStock(item)}
+                className="group relative aspect-video rounded-lg overflow-hidden border-2 border-line hover:border-gold bg-ink text-left"
+              >
+                <img
+                  src={item.thumbnailUrl || item.thumbnail}
+                  alt={item.author}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                />
+                <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-ink/85 text-[8px] font-mono uppercase text-gold">
+                  {item.provider ?? (item.id.startsWith("pxb-") ? "pixabay" : "pexels")}
+                </span>
+                <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-ink/85 text-[8px] font-mono text-cream">
+                  {Math.round(item.duration)}s
+                </span>
+              </button>
+            ))}
           </div>
         )}
       </Section>
@@ -2332,7 +2340,7 @@ function StepAudio() {
 /* ---------------- Step 7: Export + Applied Layers Summary + Brand Kit + Copy Pack ---------------- */
 
 function StepExport() {
-  const { s, setSettings, updateBrandKit, exportNow, cancelExport, downloadSrt, downloadVtt, showToast } = useStudio();
+  const { s, setSettings, updateBrandKit, exportNow, cancelExport, openUpgrade, downloadSrt, downloadVtt, showToast } = useStudio();
   const logRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
@@ -2399,7 +2407,7 @@ function StepExport() {
           {s.deviceProfile.tier === "budget_mobile"
             ? "Mobile / ≤4 GB Guardrail"
             : s.deviceProfile.allow4k
-              ? "Desktop Export (Up to 4K)"
+              ? "Desktop Pro Export"
               : "Device Export Profile"}
         </div>
         <div>{durationGuard.warning ?? s.deviceProfile.note}</div>
@@ -2450,21 +2458,33 @@ function StepExport() {
               <span className="font-mono text-cream uppercase">{s.settings.exportResolution ?? "1080p"}</span>
             </div>
             <div className="grid grid-cols-4 gap-1.5">
-              {(["480p", "720p", "1080p", "4k"] as ExportResolution[]).map((res) => (
-                <button
-                  key={res}
-                  type="button"
-                  disabled={fastModeOn}
-                  onClick={() => setSettings({ exportResolution: res })}
-                  className={`relative rounded-lg py-1 text-[10px] font-mono font-bold uppercase ${
-                    (s.settings.exportResolution ?? "1080p") === res
-                      ? "bg-accent text-ink border border-accent"
-                      : "chip text-dune-300"
-                  }`}
-                >
-                  {res === "4k" ? "4K" : res}
-                </button>
-              ))}
+              {(["480p", "720p", "1080p", "4k"] as ExportResolution[]).map((res) => {
+                const proLocked = !s.isPro && (res === "1080p" || res === "4k");
+                return (
+                  <button
+                    key={res}
+                    type="button"
+                    disabled={fastModeOn}
+                    onClick={() => {
+                      if (proLocked) {
+                        openUpgrade(`Upgrade to Pro or Founder Lifetime to export in ${res === "4k" ? "4K" : res}.`);
+                        return;
+                      }
+                      setSettings({ exportResolution: res });
+                    }}
+                    className={`relative rounded-lg py-1 text-[10px] font-mono font-bold uppercase ${
+                      (s.settings.exportResolution ?? (s.isPro ? "1080p" : "720p")) === res
+                        ? "bg-accent text-ink border border-accent"
+                        : "chip text-dune-300"
+                    }`}
+                  >
+                    {res === "4k" ? "4K" : res}
+                    {proLocked && (
+                      <span className="ml-0.5 text-[7px] text-gold font-bold">PRO</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -2475,21 +2495,33 @@ function StepExport() {
               <span className="font-mono text-cream">{s.settings.exportFps ?? 30} fps</span>
             </div>
             <div className="grid grid-cols-3 gap-1.5">
-              {([24, 30, 60] as ExportFps[]).map((fpsVal) => (
-                <button
-                  key={fpsVal}
-                  type="button"
-                  disabled={fastModeOn}
-                  onClick={() => setSettings({ exportFps: fpsVal })}
-                  className={`rounded-lg py-1 text-[10px] font-mono font-bold ${
-                    (s.settings.exportFps ?? 30) === fpsVal
-                      ? "bg-accent text-ink border border-accent"
-                      : "chip text-dune-300"
-                  }`}
-                >
-                  {fpsVal} fps
-                </button>
-              ))}
+              {([24, 30, 60] as ExportFps[]).map((fpsVal) => {
+                const proLocked = !s.isPro && fpsVal === 60;
+                return (
+                  <button
+                    key={fpsVal}
+                    type="button"
+                    disabled={fastModeOn}
+                    onClick={() => {
+                      if (proLocked) {
+                        openUpgrade("Upgrade to Pro or Founder Lifetime to export at 60 fps.");
+                        return;
+                      }
+                      setSettings({ exportFps: fpsVal });
+                    }}
+                    className={`rounded-lg py-1 text-[10px] font-mono font-bold ${
+                      (s.settings.exportFps ?? 30) === fpsVal
+                        ? "bg-accent text-ink border border-accent"
+                        : "chip text-dune-300"
+                    }`}
+                  >
+                    {fpsVal} fps
+                    {proLocked && (
+                      <span className="ml-1 text-[7px] text-gold font-bold">PRO</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -2698,18 +2730,25 @@ function StepExport() {
             ))}
           </div>
 
-          <label className="flex items-center justify-between gap-2 text-xs cursor-pointer text-dune-200">
+          <label className={`flex items-center justify-between gap-2 text-xs ${s.isPro ? "cursor-pointer text-dune-200" : "text-dune-400"}`}>
             <span className="flex items-center gap-2">
               <input
                 type="checkbox"
-                checked={!s.settings.hideWatermark}
-                onChange={(e) => updateBrandKit({ hideWatermark: !e.target.checked })}
+                checked={s.isPro && s.settings.hideWatermark}
+                disabled={!s.isPro}
+                onChange={(e) => updateBrandKit({ hideWatermark: e.target.checked })}
               />
-              Include subtle ZeroCut watermark
+              Remove ZeroCut watermark (Pro)
             </span>
-            <span className="text-[9px] font-mono uppercase tracking-wider text-keep">
-              Free
-            </span>
+            {!s.isPro && (
+              <button
+                type="button"
+                onClick={() => openUpgrade("Upgrade to Pro for watermark-free 1080p/4K exports and Brand Kits.")}
+                className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-widest bg-gold/15 text-gold border border-gold/40 hover:bg-gold/25"
+              >
+                Pro
+              </button>
+            )}
           </label>
         </div>
       </Section>

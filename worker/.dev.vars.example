@@ -1,0 +1,43 @@
+# ZeroCut API worker — local dev secrets
+# Copy this file to .dev.vars (gitignored) and fill in real values.
+# NEVER commit .dev.vars or real keys.
+
+# Supabase project (Dashboard -> Project Settings -> API)
+SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
+SUPABASE_ANON_KEY=your-anon-key
+
+# Service role key (server-only! used by the worker to read/write tables)
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+
+# Optional: if you prefer local HMAC verification instead of the
+# /auth/v1/user endpoint, set your JWT secret here.
+SUPABASE_JWT_SECRET=your-jwt-secret
+
+# CORS: extra allowed origin(s), comma-separated (no wildcards)
+ALLOWED_ORIGIN=http://localhost:5173
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+
+# Security hardening (server-only secrets — NEVER commit real values)
+# Comma-separated owner emails granted server-side lifetime access
+OWNER_EMAILS=
+# Random salt used to SHA-256 hash client IPs before storing in DB
+IP_HASH_SALT=your-random-ip-hash-salt
+
+# AI provider secrets (Phase 2 — set via `wrangler secret put <NAME>` in prod)
+# NEVER commit real keys or expose them to the frontend.
+GROQ_API_KEY=your-groq-api-key
+DEEPGRAM_API_KEY=your-deepgram-api-key
+GEMINI_API_KEY=your-gemini-api-key
+OPENROUTER_API_KEY=your-openrouter-api-key
+CEREBRAS_API_KEY=your-cerebras-api-key
+
+# B-Roll stock search secrets (Sprint 2B/2C — set via `wrangler secret put <NAME>`)
+PEXELS_API_KEY=your-pexels-api-key
+PIXABAY_API_KEY=your-pixabay-api-key
+
+# Billing & webhook secrets (Phase 5 — server-only!)
+RAZORPAY_KEY_ID=your-razorpay-key-id
+RAZORPAY_KEY_SECRET=your-razorpay-key-secret
+RAZORPAY_WEBHOOK_SECRET=your-razorpay-webhook-secret
+LEMONSQUEEZY_WEBHOOK_SECRET=your-lemonsqueezy-webhook-secret
+LEMONSQUEEZY_CHECKOUT_URL=https://YOUR-STORE.lemonsqueezy.com/buy/YOUR-VARIANT
