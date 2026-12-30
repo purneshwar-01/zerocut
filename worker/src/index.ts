@@ -70,8 +70,34 @@ const IP_RATE_LIMIT_MAX = 60;
 const IP_ANALYZE_HOURLY_MAX = 16;
 const RATE_LIMIT_MAX_KEYS = 10_000;
 const STT_TIMEOUT_MS = 18_000;
-const LLM_TIMEOUT_MS = 22_000;
+const LLM_TIMEOUT_MS = 8_000;
+const ANALYZE_DEADLINE_MS = 24_000;
 const BROLL_TIMEOUT_MS = 8_000;
+
+export interface ProviderAttemptLog {
+  provider: string;
+  model: string;
+  status: number | string;
+  ms: number;
+}
+
+function getEffectiveTimeoutMs(deadlineMs?: number, capMs = LLM_TIMEOUT_MS): number {
+  if (!deadlineMs) return capMs;
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) return 0;
+  return Math.min(capMs, remaining);
+}
+
+function parseHttpStatusFromError(msg: string): number | string {
+  const m = msg.match(/:(\d{3})\b/);
+  if (m) return Number(m[1]);
+  if (/timeout/i.test(msg)) return "timeout";
+  if (/cooling_down/i.test(msg)) return "cooling_down";
+  if (/deadline/i.test(msg)) return "deadline";
+  if (/invalid_schema/i.test(msg)) return "invalid_schema";
+  if (/empty/i.test(msg)) return "empty";
+  return "error";
+}
 
 /* ---------- per-provider/model 429 & 5xx circuit-breaker + round-robin key pool ---------- */
 const providerCooldowns = new Map<string, number>();
@@ -178,15 +204,17 @@ async function fetchWithTimeout(
   url: string,
   init: RequestInit | undefined,
   timeoutMs: number,
-  providerLabel: string
+  providerLabel: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
+  const cappedMs = Math.max(100, timeoutMs);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), cappedMs);
   try {
-    return await fetch(url, { ...(init ?? {}), signal: controller.signal });
+    return await fetchImpl(url, { ...(init ?? {}), signal: controller.signal });
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
-      console.error(JSON.stringify({ event: "provider_timeout", provider: providerLabel, timeoutMs }));
+      console.error(JSON.stringify({ event: "provider_timeout", provider: providerLabel, timeoutMs: cappedMs }));
       throw new Error(`${providerLabel}:timeout`);
     }
     throw err;
@@ -1887,7 +1915,9 @@ async function callGemini(
   apiKey: string,
   model: string,
   prompt: string,
-  contactSheetBase64?: string
+  contactSheetBase64?: string,
+  timeoutMs = LLM_TIMEOUT_MS,
+  fetchImpl: typeof fetch = fetch
 ): Promise<AIBlueprint> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
@@ -1909,7 +1939,7 @@ async function callGemini(
     },
   });
 
-  let res = await fetchWithTimeout(
+  const res = await fetchWithTimeout(
     url,
     {
       method: "POST",
@@ -1919,27 +1949,10 @@ async function callGemini(
       },
       body: reqBody,
     },
-    LLM_TIMEOUT_MS,
-    model
+    Math.min(LLM_TIMEOUT_MS, timeoutMs),
+    model,
+    fetchImpl
   );
-
-  // Smart single retry on transient Gemini 503 overload or 429 throttle
-  if (res.status === 503 || res.status === 429) {
-    await new Promise((r) => setTimeout(r, 900));
-    res = await fetchWithTimeout(
-      url,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: reqBody,
-      },
-      LLM_TIMEOUT_MS,
-      model
-    );
-  }
 
   if (!res.ok) {
     const detail = await readSafeErrorBody(res);
@@ -1969,7 +1982,9 @@ async function callOpenAICompatible(
   model: string,
   prompt: string,
   extraHeaders?: Record<string, string>,
-  isGroq = false
+  isGroq = false,
+  timeoutMs = LLM_TIMEOUT_MS,
+  fetchImpl: typeof fetch = fetch
 ): Promise<AIBlueprint> {
   const send = async (useResponseFormat: boolean) => {
     const body: Record<string, unknown> = {
@@ -1997,8 +2012,9 @@ async function callOpenAICompatible(
         },
         body: JSON.stringify(body),
       },
-      LLM_TIMEOUT_MS,
-      providerTag
+      Math.min(LLM_TIMEOUT_MS, timeoutMs),
+      providerTag,
+      fetchImpl
     );
   };
 
@@ -2221,7 +2237,8 @@ export function isValidMotionCard(m: {
  */
 async function transliterateHinglishWords(
   words: WhisperWord[],
-  keys: { groqSlots: KeyPoolSlot[]; geminiSlots: KeyPoolSlot[] }
+  keys: { groqSlots: KeyPoolSlot[]; geminiSlots: KeyPoolSlot[] },
+  deadlineMs = Date.now() + LLM_TIMEOUT_MS
 ): Promise<WhisperWord[]> {
   if (words.length === 0) return words;
   const hasDevanagari = words.some((w) => /[\u0900-\u097f]/.test(w.word));
@@ -2232,72 +2249,50 @@ async function transliterateHinglishWords(
     if (!suspicious) return words;
   }
 
-  const chunkSize = 180;
+  const chunkSize = 220;
   const out = words.map((w) => ({ ...w }));
+  const offsets: number[] = [];
   for (let offset = 0; offset < out.length; offset += chunkSize) {
-    const slice = out.slice(offset, offset + chunkSize);
-    const indexed = slice.map((w, i) => `${i}:${w.word}`).join(" | ");
-    const prompt = `Convert every word into NATURAL ROMANIZED HINGLISH (Latin script only, zero Devanagari).
+    offsets.push(offset);
+  }
+
+  await Promise.all(
+    offsets.map(async (offset) => {
+      const slice = out.slice(offset, offset + chunkSize);
+      const indexed = slice.map((w, i) => `${i}:${w.word}`).join(" | ");
+      const prompt = `Convert every word into NATURAL ROMANIZED HINGLISH (Latin script only, zero Devanagari).
 Preserve English business/tech terms verbatim (founder, startup, developer, architect, marketing, agriculture, policy, revenue).
 Fix obvious phonetic mistakes ("a culture" -> "agriculture", "the police" -> "policy").
 Return STRICT JSON ONLY: { "words": [string] } with EXACT length ${slice.length} (1-to-1 alignment, same order).
 WORDS: ${indexed}`;
 
-    let converted: string[] | null = null;
-    for (const s of keys.groqSlots) {
-      if (isCircuitOpen(s.slot)) continue;
-      try {
-        const res = await fetchWithTimeout(
-          "https://api.groq.com/openai/v1/chat/completions",
-          {
-            method: "POST",
-            headers: { Authorization: `Bearer ${s.key}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              model: "openai/gpt-oss-20b",
-              temperature: 0.1,
-              max_completion_tokens: 1400,
-              messages: [
-                { role: "system", content: "Return strict JSON only." },
-                { role: "user", content: prompt },
-              ],
-            }),
-          },
-          10_000,
-          `hinglish-groq(${s.slot})`
-        );
-        if (!res.ok) continue;
-        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        const txt = data.choices?.[0]?.message?.content;
-        if (!txt) continue;
-        const parsed = extractJsonObject(txt) as { words?: unknown };
-        if (Array.isArray(parsed.words) && parsed.words.length === slice.length) {
-          converted = parsed.words.map((v) => String(v ?? "").trim());
-          break;
-        }
-      } catch {
-        /* try next slot */
-      }
-    }
-    if (!converted) {
-      for (const s of keys.geminiSlots) {
+      let converted: string[] | null = null;
+      for (const s of keys.groqSlots) {
         if (isCircuitOpen(s.slot)) continue;
+        const budget = getEffectiveTimeoutMs(deadlineMs, LLM_TIMEOUT_MS);
+        if (budget < 800) break;
         try {
           const res = await fetchWithTimeout(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
+            "https://api.groq.com/openai/v1/chat/completions",
             {
               method: "POST",
-              headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
+              headers: { Authorization: `Bearer ${s.key}`, "Content-Type": "application/json" },
               body: JSON.stringify({
-                contents: [{ role: "user", parts: [{ text: prompt }] }],
-                generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+                model: "llama-3.1-8b-instant",
+                temperature: 0.1,
+                max_completion_tokens: 1400,
+                messages: [
+                  { role: "system", content: "Return strict JSON only." },
+                  { role: "user", content: prompt },
+                ],
               }),
             },
-            10_000,
-            `hinglish-gemini(${s.slot})`
+            budget,
+            `hinglish-groq(${s.slot})`
           );
           if (!res.ok) continue;
-          const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-          const txt = data.candidates?.[0]?.content?.parts?.[0]?.text;
+          const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const txt = data.choices?.[0]?.message?.content;
           if (!txt) continue;
           const parsed = extractJsonObject(txt) as { words?: unknown };
           if (Array.isArray(parsed.words) && parsed.words.length === slice.length) {
@@ -2308,15 +2303,48 @@ WORDS: ${indexed}`;
           /* try next slot */
         }
       }
-    }
-    if (converted) {
-      for (let i = 0; i < slice.length; i++) {
-        if (converted[i] && !/[\u0900-\u097f]/.test(converted[i])) {
-          out[offset + i].word = converted[i];
+      if (!converted) {
+        for (const s of keys.geminiSlots) {
+          if (isCircuitOpen(s.slot)) continue;
+          const budget = getEffectiveTimeoutMs(deadlineMs, LLM_TIMEOUT_MS);
+          if (budget < 800) break;
+          try {
+            const res = await fetchWithTimeout(
+              "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
+                body: JSON.stringify({
+                  contents: [{ role: "user", parts: [{ text: prompt }] }],
+                  generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+                }),
+              },
+              budget,
+              `hinglish-gemini(${s.slot})`
+            );
+            if (!res.ok) continue;
+            const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+            const txt = data.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (!txt) continue;
+            const parsed = extractJsonObject(txt) as { words?: unknown };
+            if (Array.isArray(parsed.words) && parsed.words.length === slice.length) {
+              converted = parsed.words.map((v) => String(v ?? "").trim());
+              break;
+            }
+          } catch {
+            /* try next slot */
+          }
         }
       }
-    }
-  }
+      if (converted) {
+        for (let i = 0; i < slice.length; i++) {
+          if (converted[i] && !/[\u0900-\u097f]/.test(converted[i])) {
+            out[offset + i].word = converted[i];
+          }
+        }
+      }
+    })
+  );
   return out;
 }
 
@@ -2631,14 +2659,17 @@ async function runBrollCuratorChain(
   },
   prompt: string,
   words: WhisperWord[],
-  durationSec: number
-): Promise<{ items: BrollSuggestionClean[]; provider: string }> {
-  const attempts: Array<{ name: string; circuitKey: string; run: () => Promise<BrollSuggestionClean[]> }> = [];
+  durationSec: number,
+  deadlineMs = Date.now() + ANALYZE_DEADLINE_MS
+): Promise<{ items: BrollSuggestionClean[]; provider: string; providerAttempts: ProviderAttemptLog[] }> {
+  const attempts: Array<{ name: string; model: string; circuitKey: string; run: (timeoutMs: number) => Promise<BrollSuggestionClean[]> }> = [];
+  const providerAttempts: ProviderAttemptLog[] = [];
   const parseBroll = async (
     label: string,
     url: string,
     apiKey: string,
     model: string,
+    timeoutMs: number,
     isGroq = false,
     extraHeaders?: Record<string, string>
   ): Promise<BrollSuggestionClean[]> => {
@@ -2662,7 +2693,7 @@ async function runBrollCuratorChain(
         },
         body: JSON.stringify(body),
       },
-      14_000,
+      Math.min(LLM_TIMEOUT_MS, timeoutMs),
       label
     );
     if (!res.ok) throw new Error(`${label}:${res.status}`);
@@ -2679,26 +2710,29 @@ async function runBrollCuratorChain(
     }));
   };
 
-  // Dedicated lightweight chain separate from Agent 2 primary so RPM doesn't collide
+  // Fast <1s Groq llama-3.1-8b-instant primary, then llama-3.3-70b-versatile, Gemini 2.5 Flash Lite, OpenRouter
   for (const s of keys.groqSlots) {
     attempts.push({
-      name: `groq-gpt-oss-20b(${s.slot})`,
+      name: `groq-llama-3.1-8b-instant(${s.slot})`,
+      model: "llama-3.1-8b-instant",
       circuitKey: s.slot,
-      run: () => parseBroll(`broll-groq-20b(${s.slot})`, "https://api.groq.com/openai/v1/chat/completions", s.key, "openai/gpt-oss-20b", true),
+      run: (t) => parseBroll(`broll-groq-8b(${s.slot})`, "https://api.groq.com/openai/v1/chat/completions", s.key, "llama-3.1-8b-instant", t, true),
     });
   }
   for (const s of keys.groqSlots) {
     attempts.push({
-      name: `groq-qwen3.8-27b(${s.slot})`,
+      name: `groq-llama-3.3-70b-versatile(${s.slot})`,
+      model: "llama-3.3-70b-versatile",
       circuitKey: s.slot,
-      run: () => parseBroll(`broll-groq-qwen(${s.slot})`, "https://api.groq.com/openai/v1/chat/completions", s.key, "qwen/qwen3.8-27b", true),
+      run: (t) => parseBroll(`broll-groq-70b(${s.slot})`, "https://api.groq.com/openai/v1/chat/completions", s.key, "llama-3.3-70b-versatile", t, true),
     });
   }
   for (const s of keys.geminiSlots) {
     attempts.push({
       name: `gemini-2.5-flash-lite(${s.slot})`,
+      model: "gemini-2.5-flash-lite",
       circuitKey: s.slot,
-      run: async () => {
+      run: async (t) => {
         const res = await fetchWithTimeout(
           `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent`,
           {
@@ -2709,7 +2743,7 @@ async function runBrollCuratorChain(
               generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
             }),
           },
-          14_000,
+          Math.min(LLM_TIMEOUT_MS, t),
           `broll-gemini(${s.slot})`
         );
         if (!res.ok) throw new Error(`broll-gemini:${res.status}`);
@@ -2730,13 +2764,15 @@ async function runBrollCuratorChain(
   for (const s of keys.openRouterSlots) {
     attempts.push({
       name: `openrouter-free(${s.slot})`,
+      model: "openrouter/free",
       circuitKey: s.slot,
-      run: () =>
+      run: (t) =>
         parseBroll(
           `broll-openrouter(${s.slot})`,
           "https://openrouter.ai/api/v1/chat/completions",
           s.key,
           "openrouter/free",
+          t,
           false,
           { "X-Title": "ZeroCut" }
         ),
@@ -2744,12 +2780,23 @@ async function runBrollCuratorChain(
   }
 
   for (const a of attempts) {
-    if (isCircuitOpen(a.circuitKey)) continue;
+    if (isCircuitOpen(a.circuitKey)) {
+      providerAttempts.push({ provider: a.name, model: a.model, status: "cooling_down", ms: 0 });
+      continue;
+    }
+    const budget = getEffectiveTimeoutMs(deadlineMs, LLM_TIMEOUT_MS);
+    if (budget < 800) {
+      providerAttempts.push({ provider: a.name, model: a.model, status: "deadline", ms: 0 });
+      break;
+    }
+    const t0 = Date.now();
     try {
-      const items = await a.run();
-      if (items.length > 0) return { items, provider: a.name };
+      const items = await a.run(budget);
+      providerAttempts.push({ provider: a.name, model: a.model, status: 200, ms: Date.now() - t0 });
+      if (items.length > 0) return { items, provider: a.name, providerAttempts };
     } catch (e) {
       const msg = e instanceof Error ? e.message : "error";
+      providerAttempts.push({ provider: a.name, model: a.model, status: parseHttpStatusFromError(msg), ms: Date.now() - t0 });
       tripCircuit(a.circuitKey, msg);
       console.warn(JSON.stringify({ event: "broll_agent_fallback", provider: a.name, reason: msg }));
     }
@@ -2758,10 +2805,48 @@ async function runBrollCuratorChain(
   return {
     items: extractDeterministicBrollSuggestions(words, durationSec),
     provider: "local-noun-extractor",
+    providerAttempts,
   };
 }
 
-async function runMasterLLMChain(
+function buildFallbackBlueprint(
+  words: WhisperWord[],
+  durationSec: number,
+  telemetry: TelemetryInput | undefined,
+  brollItems: BrollSuggestionClean[],
+  videoAspect?: VideoAspect
+): AIBlueprint {
+  const safeDur = Math.max(0.5, durationSec);
+  const firstWords = words.slice(0, 7).map((w) => w.word).join(" ").trim();
+  const zoomPoints = (telemetry?.energyPeaks ?? [])
+    .slice(0, 8)
+    .filter((p) => p.time >= 1 && p.time < safeDur - 0.5)
+    .map((p) => ({
+      time: Math.round(p.time * 100) / 100,
+      scale: 1.12,
+      duration: 2.0,
+      reason: "energy_peak",
+    }));
+  return AIBlueprintSchema.parse({
+    keep_segments: [{ start: 0, end: safeDur }],
+    removed_retakes: [],
+    removed_fillers: [],
+    captions: [],
+    zoom_points: zoomPoints,
+    hook_text: firstWords.slice(0, 48),
+    copy_pack: { titles: [], caption: "", hashtags: [] },
+    brollSuggestions: brollItems,
+    detectedFormat: safeDur > 120 ? "long" : "short",
+    detectedAspect: videoAspect ?? "portrait",
+    recommendedCaptionStyle: "punch",
+    recommendedMotionTheme: "editorial_cream",
+    emphasisWords: [],
+    motionGraphics: [],
+    videoEffects: [],
+  });
+}
+
+export async function runMasterLLMChain(
   keys: {
     geminiKey: string | null;
     geminiSlots?: KeyPoolSlot[];
@@ -2774,13 +2859,16 @@ async function runMasterLLMChain(
   },
   prompt: string,
   contactSheetBase64?: string,
-  waitUntil?: (p: Promise<unknown>) => void
-): Promise<{ blueprint: AIBlueprint; provider: string }> {
-  const attempts: Array<{ name: string; circuitKey: string; groqModel?: string; run: () => Promise<AIBlueprint> }> = [];
+  waitUntil?: (p: Promise<unknown>) => void,
+  opts?: { deadlineMs?: number; fetchImpl?: typeof fetch; skipCircuitBreaker?: boolean }
+): Promise<{ blueprint: AIBlueprint; provider: string; providerAttempts: ProviderAttemptLog[]; deadlineHit: boolean }> {
+  const deadlineMs = opts?.deadlineMs ?? Date.now() + ANALYZE_DEADLINE_MS;
+  const fetchImpl = opts?.fetchImpl ?? fetch;
+  const providerAttempts: ProviderAttemptLog[] = [];
+  const attempts: Array<{ name: string; model: string; circuitKey: string; groqModel?: string; run: (timeoutMs: number) => Promise<AIBlueprint> }> = [];
   const groqHardcoded = [
-    { name: "groq-gpt-oss-120b", model: "openai/gpt-oss-120b" },
-    { name: "groq-gpt-oss-20b", model: "openai/gpt-oss-20b" },
-    { name: "groq-qwen3.8-27b", model: "qwen/qwen3.8-27b" },
+    { name: "groq-llama-3.3-70b-versatile", model: "llama-3.3-70b-versatile" },
+    { name: "groq-llama-3.1-8b-instant", model: "llama-3.1-8b-instant" },
   ];
 
   const geminiSlots: KeyPoolSlot[] =
@@ -2802,24 +2890,15 @@ async function runMasterLLMChain(
         ? [{ key: keys.openRouterKey, index: 0, slot: "openrouter:0" }]
         : [];
 
-  // 1) Agent 2 Primary: Gemini Flash (rotates ALL key slots before moving to next model/provider)
-  for (const model of ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"]) {
-    for (const s of geminiSlots) {
-      attempts.push({
-        name: `${model}(${s.slot})`,
-        circuitKey: s.slot,
-        run: () => callGemini(s.key, model, prompt, contactSheetBase64),
-      });
-    }
-  }
-  // 2) Groq chat models (rotates ALL key slots per model before failing over)
+  // 1) Agent 2 Primary: Groq (text + telemetry JSON, 1.5-3s latency, zero bloated base64 images)
   for (const g of groqHardcoded) {
     for (const s of groqSlots) {
       attempts.push({
         name: `${g.name}(${s.slot})`,
+        model: g.model,
         circuitKey: s.slot,
         groqModel: g.model,
-        run: () =>
+        run: (t) =>
           callOpenAICompatible(
             g.name,
             "https://api.groq.com/openai/v1/chat/completions",
@@ -2827,8 +2906,21 @@ async function runMasterLLMChain(
             g.model,
             prompt,
             undefined,
-            true
+            true,
+            t,
+            fetchImpl
           ),
+      });
+    }
+  }
+  // 2) Gemini Flash failover (verified live models only, native x-goog-api-key header)
+  for (const model of ["gemini-2.5-flash-lite", "gemini-2.5-flash"]) {
+    for (const s of geminiSlots) {
+      attempts.push({
+        name: `${model}(${s.slot})`,
+        model,
+        circuitKey: s.slot,
+        run: (t) => callGemini(s.key, model, prompt, contactSheetBase64, t, fetchImpl),
       });
     }
   }
@@ -2837,49 +2929,69 @@ async function runMasterLLMChain(
     const k = keys.cerebrasKey;
     attempts.push({
       name: "cerebras",
+      model: "llama-3.3-70b",
       circuitKey: "cerebras:0",
-      run: () =>
+      run: (t) =>
         callOpenAICompatible(
           "cerebras",
           "https://api.cerebras.ai/v1/chat/completions",
           k,
-          "gpt-oss-120b",
-          prompt
+          "llama-3.3-70b",
+          prompt,
+          undefined,
+          false,
+          t,
+          fetchImpl
         ),
     });
   }
   for (const s of orSlots) {
     attempts.push({
       name: `openrouter-free(${s.slot})`,
+      model: "openrouter/free",
       circuitKey: s.slot,
-      run: () =>
+      run: (t) =>
         callOpenAICompatible(
           "openrouter-free",
           "https://openrouter.ai/api/v1/chat/completions",
           s.key,
           "openrouter/free",
           prompt,
-          { "X-Title": "ZeroCut" }
+          { "X-Title": "ZeroCut" },
+          false,
+          t,
+          fetchImpl
         ),
     });
   }
-  // 4) Cloudflare Workers AI LLM last-resort fallback (zero external API keys required)
+  // 4) Cloudflare Workers AI LLM last-resort fast edge fallback
   if (keys.aiBinding) {
     const ab = keys.aiBinding;
     attempts.push({
       name: "cf-ai-llama-3.1-8b",
+      model: "@cf/meta/llama-3.1-8b-instruct",
       circuitKey: "cf-ai-llm",
-      run: async () => {
-        const raw = (await ab.run("@cf/meta/llama-3.1-8b-instruct", {
-          messages: [
-            { role: "system", content: "You output strict JSON blueprints only." },
-            { role: "user", content: prompt.slice(0, 14_000) },
-          ],
-          max_tokens: 2048,
-        })) as { response?: string };
-        const txt = typeof raw?.response === "string" ? raw.response : "";
-        if (!txt) throw new Error("cf-ai-llm:empty");
-        return AIBlueprintSchema.parse(extractJsonObject(txt));
+      run: async (t) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const raw = (await Promise.race([
+            ab.run("@cf/meta/llama-3.1-8b-instruct", {
+              messages: [
+                { role: "system", content: "You output strict JSON blueprints only." },
+                { role: "user", content: prompt.slice(0, 14_000) },
+              ],
+              max_tokens: 2048,
+            }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error("cf-ai-llm:timeout")), Math.max(100, t));
+            }),
+          ])) as { response?: string };
+          const txt = typeof raw?.response === "string" ? raw.response : "";
+          if (!txt) throw new Error("cf-ai-llm:empty");
+          return AIBlueprintSchema.parse(extractJsonObject(txt));
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       },
     });
   }
@@ -2892,23 +3004,40 @@ async function runMasterLLMChain(
   const groqTried = new Set<string>();
   let groqNotFoundCount = 0;
   let groqTotalCount = 0;
+  let deadlineHit = false;
 
   for (const attempt of attempts) {
-    if (isCircuitOpen(attempt.circuitKey)) {
+    if (!opts?.skipCircuitBreaker && isCircuitOpen(attempt.circuitKey)) {
       reasons.push(`${attempt.name}:cooling_down`);
+      providerAttempts.push({ provider: attempt.name, model: attempt.model, status: "cooling_down", ms: 0 });
       continue;
+    }
+    const remaining = deadlineMs - Date.now();
+    if (remaining < 1000) {
+      deadlineHit = true;
+      reasons.push(`${attempt.name}:deadline`);
+      providerAttempts.push({ provider: attempt.name, model: attempt.model, status: "deadline", ms: 0 });
+      break;
     }
     if (attempt.groqModel) {
       groqTried.add(attempt.groqModel);
       groqTotalCount++;
     }
+    const t0 = Date.now();
     try {
-      const blueprint = await attempt.run();
-      return { blueprint, provider: attempt.name };
+      const blueprint = await attempt.run(Math.min(LLM_TIMEOUT_MS, remaining));
+      providerAttempts.push({ provider: attempt.name, model: attempt.model, status: 200, ms: Date.now() - t0 });
+      return { blueprint, provider: attempt.name, providerAttempts, deadlineHit };
     } catch (e) {
       const msg = e instanceof Error ? e.message : "error";
       reasons.push(msg);
-      tripCircuit(attempt.circuitKey, msg);
+      providerAttempts.push({
+        provider: attempt.name,
+        model: attempt.model,
+        status: parseHttpStatusFromError(msg),
+        ms: Date.now() - t0,
+      });
+      if (!opts?.skipCircuitBreaker) tripCircuit(attempt.circuitKey, msg);
       if (attempt.groqModel && /:404\b/i.test(msg)) {
         groqNotFoundCount++;
       }
@@ -2916,12 +3045,15 @@ async function runMasterLLMChain(
     }
   }
 
-  // Self-healing Groq discovery if all hardcoded Groq models returned 404
+  // Self-healing Groq discovery if all hardcoded Groq models returned 404 (and budget allows)
   const discoveryKey = groqSlots[0]?.key ?? keys.groqKey;
-  if (discoveryKey && groqTotalCount > 0 && groqNotFoundCount === groqTotalCount) {
+  const discoveryRemaining = deadlineMs - Date.now();
+  if (!deadlineHit && discoveryRemaining >= 2500 && discoveryKey && groqTotalCount > 0 && groqNotFoundCount === groqTotalCount) {
     const discovered = await discoverActiveGroqModel(discoveryKey, groqTried, waitUntil);
-    if (discovered) {
+    const callRemaining = deadlineMs - Date.now();
+    if (discovered && callRemaining >= 1000) {
       const tag = `groq-auto(${discovered})`;
+      const t0 = Date.now();
       try {
         const blueprint = await callOpenAICompatible(
           tag,
@@ -2930,18 +3062,33 @@ async function runMasterLLMChain(
           discovered,
           prompt,
           undefined,
-          true
+          true,
+          Math.min(LLM_TIMEOUT_MS, callRemaining),
+          fetchImpl
         );
-        return { blueprint, provider: tag };
+        providerAttempts.push({ provider: tag, model: discovered, status: 200, ms: Date.now() - t0 });
+        return { blueprint, provider: tag, providerAttempts, deadlineHit };
       } catch (e) {
         const msg = e instanceof Error ? e.message : "error";
         reasons.push(msg);
+        providerAttempts.push({
+          provider: tag,
+          model: discovered,
+          status: parseHttpStatusFromError(msg),
+          ms: Date.now() - t0,
+        });
         console.warn(JSON.stringify({ event: "llm_fallback", provider: tag, reason: msg }));
       }
     }
   }
 
-  throw new Error(reasons.join(" | ") || "all_providers_failed");
+  const err = new Error(reasons.join(" | ") || "all_providers_failed") as Error & {
+    providerAttempts?: ProviderAttemptLog[];
+    deadlineHit?: boolean;
+  };
+  err.providerAttempts = providerAttempts;
+  err.deadlineHit = deadlineHit;
+  throw err;
 }
 
 const WHISPER_PHANTOM_PHRASES: string[][] = [
@@ -3167,6 +3314,8 @@ app.post("/api/transcribe-chunk", auth, async (c) => {
 });
 
 app.post("/api/ai/analyze", auth, async (c) => {
+  const analyzeStartedAt = Date.now();
+  const analyzeDeadlineMs = analyzeStartedAt + ANALYZE_DEADLINE_MS;
   const userId = c.get("userId");
   const jwtEmail = c.get("email");
   const ipHash = await hashClientIp(c.req.raw, c.env);
@@ -3433,20 +3582,24 @@ app.post("/api/ai/analyze", auth, async (c) => {
       telemetry?.silenceGaps ?? [],
       audioSec
     );
-    // True 95%+ Romanized Hinglish transliteration & phonetic cleanup pass (1-to-1 timestamp preservation)
+    // True 95%+ Romanized Hinglish transliteration & phonetic cleanup pass (1-to-1 timestamp preservation, max 6s)
     if (captionLanguage === "hinglish" && cleanWords.length > 0) {
-      cleanWords = await transliterateHinglishWords(cleanWords, {
-        groqSlots: isByok
-          ? byokGroq
-            ? [{ key: byokGroq, index: 0, slot: "groq:byok" }]
-            : []
-          : getAvailableKeySlots("groq", c.env.GROQ_API_KEY, c.env.GROQ_API_KEYS),
-        geminiSlots: isByok
-          ? byokGemini
-            ? [{ key: byokGemini, index: 0, slot: "gemini:byok" }]
-            : []
-          : getAvailableKeySlots("gemini", c.env.GEMINI_API_KEY, c.env.GEMINI_API_KEYS),
-      });
+      cleanWords = await transliterateHinglishWords(
+        cleanWords,
+        {
+          groqSlots: isByok
+            ? byokGroq
+              ? [{ key: byokGroq, index: 0, slot: "groq:byok" }]
+              : []
+            : getAvailableKeySlots("groq", c.env.GROQ_API_KEY, c.env.GROQ_API_KEYS),
+          geminiSlots: isByok
+            ? byokGemini
+              ? [{ key: byokGemini, index: 0, slot: "gemini:byok" }]
+              : []
+            : getAvailableKeySlots("gemini", c.env.GEMINI_API_KEY, c.env.GEMINI_API_KEYS),
+        },
+        Math.min(analyzeDeadlineMs - 10_000, Date.now() + 6_000)
+      );
     }
     if (cleanWords.length !== whisper.words.length || captionLanguage === "hinglish") {
       whisper = {
@@ -3511,26 +3664,70 @@ app.post("/api/ai/analyze", auth, async (c) => {
 
     const parallelStart = Date.now();
     const [choreoSettled, brollSettled] = await Promise.allSettled([
-      runMasterLLMChain(llmKeys, choreographerPrompt, contactSheetBase64, (p) => c.executionCtx.waitUntil(p)),
+      runMasterLLMChain(
+        llmKeys,
+        choreographerPrompt,
+        contactSheetBase64,
+        (p) => c.executionCtx.waitUntil(p),
+        { deadlineMs: analyzeDeadlineMs }
+      ),
       runBrollCuratorChain(
         { groqSlots, geminiSlots, openRouterSlots },
         brollPrompt,
         whisper.words,
-        Math.max(0.5, audioSec)
+        Math.max(0.5, audioSec),
+        analyzeDeadlineMs
       ),
     ]);
     const agentElapsedMs = Date.now() - parallelStart;
 
-    if (choreoSettled.status !== "fulfilled") {
-      throw choreoSettled.reason instanceof Error
-        ? choreoSettled.reason
-        : new Error("choreographer_failed");
-    }
-    const { blueprint, provider } = choreoSettled.value;
     const brollCuratorResult =
       brollSettled.status === "fulfilled"
         ? brollSettled.value
-        : { items: extractDeterministicBrollSuggestions(whisper.words, Math.max(0.5, audioSec)), provider: "local-noun-extractor" };
+        : {
+            items: extractDeterministicBrollSuggestions(whisper.words, Math.max(0.5, audioSec)),
+            provider: "local-noun-extractor",
+            providerAttempts: [] as ProviderAttemptLog[],
+          };
+
+    let blueprint: AIBlueprint;
+    let provider: string;
+    let providerAttempts: ProviderAttemptLog[];
+    let deadlineHit = false;
+    let usedFallbackBlueprint = false;
+
+    if (choreoSettled.status === "fulfilled") {
+      blueprint = choreoSettled.value.blueprint;
+      provider = choreoSettled.value.provider;
+      providerAttempts = [...choreoSettled.value.providerAttempts, ...brollCuratorResult.providerAttempts];
+      deadlineHit = choreoSettled.value.deadlineHit;
+    } else {
+      const errObj = choreoSettled.reason as Error & { providerAttempts?: ProviderAttemptLog[]; deadlineHit?: boolean };
+      providerAttempts = [...(errObj?.providerAttempts ?? []), ...brollCuratorResult.providerAttempts];
+      deadlineHit = Boolean(errObj?.deadlineHit) || Date.now() >= analyzeDeadlineMs;
+      if (whisper.words.length === 0) {
+        throw errObj instanceof Error ? errObj : new Error("choreographer_failed");
+      }
+      // Always return a valid deterministic fallback blueprint rather than timing out at 45s
+      blueprint = buildFallbackBlueprint(
+        whisper.words,
+        Math.max(0.5, audioSec),
+        telemetry,
+        brollCuratorResult.items,
+        videoAspect
+      );
+      provider = deadlineHit ? "local-deadline-fallback" : "local-fallback";
+      usedFallbackBlueprint = true;
+      console.warn(
+        JSON.stringify({
+          event: "ai_analyze_fallback_blueprint",
+          provider,
+          deadlineHit,
+          elapsedMs: Date.now() - analyzeStartedAt,
+          attemptCount: providerAttempts.length,
+        })
+      );
+    }
     usedProvider = `${whisper.sttProvider}+${provider}+${brollCuratorResult.provider}${isByok ? ":byok" : ""}`;
 
     // Clamp blueprint segment bounds safely to audio duration
@@ -3718,6 +3915,10 @@ app.post("/api/ai/analyze", auth, async (c) => {
         choreographerProvider: provider,
         brollProvider: brollCuratorResult.provider,
         elapsedMs: agentElapsedMs,
+        totalMs: Date.now() - analyzeStartedAt,
+        deadlineHit,
+        fallback: usedFallbackBlueprint,
+        providerAttempts,
       },
       byok: isByok,
       isLifetime: access.isLifetime,

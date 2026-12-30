@@ -44,6 +44,15 @@ export interface AIAnalyzeOptions {
 export interface AIAnalyzeResponse {
   ok: true;
   provider: string;
+  agentTelemetry?: {
+    choreographerProvider: string;
+    brollProvider: string;
+    elapsedMs: number;
+    totalMs?: number;
+    deadlineHit?: boolean;
+    fallback?: boolean;
+    providerAttempts?: Array<{ provider: string; model: string; status: number | string; ms: number }>;
+  };
   byok: boolean;
   creditsRemaining: number | null;
   audioSec: number;
@@ -85,7 +94,7 @@ export class AIAnalyzeError extends Error {
 }
 
 const CHUNK_TIMEOUT_MS = 25_000;
-const ANALYZE_TIMEOUT_MS = 45_000;
+const ANALYZE_TIMEOUT_MS = 60_000;
 const BROLL_TIMEOUT_MS = 8_000;
 
 export interface AuthSessionDeps {
@@ -373,7 +382,7 @@ export async function requestAIAnalyze(
     throw new AIAnalyzeError(
       "network_error",
       isTimeout
-        ? "AI Director timed out after 45s. Please retry."
+        ? "AI Director timed out after 60s. Please retry."
         : "Could not reach the ZeroCut AI service. Falling back to local silence cutting.",
       isTimeout ? 504 : 0
     );
