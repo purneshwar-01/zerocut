@@ -35,7 +35,7 @@ import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normali
 import { getEffectCatalogEntry } from "@/lib/effects";
 import { getMotionCatalogEntry, resolveMotionDisplayMode } from "@/lib/motionGraphics";
 import { getSpeakerCropRectForSpotlight, segmentSingleSpeakerFrozenCutout } from "@/lib/personSegmentation";
-import { analyzeVirtualCameras } from "@/lib/virtualCam";
+import { analyzeVirtualCameras, buildCameraSegmentsFromDiarization } from "@/lib/virtualCam";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
 import {
@@ -857,6 +857,13 @@ export default function StudioApp() {
       return;
     }
 
+    // Strict pre-API credit gate (skip only for cached/BYOK/lifetime)
+    if (!hasActiveByok() && !isLifetime && plan !== null && (plan.credits ?? 0) <= 0) {
+      openUpgrade("You have used all available credits. Upgrade to continue.");
+      showToast("0 credits remaining — upgrade to run AI Magic Cut");
+      return;
+    }
+
     patch({ aiAnalyzing: { active: true, pct: 5, stage: "Extracting 16 kHz audio…" } });
 
     try {
@@ -963,6 +970,8 @@ export default function StudioApp() {
     s.cuts,
     s.analysis,
     user,
+    plan,
+    isLifetime,
     getAccessToken,
     applyAIBlueprint,
     analyze,
@@ -2324,6 +2333,14 @@ export default function StudioApp() {
         if (!user && !byokActive) {
           throw new Error("Please sign in with Google to run AI Auto-Edit.");
         }
+        if (!byokActive && !isLifetime && plan !== null && (plan.credits ?? 0) <= 0) {
+          openUpgrade("You have used all available credits. Upgrade to continue.");
+          throw new AIAnalyzeError(
+            "insufficient_credits",
+            "You have used all available credits. Upgrade to continue.",
+            402
+          );
+        }
         const token = await getAccessToken();
         if (!token) {
           throw new Error("Your session expired. Please sign in with Google again.");
@@ -2525,39 +2542,42 @@ export default function StudioApp() {
     const zoomCount = blueprint.zoom_points.length;
 
     let resolvedBroll: BrollClip[] = [];
-    if (cfg.autoApply.broll && blueprint.brollSuggestions && blueprint.brollSuggestions.length > 0) {
-      const orientation = await probeVideoOrientation(file);
-      const settled = await Promise.allSettled(
-        blueprint.brollSuggestions.map(async (sug) => {
-          const res = await searchBrollStock(sug.query, orientation, 4);
-          const first = res.configured ? res.items[0] : undefined;
-          if (!first?.videoUrl) return null;
-          const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
-          const clip: BrollClip = {
-            id: uid(),
-            start: sug.start,
-            end: sug.end,
-            source: provider,
-            provider,
-            mediaType: "video",
-            url: getProxiedBrollUrl(first.videoUrl),
-            thumbnail: first.thumbnailUrl || first.thumbnail,
-            query: sug.query,
-            keyword: sug.query,
-            layout: sug.layout === "card" ? "card" : "full",
-            displayMode: sug.layout === "card" ? "pip" : s.defaultBrollMode,
-            author: first.author,
-          };
-          pushFeed(`B-Roll added: '${sug.query}' at ${fmtTime(sug.start)}`, "done");
-          return clip;
-        })
-      );
-      resolvedBroll = settled
-        .filter((r): r is PromiseFulfilledResult<BrollClip | null> => r.status === "fulfilled")
-        .map((r) => r.value)
-        .filter((c): c is BrollClip => c !== null && Boolean(c.url));
-      // Zero-Ghost fallback: if cloud B-Roll returned empty (e.g. missing stock keys), fill with verified Wikimedia photos
-      if (resolvedBroll.length === 0) {
+    if (cfg.autoApply.broll) {
+      const suggestions = blueprint.brollSuggestions ?? [];
+      if (suggestions.length > 0) {
+        const orientation = await probeVideoOrientation(file);
+        const settled = await Promise.allSettled(
+          suggestions.map(async (sug) => {
+            const res = await searchBrollStock(sug.query, orientation, 4);
+            const first = res.configured ? res.items[0] : undefined;
+            if (!first?.videoUrl) return null;
+            const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
+            const clip: BrollClip = {
+              id: uid(),
+              start: sug.start,
+              end: sug.end,
+              source: provider,
+              provider,
+              mediaType: "video",
+              url: getProxiedBrollUrl(first.videoUrl),
+              thumbnail: first.thumbnailUrl || first.thumbnail,
+              query: sug.query,
+              keyword: sug.query,
+              layout: sug.layout === "card" ? "card" : "full",
+              displayMode: sug.layout === "card" ? "pip" : s.defaultBrollMode,
+              author: first.author,
+            };
+            pushFeed(`B-Roll added: '${sug.query}' at ${fmtTime(sug.start)}`, "done");
+            return clip;
+          })
+        );
+        resolvedBroll = settled
+          .filter((r): r is PromiseFulfilledResult<BrollClip | null> => r.status === "fulfilled")
+          .map((r) => r.value)
+          .filter((c): c is BrollClip => c !== null && Boolean(c.url));
+      }
+      // Zero-Ghost fallback: if cloud B-Roll returned empty (or agent emitted 0 cues), fill with verified Wikimedia photos
+      if (resolvedBroll.length === 0 && words.length > 0) {
         const videoAspect = await probeVideoAspect(file);
         const estDur = videoDurationRef.current || tel?.duration || s.duration || 10;
         const userLocalClips = s.brollClips.filter((b) => b.source === "local" && Boolean(b.url));
@@ -2594,6 +2614,22 @@ export default function StudioApp() {
     if (camRes) {
       camSegments = camRes.cameraSegments;
       camFaceProfile = camRes.faceProfile;
+      // Upgrade to Deepgram diarization-synced switching when speaker IDs are available
+      if (
+        camFaceProfile.speakerCount >= 2 &&
+        words.some((w) => typeof w.speaker === "number")
+      ) {
+        const diarizedSegs = buildCameraSegmentsFromDiarization(
+          words,
+          camFaceProfile,
+          videoDurationRef.current || tel?.duration || s.duration || 10,
+          s.cameraTransition
+        );
+        if (diarizedSegs.length >= 2) {
+          camSegments = diarizedSegs;
+          pushFeed(`Speaker-synced 3-Cam: locked ${diarizedSegs.length} diarized angle switches`, "done");
+        }
+      }
       patchCounts({ cam: camSegments.length });
       pushFeed(`Virtual 3-Cam: ${camSegments.length} angle switch${camSegments.length === 1 ? "" : "es"} mapped`, "done");
     }
@@ -2843,6 +2879,7 @@ export default function StudioApp() {
     s.settings,
     s.cuts,
     user,
+    plan,
     isLifetime,
     getAccessToken,
     openUpgrade,

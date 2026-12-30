@@ -5,6 +5,7 @@
    - Real animated line_chart, bar_chart, timeline_step, before_after, stat_counter, dot_matrix, quote_card */
 
 import type {
+  FaceProfile,
   MotionChartPoint,
   MotionDisplayMode,
   MotionGraphicItem,
@@ -509,8 +510,8 @@ export const MOTION_GRAPHIC_CATALOG: MotionCatalogEntry[] = [
     icon: "⊞",
     defaultItem: {
       kind: "bento_grid",
-      title: "Four Rules",
-      steps: ["Hook Fast", "Cut Pauses", "Show Proof", "Loop Ending"],
+      title: "Four Pillars",
+      steps: ["Clear Hook", "Strong Pacing", "Visual Context", "Clean Ending"],
       displayMode: "cutaway",
     },
   },
@@ -2290,6 +2291,34 @@ function drawBehindSpeakerHeadline(
  * Renders crisp typography, animated counter, and accent underline over video
  * with soft dark text shadow only for readability.
  */
+function resolveFaceSafeOverlayPos(
+  item: MotionGraphicItem,
+  isVertical: boolean,
+  faceProfile?: FaceProfile | null
+): { x: number; y: number } {
+  if (typeof item.x === "number" && typeof item.y === "number") {
+    return {
+      x: Math.max(0.18, Math.min(0.82, item.x)),
+      y: Math.max(0.1, Math.min(0.76, item.y)),
+    };
+  }
+  if (faceProfile && faceProfile.speakerCount > 0) {
+    const face = faceProfile.left ?? faceProfile.right;
+    if (face) {
+      // Single-speaker face near upper-middle: push overlay cleanly to opposite horizontal margin or upper/lower safe zone
+      if (faceProfile.speakerCount === 1) {
+        if (!isVertical) {
+          return { x: face.x < 0.5 ? 0.72 : 0.28, y: 0.22 };
+        }
+        return { x: 0.5, y: face.y < 0.42 ? 0.72 : 0.14 };
+      }
+      // 2-speaker interview: center-top or lower-third clear of both faces
+      return { x: 0.5, y: isVertical ? 0.12 : 0.14 };
+    }
+  }
+  return { x: 0.5, y: isVertical ? 0.14 : 0.15 };
+}
+
 function drawNoBgOverlay(
   ctx: CanvasRenderingContext2D,
   item: MotionGraphicItem,
@@ -2298,7 +2327,8 @@ function drawNoBgOverlay(
   elapsed: number,
   remaining: number,
   theme: MotionThemePalette,
-  selected: boolean
+  selected: boolean,
+  faceProfile?: FaceProfile | null
 ): void {
   const enter = spring(elapsed, { stiffness: 270, damping: 19, mass: 1 });
   const exit = fadeOutTail(remaining, 0.22);
@@ -2307,8 +2337,9 @@ function drawNoBgOverlay(
 
   const isVertical = h > w;
   const minD = Math.min(w, h);
-  const cx = typeof item.x === "number" ? Math.max(0.18, Math.min(0.82, item.x)) * w : w * 0.5;
-  const cy = typeof item.y === "number" ? Math.max(0.10, Math.min(0.75, item.y)) * h : h * (isVertical ? 0.16 : 0.15);
+  const safeAnchor = resolveFaceSafeOverlayPos(item, isVertical, faceProfile);
+  const cx = safeAnchor.x * w;
+  const cy = safeAnchor.y * h;
   const floatY = Math.sin(elapsed * 2.0) * 2;
   const slideY = (1 - Math.min(1.05, enter)) * 18 + floatY;
   const maxTW = w * (isVertical ? 0.86 : 0.72);
@@ -2440,7 +2471,8 @@ export function renderMotionGraphicsOnCanvas(
   motionGraphics: MotionGraphicItem[] | undefined,
   selectedId?: string | null,
   personCutout?: HTMLCanvasElement | null,
-  customAccent?: string
+  customAccent?: string,
+  faceProfile?: FaceProfile | null
 ): void {
   if (!motionGraphics || motionGraphics.length === 0) return;
   const hasCutout = Boolean(personCutout && personCutout.width > 0 && personCutout.height > 0);
@@ -2504,7 +2536,8 @@ export function renderMotionGraphicsOnCanvas(
       elapsed,
       remaining,
       theme,
-      Boolean(selectedId && item.id === selectedId)
+      Boolean(selectedId && item.id === selectedId),
+      faceProfile
     );
   }
 }

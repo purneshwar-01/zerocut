@@ -1978,6 +1978,7 @@ function StepBroll() {
                   <div className="flex items-center gap-2 mb-1.5">
                     {b.thumbnail ? (
                       <img
+                        loading="lazy"
                         src={b.thumbnail}
                         alt={b.keyword || b.query || "B-roll"}
                         className="w-12 h-8 rounded object-cover border border-line shrink-0"
@@ -2135,6 +2136,7 @@ function StepBroll() {
                 className="group relative aspect-video rounded-lg overflow-hidden border-2 border-line hover:border-gold bg-ink text-left"
               >
                 <img
+                  loading="lazy"
                   src={item.thumbnailUrl || item.thumbnail}
                   alt={item.author}
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform"

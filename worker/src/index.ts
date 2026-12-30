@@ -785,6 +785,7 @@ const WordTimestampSchema = z.object({
   word: z.string(),
   start: NonNegNum,
   end: NonNegNum,
+  speaker: z.coerce.number().int().nonnegative().optional(),
 });
 
 const SegmentRangeSchema = z.object({
@@ -1117,12 +1118,14 @@ interface WhisperWord {
   word: string;
   start: number;
   end: number;
+  speaker?: number;
 }
 
 interface WhisperSegment {
   start: number;
   end: number;
   text: string;
+  speaker?: number;
 }
 
 interface WhisperResult {
@@ -1189,11 +1192,12 @@ function getVibeGuidance(vibe: DirectorVibe): string {
 function getCaptionLanguageRules(captionLanguage: CaptionLanguage, detectedLanguage?: string): string {
   switch (captionLanguage) {
     case "hinglish":
-      return `CAPTION LANGUAGE LOCK (HINGLISH — STRICT):
+      return `CAPTION LANGUAGE LOCK (HINGLISH — STRICT hi-Latn):
 - Output captions, hook_text, and normalizedWords STRICTLY in NATURAL ROMANIZED HINGLISH (Latin script) preserving the EXACT spoken Hindi + English words (e.g., "Aap kaun hain aur kya karte hain? Main ek startup founder hoon.").
-- NEVER translate Hindi speech into pure English! Keep Hindi words like "aap", "kaun", "hain", "aur", "kya", "main", "ek", "yeh", "bhai", "dekho", "matlab", "ekdum", "yaar" in Romanized Hindi.
+- NEVER translate Hindi speech into broken English or mishear domain words ("agriculture" must NOT become "a culture", "policy" must NOT become "the police", "scheme" must NOT become "scream", "revenue" must NOT become "review").
+- Keep Hindi words like "aap", "kaun", "hain", "aur", "kya", "main", "ek", "yeh", "bhai", "dekho", "matlab", "ekdum", "yaar" in Romanized Hindi.
 - NEVER output Devanagari script when Hinglish is selected.
-- If the transcript contains Devanagari words or translated English phrases, include clean Romanized Hinglish replacements in "normalizedWords" with their exact 0-based [#index] values.`;
+- Fix obvious phonetic/domain transcription typos in "normalizedWords" using exact 0-based [#index] values without changing the speaker's meaning.`;
     case "hi":
       return `CAPTION LANGUAGE LOCK (HINDI):
 - Output captions, hook_text, and normalizedWords in clean Devanagari script matching the spoken Hindi.
@@ -1413,10 +1417,10 @@ async function runGroqWhisper(
   } else if (captionLanguage === "hi") {
     form.append("language", "hi");
   } else if (captionLanguage === "hinglish") {
-    // Omit language so Whisper doesn't force English translation; strongly guide Romanized Hinglish via prompt.
+    // Omit language so Whisper doesn't force English translation; guide natural Romanized Hinglish + common domain terms.
     form.append(
       "prompt",
-      "Aap kaun hain aur kya karte hain? Main ek startup founder hoon, yeh mera product hai."
+      "Aap kaun hain aur kya karte hain? Main ek startup founder hoon. Yeh agriculture, government policy, revenue, growth, aur product strategy ki baat hai."
     );
   } else if (legacyLanguage && legacyLanguage !== "auto") {
     form.append("language", legacyLanguage);
@@ -1493,16 +1497,25 @@ function buildSegmentsFromWords(words: WhisperWord[]): WhisperSegment[] {
   let buf: WhisperWord[] = [];
   const flush = () => {
     if (buf.length === 0) return;
+    const spk = buf.find((w) => typeof w.speaker === "number")?.speaker;
     segments.push({
       start: buf[0].start,
       end: Math.max(buf[0].start, buf[buf.length - 1].end),
       text: buf.map((w) => w.word).join(" ").trim(),
+      ...(typeof spk === "number" ? { speaker: spk } : {}),
     });
     buf = [];
   };
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
-    if (buf.length > 0 && w.start - buf[buf.length - 1].end > 0.8) flush();
+    const prev = buf[buf.length - 1];
+    if (
+      buf.length > 0 &&
+      (w.start - prev.end > 0.8 ||
+        (typeof w.speaker === "number" && typeof prev.speaker === "number" && w.speaker !== prev.speaker))
+    ) {
+      flush();
+    }
     buf.push(w);
     if (buf.length >= 12 || /[.!?।]$/.test(w.word)) flush();
   }
@@ -1516,7 +1529,7 @@ async function runDeepgramNova3(
   captionLanguage: CaptionLanguage
 ): Promise<WhisperResult> {
   const dgLang = captionLanguage === "en" ? "en" : captionLanguage === "hi" ? "hi" : "multi";
-  const url = `https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&language=${dgLang}`;
+  const url = `https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&diarize=true&language=${dgLang}`;
   const bytes = await audio.arrayBuffer();
 
   const res = await fetchWithTimeout(
@@ -1546,7 +1559,7 @@ async function runDeepgramNova3(
         detected_language?: string;
         alternatives?: Array<{
           transcript?: string;
-          words?: Array<{ word?: string; punctuated_word?: string; start?: number; end?: number }>;
+          words?: Array<{ word?: string; punctuated_word?: string; start?: number; end?: number; speaker?: number }>;
         }>;
       }>;
     };
@@ -1559,7 +1572,8 @@ async function runDeepgramNova3(
       const text = (w.punctuated_word ?? w.word ?? "").trim();
       const start = typeof w.start === "number" ? Math.max(0, w.start) : 0;
       const end = typeof w.end === "number" ? Math.max(start, w.end) : start;
-      return { word: text, start, end };
+      const speaker = typeof w.speaker === "number" && w.speaker >= 0 ? w.speaker : undefined;
+      return { word: text, start, end, ...(speaker !== undefined ? { speaker } : {}) };
     })
     .filter((w) => w.word.length > 0);
 
@@ -2080,6 +2094,35 @@ export function mergeAgentOutputs(opts: {
   return { motionGraphics: opts.motionGraphics, brollSuggestions: filteredBroll };
 }
 
+const DUMMY_PHRASE_RE = /\b(cut pauses|show proof|execute|hook fast|next step|point 0\d)\b/i;
+const REPEATED_FILLER_RE = /\b(\w+(?:\s+\w+){0,2})\s*,\s*\1\b/i;
+
+/**
+ * Strict sanitizer rejecting dummy template placeholders, identical before/after
+ * cards, repeated filler loops, and empty/broken titles.
+ */
+export function isValidMotionCard(m: {
+  title?: string;
+  beforeText?: string;
+  afterText?: string;
+  steps?: string[];
+  kind?: string;
+}): boolean {
+  const title = (m.title ?? "").trim();
+  if (!title || title.length < 2) return false;
+  if (DUMMY_PHRASE_RE.test(title)) return false;
+  if (REPEATED_FILLER_RE.test(title)) return false;
+  if (m.kind === "before_after" || m.kind === "script_rewrite" || m.kind === "split_compare") {
+    const b = (m.beforeText ?? "").trim().toLowerCase().replace(/[^a-z0-9\s]/g, "");
+    const a = (m.afterText ?? "").trim().toLowerCase().replace(/[^a-z0-9\s]/g, "");
+    if (!b || !a || b === a) return false;
+  }
+  if (Array.isArray(m.steps)) {
+    if (m.steps.some((s) => DUMMY_PHRASE_RE.test(s) || REPEATED_FILLER_RE.test(s))) return false;
+  }
+  return true;
+}
+
 function sanitizeMotionGraphics(
   raw: MotionGraphicItem[] | undefined,
   opts: {
@@ -2114,7 +2157,7 @@ function sanitizeMotionGraphics(
           label: it.label.trim().slice(0, 48),
           value: it.value?.trim().slice(0, 24) || undefined,
         }))
-        .filter((it) => it.label.length > 0)
+        .filter((it) => it.label.length > 0 && !DUMMY_PHRASE_RE.test(it.label))
         .slice(0, 4);
       const safeValue =
         (m.kind === "dot_grid" || m.kind === "dot_matrix") && typeof m.value === "number"
@@ -2122,7 +2165,7 @@ function sanitizeMotionGraphics(
           : m.value;
       const safeSteps = m.steps
         ?.map((s) => s.trim().slice(0, 40))
-        .filter((s) => s.length > 0)
+        .filter((s) => s.length > 0 && !DUMMY_PHRASE_RE.test(s) && !REPEATED_FILLER_RE.test(s))
         .slice(0, 5);
       const safeChartData = m.chartData
         ?.map((pt) => ({
@@ -2133,7 +2176,7 @@ function sanitizeMotionGraphics(
         .filter((pt) => pt.label.length > 0)
         .slice(0, 7);
 
-      return {
+      const candidate = {
         id: m.id?.trim() || `mg-${idx + 1}`,
         kind: m.kind,
         theme: m.theme || opts.defaultTheme,
@@ -2155,6 +2198,7 @@ function sanitizeMotionGraphics(
         x: m.x,
         y: m.y,
       } satisfies MotionGraphicItem;
+      return isValidMotionCard(candidate) ? candidate : null;
     })
     .filter((m): m is NonNullable<typeof m> => m !== null)
     .sort((a, b) => a.start - b.start);
@@ -2526,6 +2570,7 @@ async function runMasterLLMChain(
     openRouterKey: string | null;
     openRouterSlots?: KeyPoolSlot[];
     cerebrasKey: string | null;
+    aiBinding?: Bindings["AI"];
   },
   prompt: string,
   contactSheetBase64?: string,
@@ -2616,6 +2661,26 @@ async function runMasterLLMChain(
           prompt,
           { "X-Title": "ZeroCut" }
         ),
+    });
+  }
+  // 4) Cloudflare Workers AI LLM last-resort fallback (zero external API keys required)
+  if (keys.aiBinding) {
+    const ab = keys.aiBinding;
+    attempts.push({
+      name: "cf-ai-llama-3.1-8b",
+      circuitKey: "cf-ai-llm",
+      run: async () => {
+        const raw = (await ab.run("@cf/meta/llama-3.1-8b-instruct", {
+          messages: [
+            { role: "system", content: "You output strict JSON blueprints only." },
+            { role: "user", content: prompt.slice(0, 14_000) },
+          ],
+          max_tokens: 2048,
+        })) as { response?: string };
+        const txt = typeof raw?.response === "string" ? raw.response : "";
+        if (!txt) throw new Error("cf-ai-llm:empty");
+        return AIBlueprintSchema.parse(extractJsonObject(txt));
+      },
     });
   }
 
@@ -2755,8 +2820,29 @@ function stripWhisperHallucinations(
 
 const MAX_CHUNK_AUDIO_BYTES = 6 * 1024 * 1024; // 6 MB max per chunk
 
-/* ---------- POST /api/transcribe-chunk (protected, 24 req/60s, NO credit deduction) ---------- */
+/* ---------- Strict pre-API credit/quota gate (zero wasted upstream API cost) ---------- */
+export function isCreditGateBlocked(access: { isLifetime: boolean; credits: number | null }, hasByok = false): boolean {
+  if (hasByok || access.isLifetime) return false;
+  return (access.credits ?? 0) <= 0;
+}
+
+const INSUFFICIENT_CREDITS_PAYLOAD = {
+  ok: false,
+  code: "INSUFFICIENT_CREDITS",
+  error: "INSUFFICIENT_CREDITS",
+  message: "You have used all available credits. Upgrade to continue.",
+} as const;
+
+/* ---------- POST /api/transcribe-chunk (protected, credit-gated, 24 req/60s) ---------- */
 app.post("/api/transcribe-chunk", auth, async (c) => {
+  const byokGroqEarly = sanitizeKeyHeader(c.req.header("X-User-Groq-Key"));
+  if (!byokGroqEarly) {
+    const ipHash = await hashClientIp(c.req.raw, c.env);
+    const access = await resolveUserAccess(c.env, c.get("userId"), c.get("email"), ipHash);
+    if (isCreditGateBlocked(access, false)) {
+      return c.json(INSUFFICIENT_CREDITS_PAYLOAD, 402);
+    }
+  }
   const rlKey = c.get("userId") || getClientIp(c.req.raw);
   const rl = checkBucket(chunkRateBuckets, rlKey, CHUNK_RATE_LIMIT_MAX);
   if (!rl.allowed) {
@@ -2851,6 +2937,7 @@ app.post("/api/transcribe-chunk", auth, async (c) => {
       word: w.word,
       start: round3(w.start),
       end: round3(Math.max(w.start, w.end)),
+      ...(typeof w.speaker === "number" ? { speaker: w.speaker } : {}),
     }));
     const cleanText =
       localFiltered.length === res.words.length
@@ -2877,8 +2964,12 @@ app.post("/api/ai/analyze", auth, async (c) => {
   const jwtEmail = c.get("email");
   const ipHash = await hashClientIp(c.req.raw, c.env);
 
-  // 1) Resolve server-side owner/lifetime status & ensure initial free grant exists
+  // 1) Resolve server-side owner/lifetime status & enforce credit gate BEFORE parsing payload or calling any API
+  const byokGroqEarly = sanitizeKeyHeader(c.req.header("X-User-Groq-Key"));
   const access = await resolveUserAccess(c.env, userId, jwtEmail, ipHash);
+  if (isCreditGateBlocked(access, Boolean(byokGroqEarly))) {
+    return c.json(INSUFFICIENT_CREDITS_PAYLOAD, 402);
+  }
 
   // 2) Sliding-window per-user rate limit (skip free-tier IP hourly cap for lifetime owner)
   const rl = checkBucket(userRateBuckets, userId, USER_RATE_LIMIT_MAX);
@@ -3192,6 +3283,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
       openRouterKey: openRouterSlots[0]?.key ?? null,
       openRouterSlots,
       cerebrasKey: isByok ? null : c.env.CEREBRAS_API_KEY?.trim() || null,
+      aiBinding: isByok ? undefined : c.env.AI,
     };
 
     const parallelStart = Date.now();
@@ -3938,6 +4030,11 @@ function scoreBrollCandidate(
 }
 
 app.get("/api/broll/search", auth, async (c) => {
+  const ipHashEarly = await hashClientIp(c.req.raw, c.env);
+  const accessEarly = await resolveUserAccess(c.env, c.get("userId"), c.get("email"), ipHashEarly);
+  if (isCreditGateBlocked(accessEarly, false)) {
+    return c.json(INSUFFICIENT_CREDITS_PAYLOAD, 402);
+  }
   const rlKey = c.get("userId") || getClientIp(c.req.raw);
   const rl = checkBucket(brollRateBuckets, rlKey, BROLL_SEARCH_RATE_LIMIT_MAX);
   if (!rl.allowed) {
@@ -4188,8 +4285,14 @@ app.get("/api/broll/media", async (c) => {
   });
 });
 
-/* ---------- route aliases for V4.0B 3-agent endpoint names (zero duplication) ---------- */
+/* ---------- route aliases for V4.0B/V4.1 3-agent endpoint names (zero duplication) ---------- */
 app.post("/api/transcribe", (c) => {
+  const url = new URL(c.req.url);
+  url.pathname = "/api/transcribe-chunk";
+  return app.fetch(new Request(url.toString(), c.req.raw), c.env, c.executionCtx);
+});
+
+app.post("/api/ai/transcribe", (c) => {
   const url = new URL(c.req.url);
   url.pathname = "/api/transcribe-chunk";
   return app.fetch(new Request(url.toString(), c.req.raw), c.env, c.executionCtx);

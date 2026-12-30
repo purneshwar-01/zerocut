@@ -488,8 +488,9 @@ export async function exportWithWebCodecs(
       mixedAudio = null;
     }
 
-    // Lock CFR total duration precisely to mixed audio duration when present (zero A/V drift!)
-    const exactDurationSec = mixedAudio ? mixedAudio.length / mixedAudio.sampleRate : keepsDur;
+    // Lock CFR total duration precisely to min(mixedAudio, realVideoDur) — ZERO black tail frames!
+    const rawMixedDur = mixedAudio ? mixedAudio.length / mixedAudio.sampleRate : keepsDur;
+    const exactDurationSec = Math.min(rawMixedDur, keepsDur, realVideoDur);
     const totalFrames = Math.max(1, Math.round(exactDurationSec * fps));
 
     // 2) Create mp4-muxer target (prefer OPFS streaming to keep RAM low on 4GB devices)
@@ -695,8 +696,10 @@ export async function exportWithWebCodecs(
         captionAnimationStyle: opts.captionAnimationStyle ?? opts.settings.captionAnimationStyle ?? "spring_pop",
         emphasisWords: opts.emphasisWords,
         cameraSegments: opts.cameraSegments,
+        faceProfile: opts.faceProfile,
         virtualCamEnabled: opts.virtualCamEnabled,
         personCutoutCanvas,
+        maxDuration: realVideoDur,
       });
 
       await waitForQueueDrain(videoEncoder, 8);

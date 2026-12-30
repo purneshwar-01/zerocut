@@ -5,7 +5,7 @@
    - Mathematically zero black edges for both 16:9 and 9:16 targets */
 
 import { FilesetResolver, FaceDetector, FaceLandmarker } from "@mediapipe/tasks-vision";
-import type { CameraAngle, CameraSegment, FaceProfile, VideoArchetype } from "./types";
+import type { AIWordTimestamp, CameraAngle, CameraSegment, FaceProfile, VideoArchetype } from "./types";
 import { uid } from "./types";
 
 const MEDIAPIPE_WASM_URL =
@@ -461,6 +461,74 @@ export async function analyzeVirtualCameras(
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+/**
+ * Build accurate speaker-synced Virtual 3-Cam segments from Deepgram diarized words
+ * mapped onto Left/Right detected speaker anchors (zero per-frame ML load).
+ * Enforces smooth 2.8s minimum shot hold so cuts never jitter on short interjections.
+ */
+export function buildCameraSegmentsFromDiarization(
+  words: AIWordTimestamp[],
+  faceProfile: FaceProfile | null | undefined,
+  durationSec: number,
+  transition: "cut" | "smooth" = "cut"
+): CameraSegment[] {
+  const safeDur = Math.max(0.5, durationSec || 1);
+  const diarized = words.filter((w) => typeof w.speaker === "number" && w.start < safeDur);
+  const uniqueSpeakers = Array.from(new Set(diarized.map((w) => w.speaker!))).sort((a, b) => a - b);
+  if (diarized.length === 0 || uniqueSpeakers.length < 2) {
+    return [makeWideSegment(0, safeDur, transition)];
+  }
+
+  const leftAnchor = faceProfile?.left ?? { x: 0.28, y: 0.38, scale: CLOSEUP_SCALE };
+  const rightAnchor = faceProfile?.right ?? { x: 0.72, y: 0.38, scale: CLOSEUP_SCALE };
+  const map: Record<number, "left" | "right"> = faceProfile?.speakerIdToSide ?? {
+    [uniqueSpeakers[0]]: "left",
+    [uniqueSpeakers[1]]: "right",
+  };
+
+  // Group contiguous turns by dominant speaker
+  const rawTurns: Array<{ start: number; end: number; angle: CameraAngle }> = [];
+  for (let i = 0; i < diarized.length; i++) {
+    const w = diarized[i];
+    const side = map[w.speaker!] ?? (w.speaker! % 2 === 0 ? "left" : "right");
+    const angle: CameraAngle = side === "left" ? "speaker_left" : "speaker_right";
+    const last = rawTurns[rawTurns.length - 1];
+    if (last && last.angle === angle) {
+      last.end = Math.min(safeDur, Math.max(last.end, w.end));
+    } else if (!last || w.start - last.start >= MIN_SHOT_HOLD_SEC) {
+      if (last) last.end = Math.min(safeDur, w.start);
+      rawTurns.push({ start: Math.max(0, w.start), end: Math.min(safeDur, Math.max(w.start + 0.4, w.end)), angle });
+    } else {
+      last.end = Math.min(safeDur, Math.max(last.end, w.end));
+    }
+  }
+
+  if (rawTurns.length === 0) return [makeWideSegment(0, safeDur, transition)];
+
+  const segs: CameraSegment[] = [];
+  if (rawTurns[0].start > 0.2) {
+    segs.push(makeWideSegment(0, rawTurns[0].start, transition));
+  }
+  for (let i = 0; i < rawTurns.length; i++) {
+    const cur = rawTurns[i];
+    const end = i < rawTurns.length - 1 ? rawTurns[i + 1].start : safeDur;
+    if (end - cur.start <= 0.1) continue;
+    const anchor = cur.angle === "speaker_left" ? leftAnchor : rightAnchor;
+    segs.push({
+      id: uid(),
+      start: round2(cur.start),
+      end: round2(end),
+      angle: cur.angle,
+      focusX: round2(anchor.x),
+      focusY: round2(anchor.y),
+      scale: anchor.scale,
+      transition,
+      label: cur.angle === "speaker_left" ? "Left" : "Right",
+    });
+  }
+  return segs.length > 0 ? segs : [makeWideSegment(0, safeDur, transition)];
 }
 
 export interface CameraTransformResult {

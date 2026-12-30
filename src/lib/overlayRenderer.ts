@@ -21,6 +21,7 @@ import type {
   CaptionCue,
   CaptionPos,
   CaptionTemplateId,
+  FaceProfile,
   KeepSegment,
   MotionGraphicItem,
   Settings,
@@ -348,10 +349,12 @@ export interface RenderFrameParams {
   emphasisWords?: string[];
   selectedMotionId?: string | null;
   cameraSegments?: CameraSegment[];
+  faceProfile?: FaceProfile | null;
   virtualCamEnabled?: boolean;
   personCutoutCanvas?: HTMLCanvasElement | null;
   videoEffects?: VideoEffectItem[];
   effectsEnabled?: boolean;
+  maxDuration?: number;
 }
 
 function drawMediaCover(
@@ -536,7 +539,10 @@ export function renderVideoFrame(
   outH: number,
   params: RenderFrameParams
 ): void {
-  const { sourceTime, outputTime, settings, cues, zoomEvents, aiHookText, showWatermark, activeBroll } = params;
+  const { sourceTime: rawSrcT, outputTime, settings, cues, zoomEvents, aiHookText, showWatermark, activeBroll } = params;
+  const maxDur = params.maxDuration && Number.isFinite(params.maxDuration) && params.maxDuration > 0 ? params.maxDuration : Infinity;
+  const sourceTime = Math.max(0, Math.min(maxDur, rawSrcT));
+  const atOrPastEnd = sourceTime >= maxDur - 0.02;
   const srcW =
     video instanceof HTMLVideoElement
       ? video.videoWidth || outW
@@ -678,8 +684,8 @@ export function renderVideoFrame(
     }
   }
 
-  // 1c) Behind-Speaker Wave Layer (true 3-layer compositing: Video -> Wave -> Speaker Cutout)
-  if (params.motionGraphics && params.motionGraphics.length > 0) {
+  // 1c) Behind-Speaker Wave Layer (strictly suppressed at/past video duration to prevent black-tail waves)
+  if (!atOrPastEnd && params.motionGraphics && params.motionGraphics.length > 0) {
     const waveActive = hasActiveBehindWaveMotion(params.motionGraphics, sourceTime);
     if (waveActive) {
       const hasCutout = Boolean(params.personCutoutCanvas && params.personCutoutCanvas.width > 0);
@@ -698,8 +704,8 @@ export function renderVideoFrame(
     }
   }
 
-  // 2) Active Motion Graphics Layer (drawn below captions & watermark; 1:1 preview + export)
-  if (params.motionGraphics && params.motionGraphics.length > 0) {
+  // 2) Active Motion Graphics Layer (face-safe placement + strictly clamped to video duration)
+  if (!atOrPastEnd && params.motionGraphics && params.motionGraphics.length > 0) {
     renderMotionGraphicsOnCanvas(
       ctx,
       outW,
@@ -708,7 +714,8 @@ export function renderVideoFrame(
       params.motionGraphics,
       params.selectedMotionId,
       params.personCutoutCanvas,
-      params.motionAccentColor
+      params.motionAccentColor,
+      params.faceProfile
     );
   }
 

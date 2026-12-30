@@ -195,6 +195,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
     if (end - start < 1.8) continue;
 
     const shortTitle = chosen.words.slice(0, 5).map((w) => w.word).join(" ").replace(/[.!?]+$/, "").slice(0, 48);
+    if (!shortTitle || /\b(\w+(?:\s+\w+){0,2})\s*,\s*\1\b/i.test(shortTitle)) continue;
     const chapterWord = chosen.words
       .map((w) => w.word.replace(/[^\w\u0900-\u097f]/g, ""))
       .find((w) => w.length >= 4 && !STOPWORDS.has(w.toLowerCase())) ?? "FOCUS";
@@ -256,28 +257,32 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
       const useOrbit = i % 3 === 1;
       const useBento = i % 2 === 0;
       const parsedSteps = chosen.words
-        .slice(0, 8)
-        .map((w) => w.word)
-        .join(" ")
-        .split(/,|and|then/i)
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .slice(0, 4);
-      while (parsedSteps.length < (useBento ? 4 : 3)) {
-        parsedSteps.push(["Hook", "Cut Pauses", "Show Proof", "Execute"][parsedSteps.length] ?? "Next Step");
-      }
+        .slice(0, 12)
+        .map((w) => w.word.replace(/[.,!?]+$/g, "").trim())
+        .filter((w) => w.length >= 3 && !STOPWORDS.has(w.toLowerCase()) && !FILLER_WORDS.has(w.toLowerCase()));
+      const uniqueSteps = Array.from(new Set(parsedSteps)).slice(0, useBento || useOrbit ? 4 : 3);
+      if (uniqueSteps.length < 2) continue;
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
         kind: useOrbit ? "orbit_cards" : useBento ? "bento_grid" : "timeline_step",
         theme: recommendedMotionTheme,
         start,
         end,
-        title: useOrbit ? "Key Signals" : useBento ? "Breakdown" : "Key Steps",
-        steps: useBento || useOrbit ? parsedSteps.slice(0, 4) : parsedSteps.slice(0, 3),
+        title: shortTitle || chosen.words.slice(0, 3).map((w) => w.word).join(" "),
+        steps: uniqueSteps,
         displayMode: useOrbit ? "no_bg_overlay" : useBento ? "full_screen" : "split_screen",
       });
     } else if (CONTRAST_RE.test(chosen.text)) {
       const parts = chosen.text.split(/\b(?:vs\.?|versus|instead of|nahi|balki)\b/i);
+      const beforeClean = (parts[0] ?? "").trim().slice(0, 36);
+      const afterClean = (parts[1] ?? "").trim().slice(0, 36);
+      if (
+        !beforeClean ||
+        !afterClean ||
+        beforeClean.toLowerCase().replace(/[^a-z0-9]/g, "") === afterClean.toLowerCase().replace(/[^a-z0-9]/g, "")
+      ) {
+        continue;
+      }
       const useRewrite = i % 2 === 0;
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
@@ -286,8 +291,8 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         start,
         end,
         title: useRewrite ? "The Rewrite" : "The Shift",
-        beforeText: (parts[0] ?? "Old Way").trim().slice(0, 36),
-        afterText: (parts[1] ?? shortTitle).trim().slice(0, 36),
+        beforeText: beforeClean,
+        afterText: afterClean,
         displayMode: "full_screen",
       });
     } else if (i % 6 === 1) {

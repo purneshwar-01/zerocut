@@ -387,7 +387,7 @@ export default function StudioPlayer() {
     () =>
       s.previewCuts && s.brollEnabled
         ? s.brollClips.filter(
-            (b) => s.currentTime >= b.start - 4.0 && s.currentTime <= b.end + 0.5
+            (b) => s.currentTime >= b.start - 2.5 && s.currentTime <= b.end + 0.3
           )
         : [],
     [s.previewCuts, s.brollEnabled, s.brollClips, s.currentTime]
@@ -553,20 +553,24 @@ export default function StudioPlayer() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
 
-      const t = timeOverride ?? s.currentTime;
-      const activeSpotlight = s.previewCuts
-        ? s.motionGraphics.find(
-            (m) => t >= m.start && t <= m.end && resolveMotionDisplayMode(m) === "spotlight"
-          )
-        : undefined;
-      const needsDepthCutout = s.captionsOn && s.captionTemplateId === "depth_behind";
-      const needsBehindWave =
-        s.previewCuts && hasActiveBehindWaveMotion(s.motionGraphics, t);
-      const bgBlurPx = s.previewCuts
-        ? computeActiveBgBlurPx(s.settings.bgBlurMode, t, s.motionGraphics)
-        : 0;
-      const needsBokehCutout = bgBlurPx > 0.25;
       const v = videoRef.current;
+      const realVideoDur = v && isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current || Infinity;
+      const t = Math.max(0, Math.min(realVideoDur, timeOverride ?? s.currentTime));
+      const atOrPastEnd = isFinite(realVideoDur) && t >= realVideoDur - 0.02;
+      const activeSpotlight =
+        s.previewCuts && !atOrPastEnd
+          ? s.motionGraphics.find(
+              (m) => t >= m.start && t <= m.end && resolveMotionDisplayMode(m) === "spotlight"
+            )
+          : undefined;
+      const needsDepthCutout = !atOrPastEnd && s.captionsOn && s.captionTemplateId === "depth_behind";
+      const needsBehindWave =
+        !atOrPastEnd && s.previewCuts && hasActiveBehindWaveMotion(s.motionGraphics, t);
+      const bgBlurPx =
+        s.previewCuts && !atOrPastEnd
+          ? computeActiveBgBlurPx(s.settings.bgBlurMode, t, s.motionGraphics)
+          : 0;
+      const needsBokehCutout = bgBlurPx > 0.25;
 
       // 1) Frozen SINGLE-speaker cutout for Spotlight (cached per card ID -> ZERO lag, ZERO 2nd person!)
       if (activeSpotlight && v && v.readyState >= 2) {
@@ -650,8 +654,8 @@ export default function StudioPlayer() {
         }
       }
 
-      // 1) Foreground Motion Graphics Layer (cutaway, spotlight, side_element, callout_pill)
-      if (s.previewCuts && s.motionGraphics.length > 0) {
+      // 1) Foreground Motion Graphics Layer (face-safe placement, clamped strictly inside video duration)
+      if (!atOrPastEnd && s.previewCuts && s.motionGraphics.length > 0) {
         renderMotionGraphicsOnCanvas(
           ctx,
           W,
@@ -660,7 +664,8 @@ export default function StudioPlayer() {
           s.motionGraphics,
           s.selectedMotionId,
           activeCutout,
-          s.motionAccentColor
+          s.motionAccentColor,
+          s.faceProfile
         );
       }
 
@@ -1113,6 +1118,7 @@ function BrollPreviewLayer({
     clip.mediaType === "image" ? (
       <img
         crossOrigin="anonymous"
+        loading="lazy"
         src={clip.url}
         alt={clip.keyword || clip.query || "B-roll"}
         onLoad={() => onStatus("ready")}

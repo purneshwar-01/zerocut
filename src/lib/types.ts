@@ -22,12 +22,14 @@ export interface AIWordTimestamp {
   word: string;
   start: number;
   end: number;
+  speaker?: number;
 }
 
 export interface TranscriptSegment {
   start: number;
   end: number;
   text: string;
+  speaker?: number;
   flagged?: "filler" | "retake" | null;
   matchedWith?: number; // index of the similar (kept) segment for retakes
   words?: AIWordTimestamp[];
@@ -203,6 +205,7 @@ export interface FaceProfile {
   left?: FaceAnchor;
   right?: FaceAnchor;
   speakerCount: number;
+  speakerIdToSide?: Record<number, "left" | "right">;
 }
 
 export interface BrollSuggestion {
