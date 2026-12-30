@@ -43,6 +43,7 @@ import {
 import { getCameraTransformAtTime } from "./virtualCam";
 import {
   buildZoomEvents,
+  computeActiveBgBlurPx,
   ensureDevanagariFont,
   getOutputDims,
   getOutputDuration,
@@ -108,14 +109,14 @@ export function resolveVideoBitrateBps(settings: Settings): number {
   const preset = settings.exportBitratePreset ?? "high";
   const res = settings.exportResolution ?? "1080p";
   if (preset === "draft") return 4_000_000;
-  if (preset === "balanced") return res === "4k" ? 20_000_000 : res === "720p" ? 8_000_000 : res === "480p" ? 4_000_000 : 12_000_000;
-  if (preset === "high") return res === "4k" ? 28_000_000 : res === "720p" ? 8_000_000 : res === "480p" ? 4_000_000 : 14_000_000;
-  if (preset === "master") return res === "4k" ? 36_000_000 : 22_000_000;
+  if (preset === "balanced") return res === "4k" ? 22_000_000 : res === "720p" ? 8_000_000 : res === "480p" ? 4_000_000 : 12_000_000;
+  if (preset === "high") return res === "4k" ? 32_000_000 : res === "720p" ? 10_000_000 : res === "480p" ? 5_000_000 : 16_000_000;
+  if (preset === "master") return res === "4k" ? 40_000_000 : 24_000_000;
   if (preset === "custom") {
-    const mbps = Math.max(2, Math.min(45, settings.exportCustomBitrateMbps ?? 14));
+    const mbps = Math.max(2, Math.min(50, settings.exportCustomBitrateMbps ?? 16));
     return Math.round(mbps * 1_000_000);
   }
-  return res === "4k" ? 28_000_000 : res === "720p" ? 8_000_000 : res === "480p" ? 4_000_000 : 14_000_000;
+  return res === "4k" ? 32_000_000 : res === "720p" ? 10_000_000 : res === "480p" ? 5_000_000 : 16_000_000;
 }
 
 export function resolveResolutionMaxEdge(res: Settings["exportResolution"], fallbackMaxEdge: number): number {
@@ -618,9 +619,11 @@ export async function exportWithWebCodecs(
         opts.cues.length > 0 &&
         (opts.captionTemplateId ?? opts.settings.captionTemplateId) === "depth_behind";
       const needsBehindWave = hasActiveBehindWaveMotion(opts.motionGraphics, sourceTime);
+      const needsBokehCutout =
+        computeActiveBgBlurPx(opts.settings.bgBlurMode, sourceTime, opts.motionGraphics) > 0.25;
 
       let personCutoutCanvas: HTMLCanvasElement | null = null;
-      if (activeSpotlight || needsDepthCutout || needsBehindWave) {
+      if (activeSpotlight || needsDepthCutout || needsBehindWave || needsBokehCutout) {
         // When using fast VideoDecoder, copy the active frame onto a tiny reusable canvas for segmentation
         let segSource: HTMLVideoElement | HTMLCanvasElement = video;
         const srcVW =

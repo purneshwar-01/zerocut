@@ -4,7 +4,7 @@
 
 import type { BrollClip, KeepSegment, MotionGraphicItem, Settings, VideoEffectItem } from "./types";
 
-export type SfxKind = "whoosh" | "pop" | "tick_rise" | "shutter" | "riser" | "flash";
+export type SfxKind = "whoosh" | "pop" | "tick_rise" | "shutter" | "riser" | "flash" | "thud";
 
 export interface SfxEvent {
   time: number; // output (cut-adjusted) timeline seconds
@@ -41,11 +41,13 @@ export function synthesizeSfxSamples(kind: SfxKind, sampleRate = 48000): Float32
             ? 0.09
             : kind === "riser"
               ? 0.45
-              : 0.22; // flash
+              : kind === "thud"
+                ? 0.28
+                : 0.22; // flash
   const len = Math.max(1, Math.floor(dur * sr));
   const out = new Float32Array(len);
   const rand = mulberry32(
-    kind === "whoosh" ? 101 : kind === "pop" ? 202 : kind === "tick_rise" ? 303 : kind === "shutter" ? 404 : kind === "riser" ? 505 : 606
+    kind === "whoosh" ? 101 : kind === "pop" ? 202 : kind === "tick_rise" ? 303 : kind === "shutter" ? 404 : kind === "riser" ? 505 : kind === "thud" ? 707 : 606
   );
 
   if (kind === "whoosh") {
@@ -136,6 +138,21 @@ export function synthesizeSfxSamples(kind: SfxKind, sampleRate = 48000): Float32
       const env = Math.pow(p, 1.45) * Math.min(1, (1 - p) / 0.14);
       out[i] = Math.tanh(lp * env * 1.75) * 0.62;
     }
+  } else if (kind === "thud") {
+    // Punchy sub-bass stamp slam (140 Hz -> 38 Hz pitch drop + tight damped impact transient)
+    let phase = 0;
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const p = i / (len - 1 || 1);
+      const freq = 38 + 102 * Math.exp(-t * 28);
+      phase += (2 * Math.PI * freq) / sr;
+      const body = Math.sin(phase) * Math.min(1, t / 0.003) * Math.exp(-t * 14);
+      const click = (rand() * 2 - 1) * Math.exp(-t * 95) * 0.6;
+      lp += 0.32 * (click - lp);
+      const tail = Math.min(1, (1 - p) / 0.08);
+      out[i] = Math.tanh((body * 1.15 + lp * 0.85) * tail) * 0.88;
+    }
   } else {
     // legacy flash shimmer chirp
     for (let i = 0; i < len; i++) {
@@ -200,6 +217,22 @@ export function buildSfxEvents(input: BuildSfxInput): SfxEvent[] {
     } else if (m.kind === "kinetic_counter" || m.kind === "stat_counter") {
       raw.push({ time: outT, kind: "whoosh", gain: 0.75 });
       raw.push({ time: outT + 0.18, kind: "tick_rise", gain: 0.65 });
+    } else if (m.kind === "stamp_verdict") {
+      raw.push({ time: outT + 0.08, kind: "thud", gain: 0.92 });
+    } else if (m.kind === "script_rewrite" || m.kind === "before_after") {
+      raw.push({ time: outT, kind: "whoosh", gain: 0.65 });
+      raw.push({ time: outT + 0.32, kind: "thud", gain: 0.55 });
+    } else if (m.kind === "odometer_roll") {
+      raw.push({ time: outT, kind: "whoosh", gain: 0.65 });
+      raw.push({ time: outT + 0.14, kind: "tick_rise", gain: 0.72 });
+    } else if (m.kind === "viewfinder_shot") {
+      raw.push({ time: outT, kind: "shutter", gain: 0.78 });
+    } else if (m.kind === "color_reveal") {
+      raw.push({ time: outT, kind: "whoosh", gain: 0.8 });
+    } else if (m.kind === "orbit_cards") {
+      raw.push({ time: outT, kind: "pop", gain: 0.72 });
+      raw.push({ time: outT + 0.14, kind: "pop", gain: 0.55 });
+      raw.push({ time: outT + 0.28, kind: "pop", gain: 0.45 });
     } else if (m.kind === "news_highlight" || m.kind === "social_card" || m.kind === "quote_card") {
       raw.push({ time: outT, kind: outT < 3.5 ? "riser" : "whoosh", gain: 0.72 });
     } else if (m.kind !== "behind_wave") {

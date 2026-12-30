@@ -273,11 +273,14 @@ export async function renderMixedAudio(
 
   const ctx = new OfflineAudioContext(channels, totalLen, targetSampleRate);
 
-  // 1) Broadcast Studio Voice DSP (pure Float32Array: 85Hz HPF + noise reduction + 4-band EQ + comp + -14 LUFS)
+  // 1) Broadcast Studio Voice DSP (pure Float32Array: 85Hz HPF + STFT spectral noise removal + de-esser + 4-band EQ + comp + -14 LUFS)
   if (settings.voicePolish) {
     const strength = settings.voiceEnhanceStrength ?? "podcast_pro";
+    const noiseRemoval = settings.autoNoiseRemoval !== false;
     for (let ch = 0; ch < cutVoice.numberOfChannels; ch++) {
-      const enhanced = enhanceVoicePcm(cutVoice.getChannelData(ch), cutVoice.sampleRate, strength);
+      const enhanced = enhanceVoicePcm(cutVoice.getChannelData(ch), cutVoice.sampleRate, strength, {
+        noiseRemoval,
+      });
       cutVoice.getChannelData(ch).set(enhanced);
     }
   }

@@ -133,6 +133,14 @@ export const CAPTION_TEMPLATES: CaptionTemplateMeta[] = [
     sampleWords: ["We", "scaled", "10X", "faster"],
     sampleEmphasis: ["10x"],
   },
+  {
+    id: "agency_pill",
+    name: "Agency Pill",
+    tagline: "Dark single-line pill + 1 accent word",
+    bestFor: "Kinetic Ads",
+    sampleWords: ["One", "smart", "move", "changes", "it"],
+    sampleEmphasis: ["smart"],
+  },
 ];
 
 export function getCaptionTemplate(id: CaptionTemplateId | undefined): CaptionTemplateMeta {

@@ -12,6 +12,7 @@ import type {
   AIZoomPoint,
   MotionGraphicItem,
   MotionThemeId,
+  PacingIntensity,
   TranscriptSegment,
   VideoArchetype,
   VideoAspect,
@@ -101,6 +102,7 @@ export interface LocalDirectorInput {
   speakerCount?: number;
   telemetry?: VideoTelemetryResult | null;
   vibe?: "snappy" | "clean" | "cinematic" | "calm";
+  pacingIntensity?: PacingIntensity;
   verifiedBrollWindows?: Array<{ start: number; end: number }>;
 }
 
@@ -122,7 +124,13 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
   const detectedArchetype: VideoArchetype = isPodcast ? "podcast_interview" : "talking_head";
   const detectedFormat: VideoFormat = dur > 120 ? "long" : "short";
   const recommendedMotionTheme: MotionThemeId = isPodcast ? "editorial_cream" : "midnight_slate";
-  const recommendedCaptionStyle = isPodcast ? "podcast_broadcast" : "editorial_hierarchy";
+  const recommendedCaptionStyle = isPodcast
+    ? "podcast_broadcast"
+    : detectedFormat === "short"
+      ? "agency_pill"
+      : "editorial_hierarchy";
+  const pacing: PacingIntensity =
+    input.pacingIntensity ?? (!isPodcast && detectedFormat === "short" ? "hyper_animated" : "balanced");
 
   // 2) Local fillers & true aborted retakes
   const removed_fillers = words
@@ -137,42 +145,75 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
   }));
 
   // 3) Balanced full-video Motion Graphics (0% -> 95% spread, zero front-loading, 4 pro framing modes!)
-  // Cleanly avoid overlapping verified B-Roll windows; pace intentional beats every ~5-8s.
+  // Hyper-Animated: 2-3.5s energetic beats for Short Reels/Talking-Head; Balanced: 5-8s calmer spacing.
   const brollWins = input.verifiedBrollWindows ?? [];
   const targetMotionCount =
-    detectedFormat === "long"
-      ? Math.max(8, Math.min(18, Math.round(dur / 30)))
-      : Math.min(6, Math.max(3, Math.round(dur / 14)));
+    pacing === "hyper_animated"
+      ? detectedFormat === "long"
+        ? Math.max(12, Math.min(28, Math.round(dur / 14)))
+        : Math.max(5, Math.min(18, Math.round(dur / 3.4)))
+      : detectedFormat === "long"
+        ? Math.max(8, Math.min(18, Math.round(dur / 30)))
+        : Math.min(6, Math.max(3, Math.round(dur / 14)));
   const motionGraphics: MotionGraphicItem[] = [];
   const winSize = dur / targetMotionCount;
+  const clipDur = pacing === "hyper_animated" ? 2.8 : 3.4;
 
   const pickBestInWindow = (wStart: number, wEnd: number) =>
-    sentences.filter((s) => s.start >= Math.max(1.5, wStart) && s.start < Math.min(dur - 2.6, wEnd));
+    sentences.filter((s) => s.start >= Math.max(1.2, wStart) && s.start < Math.min(dur - 2.2, wEnd));
 
   for (let i = 0; i < targetMotionCount; i++) {
     const wStart = i * winSize;
     const wEnd = (i + 1) * winSize;
     const candidates = pickBestInWindow(wStart, wEnd);
-    const chosen =
+    let chosen =
       candidates.find(
         (c) => HOOK_ALERT_RE.test(c.text) || NUMBER_RE.test(c.text) || STEP_RE.test(c.text) || CONTRAST_RE.test(c.text)
       ) ?? candidates[0];
+    // Fallback for unpunctuated long Whisper segments: pick word slice inside this window
+    if (!chosen && words.length > 0) {
+      const winWords = words.filter((w) => w.start >= Math.max(1.2, wStart) && w.start < Math.min(dur - 2.2, wEnd));
+      if (winWords.length > 0) {
+        const startIdx = words.indexOf(winWords[0]);
+        const slice = words.slice(startIdx, Math.min(words.length, startIdx + 10));
+        chosen = {
+          start: slice[0].start,
+          end: Math.max(slice[0].start + 0.4, slice[slice.length - 1].end),
+          text: slice.map((w) => w.word).join(" ").trim(),
+          words: slice,
+        };
+      }
+    }
     if (!chosen) continue;
 
     // Avoid overlapping aborted retakes OR verified real B-Roll windows
     if (removed_retakes.some((r) => chosen.start < r.end && chosen.start + 3.2 > r.start)) continue;
     if (brollWins.some((b) => chosen.start < b.end + 0.4 && chosen.start + 3.0 > b.start - 0.4)) continue;
 
-    const start = Math.round(Math.max(1.5, Math.min(dur - 2.6, chosen.start)) * 100) / 100;
-    const end = Math.round(Math.min(dur - 0.3, start + 3.4) * 100) / 100;
-    if (end - start < 2.0) continue;
+    const start = Math.round(Math.max(1.2, Math.min(dur - 2.2, chosen.start)) * 100) / 100;
+    const end = Math.round(Math.min(dur - 0.25, start + clipDur) * 100) / 100;
+    if (end - start < 1.8) continue;
 
     const shortTitle = chosen.words.slice(0, 5).map((w) => w.word).join(" ").replace(/[.!?]+$/, "").slice(0, 48);
+    const chapterWord = chosen.words
+      .map((w) => w.word.replace(/[^\w\u0900-\u097f]/g, ""))
+      .find((w) => w.length >= 4 && !STOPWORDS.has(w.toLowerCase())) ?? "FOCUS";
     const fullPhrase = chosen.words.slice(0, 10).map((w) => w.word).join(" ").replace(/[.!?]+$/, "").slice(0, 68);
     const numStat = parseNumericStat(chosen.text);
 
-    // Intentional high-taste alternation across the 4 pro framing modes
-    if (HOOK_ALERT_RE.test(chosen.text) && !numStat && i % 2 === 0) {
+    // Intentional high-taste alternation across the 4 pro framing modes + V4.0A kinetic scenes
+    if (HOOK_ALERT_RE.test(chosen.text) && !numStat && i % 3 === 0) {
+      motionGraphics.push({
+        id: `local-mg-${i + 1}`,
+        kind: "stamp_verdict",
+        theme: recommendedMotionTheme,
+        start,
+        end: Math.min(end, start + 2.2),
+        title: /\b(mistake|wrong|never|stop)\b/i.test(chosen.text) ? "STOP" : /\b(truth|sach|reality)\b/i.test(chosen.text) ? "TRUE" : "100%",
+        subtitle: "VERDICT",
+        displayMode: "no_bg_overlay",
+      });
+    } else if (HOOK_ALERT_RE.test(chosen.text) && !numStat && i % 2 === 0) {
       const useNotif = i % 4 === 0;
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
@@ -185,6 +226,7 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         displayMode: useNotif ? "no_bg_overlay" : "full_screen",
       });
     } else if (numStat) {
+      const useOdometer = i % 5 === 0 && numStat.value >= 10;
       const modeCycle = ["no_bg_overlay", "behind_speaker", "full_screen", "split_screen"] as const;
       const numCycle: Array<"kinetic_counter" | "stat_counter" | "bar_chart" | "line_chart" | "dot_matrix"> = [
         "kinetic_counter",
@@ -193,8 +235,9 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         "line_chart",
         "dot_matrix",
       ];
-      const pickKind =
-        numStat.unit === "%" && i % 2 === 0
+      const pickKind = useOdometer
+        ? "odometer_roll"
+        : numStat.unit === "%" && i % 2 === 0
           ? "kinetic_counter"
           : numCycle[i % numCycle.length];
       motionGraphics.push({
@@ -207,9 +250,10 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
         value: pickKind === "dot_matrix" ? Math.min(100, Math.round(numStat.value)) : numStat.value,
         fromValue: 0,
         unit: numStat.unit || (pickKind === "dot_matrix" || pickKind === "kinetic_counter" ? "%" : ""),
-        displayMode: modeCycle[i % modeCycle.length],
+        displayMode: pickKind === "odometer_roll" ? "full_screen" : modeCycle[i % modeCycle.length],
       });
     } else if (STEP_RE.test(chosen.text)) {
+      const useOrbit = i % 3 === 1;
       const useBento = i % 2 === 0;
       const parsedSteps = chosen.words
         .slice(0, 8)
@@ -224,47 +268,68 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
       }
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
-        kind: useBento ? "bento_grid" : "timeline_step",
+        kind: useOrbit ? "orbit_cards" : useBento ? "bento_grid" : "timeline_step",
         theme: recommendedMotionTheme,
         start,
         end,
-        title: useBento ? "Breakdown" : "Key Steps",
-        steps: useBento ? parsedSteps.slice(0, 4) : parsedSteps.slice(0, 3),
-        displayMode: useBento ? "full_screen" : "split_screen",
+        title: useOrbit ? "Key Signals" : useBento ? "Breakdown" : "Key Steps",
+        steps: useBento || useOrbit ? parsedSteps.slice(0, 4) : parsedSteps.slice(0, 3),
+        displayMode: useOrbit ? "no_bg_overlay" : useBento ? "full_screen" : "split_screen",
       });
     } else if (CONTRAST_RE.test(chosen.text)) {
       const parts = chosen.text.split(/\b(?:vs\.?|versus|instead of|nahi|balki)\b/i);
+      const useRewrite = i % 2 === 0;
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
-        kind: "before_after",
+        kind: useRewrite ? "script_rewrite" : "before_after",
         theme: recommendedMotionTheme,
         start,
         end,
-        title: "The Shift",
+        title: useRewrite ? "The Rewrite" : "The Shift",
         beforeText: (parts[0] ?? "Old Way").trim().slice(0, 36),
         afterText: (parts[1] ?? shortTitle).trim().slice(0, 36),
         displayMode: "full_screen",
       });
-    } else if (i % 4 === 1) {
+    } else if (i % 6 === 1) {
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
-        kind: "side_element",
+        kind: "viewfinder_shot",
         theme: recommendedMotionTheme,
         start,
         end,
-        title: shortTitle || "Key Insight",
-        subtitle: "INSIGHT",
-        side: i % 2 === 0 ? "right" : "left",
+        title: `SHOT ${String(i + 1).padStart(2, "0")}`,
+        subtitle: "REC · 24FPS",
+        displayMode: "no_bg_overlay",
+      });
+    } else if (i % 6 === 4) {
+      motionGraphics.push({
+        id: `local-mg-${i + 1}`,
+        kind: "color_reveal",
+        theme: recommendedMotionTheme,
+        start,
+        end,
+        title: "COLOR SHIFT",
+        displayMode: "no_bg_overlay",
+      });
+    } else if (i % 4 === 1) {
+      motionGraphics.push({
+        id: `local-mg-${i + 1}`,
+        kind: "orbit_cards",
+        theme: recommendedMotionTheme,
+        start,
+        end,
+        title: shortTitle || "Key Signals",
+        steps: chosen.words.slice(0, 4).map((w) => w.word).filter(Boolean),
         displayMode: "no_bg_overlay",
       });
     } else if (i % 4 === 2) {
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
-        kind: "behind_wave",
+        kind: i % 8 === 2 ? "chapter_slate" : "behind_wave",
         theme: recommendedMotionTheme,
         start,
         end,
-        title: "Emphasis",
+        title: i % 8 === 2 ? `${chapterWord}.` : "Emphasis",
         displayMode: "behind_speaker",
       });
     } else {

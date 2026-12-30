@@ -30,12 +30,15 @@ import { normalizeCaptionPos } from "./types";
 import { applyVideoEffectsOnCanvas, getEffectZoomScale } from "./effects";
 import { normalizeEmphasisToken } from "./captionTemplates";
 import {
+  getActiveStampShake,
   hasActiveBehindWaveMotion,
   renderBehindWaveOnCanvas,
   renderMotionGraphicsOnCanvas,
+  resolveMotionDisplayMode,
 } from "./motionGraphics";
 import { drawKenBurnsImage } from "./realBroll";
 import { getCameraTransformAtTime } from "./virtualCam";
+import { evaluateCameraKeyframe } from "./cameraKeyframes";
 import { clamp01, easeOutCubic, springIn } from "./motionMath";
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
@@ -485,8 +488,45 @@ function drawBrollOverlay(
 export function getVideoEnhanceCssFilter(mode: Settings["videoEnhanceMode"]): string {
   const m = mode ?? "studio_crisp";
   if (m === "off") return "none";
-  if (m === "cinema_pop") return "contrast(1.11) saturate(1.12) brightness(1.01)";
-  return "contrast(1.06) saturate(1.07) brightness(1.02)";
+  if (m === "cinema_pop") return "contrast(1.14) saturate(1.15) brightness(1.02)";
+  return "contrast(1.09) saturate(1.09) brightness(1.025)";
+}
+
+/**
+ * Compute live DSLR background bokeh blur radius (0..10px) for the active frame.
+ * - "off": always 0
+ * - "always_bokeh" / "studio_backdrop": steady 10px
+ * - "smart_beats": smoothly ramps 0 -> 10px on emphasis beats, behind_speaker, orbit_cards, stamp_verdict
+ */
+export function computeActiveBgBlurPx(
+  bgBlurMode: Settings["bgBlurMode"],
+  sourceTime: number,
+  motionGraphics: MotionGraphicItem[] | undefined
+): number {
+  const mode = bgBlurMode ?? "smart_beats";
+  if (mode === "off") return 0;
+  if (mode === "always_bokeh" || mode === "studio_backdrop") return 10;
+  if (!motionGraphics || motionGraphics.length === 0) return 0;
+
+  let peak = 0;
+  for (let i = 0; i < motionGraphics.length; i++) {
+    const m = motionGraphics[i];
+    const dm = resolveMotionDisplayMode(m);
+    const triggers =
+      dm === "behind_speaker" ||
+      dm === "behind" ||
+      m.kind === "orbit_cards" ||
+      m.kind === "stamp_verdict" ||
+      m.kind === "viewfinder_shot";
+    if (!triggers) continue;
+    if (sourceTime >= m.start - 0.12 && sourceTime <= m.end + 0.12) {
+      const rampIn = clamp01((sourceTime - (m.start - 0.12)) / 0.28);
+      const rampOut = clamp01(((m.end + 0.12) - sourceTime) / 0.28);
+      const level = Math.min(rampIn, rampOut) * 10;
+      if (level > peak) peak = level;
+    }
+  }
+  return Number.isFinite(peak) ? Math.max(0, Math.min(10, peak)) : 0;
 }
 
 export function renderVideoFrame(
@@ -506,52 +546,123 @@ export function renderVideoFrame(
       ? video.videoHeight || outH
       : video.displayHeight || video.codedHeight || outH;
   const videoFilter = getVideoEnhanceCssFilter(settings.videoEnhanceMode);
+  const bgBlurMode = settings.bgBlurMode ?? "smart_beats";
+  const bgBlurPx = computeActiveBgBlurPx(bgBlurMode, sourceTime, params.motionGraphics);
+  const hasCutoutForBlur = Boolean(params.personCutoutCanvas && params.personCutoutCanvas.width > 0);
+  const shake = getActiveStampShake(params.motionGraphics, sourceTime);
+  const kf = evaluateCameraKeyframe(sourceTime, {
+    cameraSegments: params.cameraSegments,
+    motionGraphics: params.motionGraphics,
+    enableHookPush: true,
+    enableBreathing: true,
+  });
+
+  // Subtle 0.18s horizontal whip-pan smear punch on major motion/B-Roll entry boundaries
+  let whipBell = 0;
+  if (activeBroll && activeBroll.localTime < 0.18) {
+    whipBell = Math.sin((activeBroll.localTime / 0.18) * Math.PI);
+  } else if (params.motionGraphics) {
+    for (let i = 0; i < params.motionGraphics.length; i++) {
+      const m = params.motionGraphics[i];
+      const dt = sourceTime - m.start;
+      const dm = resolveMotionDisplayMode(m);
+      if (dt >= 0 && dt < 0.18 && (dm === "full_screen" || dm === "cutaway" || dm === "split_screen")) {
+        whipBell = Math.sin((dt / 0.18) * Math.PI);
+        break;
+      }
+    }
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
 
   ctx.save();
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, outW, outH);
-  if (videoFilter !== "none") {
-    ctx.filter = videoFilter;
-  }
 
-  // 1) Virtual Multi-Cam crop (priority when enabled) OR Smart Auto-Reframe + Punch-In Zoom
+  // Compose base filter (HD clarity + optional DSLR bokeh / focus-rack blur)
+  const parts: string[] = [];
+  if (videoFilter !== "none") parts.push(videoFilter);
+  const totalBlur = hasCutoutForBlur && bgBlurPx > 0.25 ? bgBlurPx : kf.focusRackBlur;
+  if (totalBlur > 0.25) parts.push(`blur(${totalBlur.toFixed(1)}px)`);
+  if (parts.length > 0) ctx.filter = parts.join(" ");
+
+  // 1) Virtual Multi-Cam crop (priority when enabled) OR Smart Auto-Reframe + Smooth Keyframes + Shake
   const efZoom = getEffectZoomScale(params.videoEffects, sourceTime, params.effectsEnabled !== false);
-  const useVirtualCam =
-    Boolean(params.virtualCamEnabled) &&
-    Boolean(params.cameraSegments && params.cameraSegments.length > 0);
-  if (useVirtualCam) {
-    const cam = getCameraTransformAtTime(
-      sourceTime,
-      params.cameraSegments!,
-      srcW,
-      srcH,
-      outW,
-      outH
-    );
-    if (efZoom > 1.001) {
+  const drawBaseVideo = (offsetX = 0, extraScale = 1) => {
+    ctx.save();
+    if (Math.abs(shake.x) > 0.05 || Math.abs(shake.y) > 0.05 || Math.abs(offsetX) > 0.05) {
+      ctx.translate(shake.x + offsetX, shake.y);
+    }
+    if (Math.abs(shake.rot) > 0.0001) {
       ctx.translate(outW / 2, outH / 2);
-      ctx.scale(efZoom, efZoom);
+      ctx.rotate(shake.rot);
       ctx.translate(-outW / 2, -outH / 2);
     }
-    ctx.drawImage(video as CanvasImageSource, cam.sx, cam.sy, cam.sw, cam.sh, 0, 0, outW, outH);
-  } else {
-    const crop = getCropRect(
-      srcW,
-      srcH,
-      settings.ratio,
-      settings.reframeOffsetX
-    );
-    const zoom = evaluateZoomScale(outputTime, zoomEvents) * efZoom;
+    const useVirtualCam =
+      Boolean(params.virtualCamEnabled) &&
+      Boolean(params.cameraSegments && params.cameraSegments.length > 0);
+    if (useVirtualCam) {
+      const cam = getCameraTransformAtTime(
+        sourceTime,
+        params.cameraSegments!,
+        srcW,
+        srcH,
+        outW,
+        outH
+      );
+      const totalZ = efZoom * extraScale * (1 + Math.max(0, kf.scale - 1) * 0.45);
+      if (totalZ > 1.001 || Math.abs(kf.panX) > 0.001 || Math.abs(kf.panY) > 0.001) {
+        ctx.translate(outW / 2 + kf.panX * outW, outH / 2 + kf.panY * outH);
+        ctx.scale(totalZ, totalZ);
+        ctx.translate(-outW / 2, -outH / 2);
+      }
+      ctx.drawImage(video as CanvasImageSource, cam.sx, cam.sy, cam.sw, cam.sh, 0, 0, outW, outH);
+    } else {
+      const crop = getCropRect(
+        srcW,
+        srcH,
+        settings.ratio,
+        settings.reframeOffsetX
+      );
+      const zoom = Math.max(evaluateZoomScale(outputTime, zoomEvents), kf.scale) * efZoom * extraScale;
+      if (zoom > 1.001 || Math.abs(kf.panX) > 0.001 || Math.abs(kf.panY) > 0.001) {
+        ctx.translate(outW / 2 + kf.panX * outW, outH / 2 + kf.panY * outH);
+        ctx.scale(zoom, zoom);
+        ctx.translate(-outW / 2, -outH / 2);
+      }
+      ctx.drawImage(video as CanvasImageSource, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
+    }
+    ctx.restore();
+  };
 
-    if (zoom > 1.001) {
-      ctx.translate(outW / 2, outH / 2);
-      ctx.scale(zoom, zoom);
-      ctx.translate(-outW / 2, -outH / 2);
-    }
-    ctx.drawImage(video as CanvasImageSource, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
+  if (bgBlurMode === "studio_backdrop" && hasCutoutForBlur) {
+    // Sleek editorial blurred studio gradient backdrop behind crisp foreground speaker
+    const bgGrad = ctx.createRadialGradient(outW * 0.5, outH * 0.35, outW * 0.05, outW * 0.5, outH * 0.5, Math.max(outW, outH) * 0.78);
+    bgGrad.addColorStop(0, "#262834");
+    bgGrad.addColorStop(1, "#0D0E12");
+    ctx.filter = "none";
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, outW, outH);
+  } else if (whipBell > 0.14) {
+    const smear = whipBell * Math.min(outW, outH) * 0.045;
+    const punch = 1 + whipBell * 0.04;
+    ctx.globalAlpha = 0.45;
+    drawBaseVideo(-smear, punch);
+    ctx.globalAlpha = 0.55;
+    drawBaseVideo(smear, punch);
+    ctx.globalAlpha = 1;
+    drawBaseVideo(0, punch);
+  } else {
+    drawBaseVideo(0, 1);
   }
   ctx.filter = "none";
   ctx.restore();
+
+  // Re-composite razor-sharp foreground speaker cutout over blurred DSLR bokeh / studio backdrop
+  if (hasCutoutForBlur && bgBlurPx > 0.25 && params.personCutoutCanvas && !hasActiveBehindWaveMotion(params.motionGraphics, sourceTime)) {
+    ctx.drawImage(params.personCutoutCanvas, 0, 0, outW, outH);
+  }
 
   // 1b) Active B-Roll Cutaway / Floating Card (drawn below captions & watermark)
   if (activeBroll) {
@@ -730,6 +841,59 @@ export function renderCaptionTemplateOnCanvas(
   const accent = p.accent || "#ff5a1f";
   const anchor = normalizeCaptionPos(p.pos);
   const maxWidth = outW * (p.ratio === "9:16" ? 0.8 : 0.86);
+
+  // Compact single-line Agency Pill caption preset (dark #171410 rounded pill + 1 active spoken word in accent)
+  if (tpl === "agency_pill") {
+    const fs = p.fontSizeOverride
+      ? Math.max(11, Math.round(p.fontSizeOverride * 0.82))
+      : Math.max(15, Math.round(fontSize * 0.78));
+    const activeIdx = Math.max(0, Math.min(displayWords.length - 1, p.activeWordIndex));
+    const pillWords = displayWords.slice(0, 5);
+    const pillActive = Math.min(pillWords.length - 1, activeIdx);
+
+    ctx.save();
+    ctx.globalAlpha = cueFade;
+    ctx.font = `700 ${fs}px ${family}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    const spW = Math.max(ctx.measureText(" ").width, fs * 0.28);
+    const widths = pillWords.map((w) => ctx.measureText(w.word).width);
+    const totalTextW = widths.reduce((a, b) => a + b, 0) + spW * Math.max(0, pillWords.length - 1);
+    const padX = Math.round(fs * 0.92);
+    const padY = Math.round(fs * 0.48);
+    const maxPillW = outW * 0.9;
+    const scaleFit = totalTextW + padX * 2 > maxPillW ? maxPillW / (totalTextW + padX * 2) : 1;
+
+    const cx = outW * anchor.x;
+    const cy = Math.min(outH * 0.9, outH * anchor.y);
+    const bounceY = (1 - Math.min(1, wordSpring)) * 3;
+    ctx.translate(cx, cy + bounceY);
+    if (scaleFit < 1) ctx.scale(scaleFit, scaleFit);
+
+    const bw = totalTextW + padX * 2;
+    const bh = fs + padY * 2;
+    ctx.shadowColor = "rgba(0,0,0,0.48)";
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 5;
+    ctx.fillStyle = "rgba(23, 20, 16, 0.94)";
+    roundRectPath(ctx, -bw / 2, -bh / 2, bw, bh, bh / 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = "rgba(255,255,255,0.12)";
+    ctx.lineWidth = 1;
+    roundRectPath(ctx, -bw / 2, -bh / 2, bw, bh, bh / 2);
+    ctx.stroke();
+
+    let x = -totalTextW / 2;
+    for (let i = 0; i < pillWords.length; i++) {
+      ctx.fillStyle = i === pillActive ? accent : "#FFFFFF";
+      ctx.fillText(pillWords[i].word, x, 0.5);
+      x += widths[i] + spW;
+    }
+    ctx.restore();
+    return;
+  }
 
   // Special 3-layer compositing template: Behind-The-Speaker Depth Captions
   if (tpl === "depth_behind") {

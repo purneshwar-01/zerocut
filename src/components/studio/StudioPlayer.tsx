@@ -16,6 +16,7 @@ import type { BrollClip } from "@/lib/types";
 import {
   buildZoomEvents,
   captionFontFamily,
+  computeActiveBgBlurPx,
   evaluateZoomScale,
   getActiveHookText,
   getVideoEnhanceCssFilter,
@@ -23,12 +24,14 @@ import {
   resolveActiveCaption,
 } from "@/lib/overlayRenderer";
 import {
+  getActiveStampShake,
   getMotionGraphicBounds,
   hasActiveBehindWaveMotion,
   renderBehindWaveOnCanvas,
   renderMotionGraphicsOnCanvas,
   resolveMotionDisplayMode,
 } from "@/lib/motionGraphics";
+import { evaluateCameraKeyframe } from "@/lib/cameraKeyframes";
 import { applyVideoEffectsOnCanvas, getEffectZoomScale } from "@/lib/effects";
 import { getCameraTransformAtTime } from "@/lib/virtualCam";
 import {
@@ -101,6 +104,9 @@ export default function StudioPlayer() {
   const zoomEventsRef = useRef(zoomEvents);
   const videoEffectsRef = useRef(s.videoEffects);
   const effectsEnabledRef = useRef(s.effectsEnabled);
+  const motionGraphicsRef = useRef(s.motionGraphics);
+  const bgBlurModeRef = useRef(s.settings.bgBlurMode);
+  const videoEnhanceModeRef = useRef(s.settings.videoEnhanceMode);
   const playingRef = useRef(s.playing);
   const reframeOffsetXRef = useRef(s.settings.reframeOffsetX);
   const drawOverlayRef = useRef<(timeOverride?: number) => void>(() => undefined);
@@ -115,6 +121,9 @@ export default function StudioPlayer() {
   zoomEventsRef.current = zoomEvents;
   videoEffectsRef.current = s.videoEffects;
   effectsEnabledRef.current = s.effectsEnabled;
+  motionGraphicsRef.current = s.motionGraphics;
+  bgBlurModeRef.current = s.settings.bgBlurMode;
+  videoEnhanceModeRef.current = s.settings.videoEnhanceMode;
   playingRef.current = s.playing;
   reframeOffsetXRef.current = s.settings.reframeOffsetX;
 
@@ -190,12 +199,36 @@ export default function StudioPlayer() {
       const efZoom = previewCutsRef.current
         ? getEffectZoomScale(videoEffectsRef.current, t, effectsEnabledRef.current)
         : 1;
+      const shake = previewCutsRef.current
+        ? getActiveStampShake(motionGraphicsRef.current, t)
+        : { x: 0, y: 0, rot: 0 };
+      const kf = previewCutsRef.current
+        ? evaluateCameraKeyframe(t, {
+            cameraSegments: cameraSegmentsRef.current,
+            motionGraphics: motionGraphicsRef.current,
+            enableHookPush: true,
+            enableBreathing: true,
+          })
+        : { scale: 1, panX: 0, panY: 0, focusRackBlur: 0 };
+      const bgBlurPx = previewCutsRef.current
+        ? computeActiveBgBlurPx(bgBlurModeRef.current, t, motionGraphicsRef.current)
+        : 0;
+      const hasCutout = Boolean(personCutoutRef.current && personCutoutRef.current.width > 0);
+      const baseFilter = getVideoEnhanceCssFilter(videoEnhanceModeRef.current);
+      const blurVal = hasCutout && bgBlurPx > 0.25 ? bgBlurPx : kf.focusRackBlur;
+      const filterParts: string[] = [];
+      if (baseFilter !== "none") filterParts.push(baseFilter);
+      if (blurVal > 0.25) filterParts.push(`blur(${blurVal.toFixed(1)}px)`);
+      v.style.filter = filterParts.length > 0 ? filterParts.join(" ") : "none";
+
       if (previewCutsRef.current && virtualCamEnabledRef.current && cameraSegmentsRef.current.length > 0) {
         const cam = getCameraTransformAtTime(t, cameraSegmentsRef.current, nat.w, nat.h, box.w, box.h);
         v.style.objectPosition = "50% 50%";
         v.style.transformOrigin = "center center";
-        const totalScale = cam.scale * efZoom;
-        v.style.transform = `translate3d(${cam.translateXPercent.toFixed(3)}%, ${cam.translateYPercent.toFixed(3)}%, 0) scale(${totalScale.toFixed(4)})`;
+        const totalScale = cam.scale * efZoom * (1 + Math.max(0, kf.scale - 1) * 0.45);
+        const tx = cam.translateXPercent + kf.panX * 100 + (shake.x / Math.max(1, box.w)) * 100;
+        const ty = cam.translateYPercent + kf.panY * 100 + (shake.y / Math.max(1, box.h)) * 100;
+        v.style.transform = `translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) scale(${totalScale.toFixed(4)}) rotate(${shake.rot.toFixed(4)}rad)`;
       } else {
         const objPos = Math.round(50 + Math.max(-1, Math.min(1, reframeOffsetXRef.current)) * 50);
         let outT = 0;
@@ -205,10 +238,15 @@ export default function StudioPlayer() {
           else if (k.start < t) outT += t - k.start;
           else break;
         }
-        const zs = (previewCutsRef.current ? evaluateZoomScale(outT, zoomEventsRef.current) : 1) * efZoom;
+        const zs = (previewCutsRef.current ? Math.max(evaluateZoomScale(outT, zoomEventsRef.current), kf.scale) : 1) * efZoom;
+        const tx = kf.panX * 100 + (shake.x / Math.max(1, box.w)) * 100;
+        const ty = kf.panY * 100 + (shake.y / Math.max(1, box.h)) * 100;
         v.style.objectPosition = `${objPos}% 50%`;
         v.style.transformOrigin = "center center";
-        v.style.transform = zs > 1.001 ? `scale(${zs.toFixed(4)})` : "none";
+        v.style.transform =
+          zs > 1.001 || Math.abs(tx) > 0.05 || Math.abs(ty) > 0.05 || Math.abs(shake.rot) > 0.0001
+            ? `translate3d(${tx.toFixed(3)}%, ${ty.toFixed(3)}%, 0) scale(${zs.toFixed(4)}) rotate(${shake.rot.toFixed(4)}rad)`
+            : "none";
       }
     } catch {
       /* never stall playback loop */
@@ -524,6 +562,10 @@ export default function StudioPlayer() {
       const needsDepthCutout = s.captionsOn && s.captionTemplateId === "depth_behind";
       const needsBehindWave =
         s.previewCuts && hasActiveBehindWaveMotion(s.motionGraphics, t);
+      const bgBlurPx = s.previewCuts
+        ? computeActiveBgBlurPx(s.settings.bgBlurMode, t, s.motionGraphics)
+        : 0;
+      const needsBokehCutout = bgBlurPx > 0.25;
       const v = videoRef.current;
 
       // 1) Frozen SINGLE-speaker cutout for Spotlight (cached per card ID -> ZERO lag, ZERO 2nd person!)
@@ -547,8 +589,8 @@ export default function StudioPlayer() {
               segInFlightRef.current = false;
             });
         }
-      } else if ((needsDepthCutout || needsBehindWave) && v && v.readyState >= 2) {
-        // 2) Live Behind-Speaker depth segmentation (depth captions OR behind_wave): throttled non-blocking >=160ms
+      } else if ((needsDepthCutout || needsBehindWave || needsBokehCutout) && v && v.readyState >= 2) {
+        // 2) Live Behind-Speaker depth segmentation (depth captions OR behind_wave OR DSLR bokeh): throttled non-blocking >=160ms
         const now = performance.now();
         const minGap = lastSegMsRef.current > 45 ? 240 : 160;
         if (!segInFlightRef.current && now - lastSegTimeRef.current >= minGap) {
@@ -572,7 +614,19 @@ export default function StudioPlayer() {
             });
         }
       }
-      const activeCutout = activeSpotlight || needsDepthCutout || needsBehindWave ? personCutoutRef.current : null;
+      const activeCutout = activeSpotlight || needsDepthCutout || needsBehindWave || needsBokehCutout ? personCutoutRef.current : null;
+
+      // 0a) Studio Backdrop / DSLR Bokeh sharp foreground speaker cutout layer
+      if (needsBokehCutout && activeCutout && activeCutout.width > 0 && !needsBehindWave) {
+        if ((s.settings.bgBlurMode ?? "smart_beats") === "studio_backdrop") {
+          const bgGrad = ctx.createRadialGradient(W * 0.5, H * 0.35, W * 0.05, W * 0.5, H * 0.5, Math.max(W, H) * 0.78);
+          bgGrad.addColorStop(0, "#262834");
+          bgGrad.addColorStop(1, "#0D0E12");
+          ctx.fillStyle = bgGrad;
+          ctx.fillRect(0, 0, W, H);
+        }
+        ctx.drawImage(activeCutout, 0, 0, W, H);
+      }
 
       // 0) Behind-Speaker Depth Layer (Video -> Wave / Giant Word -> Foreground Person Cutout)
       if (needsBehindWave) {
@@ -654,6 +708,7 @@ export default function StudioPlayer() {
       s.settings.brandAccent,
       s.settings.brandFontWeight,
       s.emphasisWords,
+      s.settings.bgBlurMode,
       effectiveRatio,
       naturalDims.w,
       naturalDims.h,

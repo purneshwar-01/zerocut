@@ -10,6 +10,7 @@ import { useStudio } from "./StudioApp";
 import { keepSegments } from "@/lib/cuts";
 import { DEFAULT_CAPTION_POS, PACING_PRESETS, fmtBytes, fmtTime, normalizeCaptionPos } from "@/lib/types";
 import type {
+  BgBlurMode,
   BrandFontWeight,
   BrollDisplayMode,
   BrollStockItem,
@@ -26,6 +27,7 @@ import type {
   MotionGraphicKind,
   MotionThemeId,
   MusicTrackId,
+  PacingIntensity,
   PacingPresetId,
   Settings,
   VideoEffectKind,
@@ -847,6 +849,35 @@ function StepMotion() {
 
   return (
     <div>
+      {/* Pacing Intensity Toggle (V4.0A) */}
+      <Section title="Pacing intensity">
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              ["balanced", "Balanced", "5–8s calm beats"],
+              ["hyper_animated", "Hyper-Animated", "2–3.5s reel energy"],
+            ] as Array<[PacingIntensity, string, string]>
+          ).map(([id, title, desc]) => {
+            const active = (s.settings.pacingIntensity ?? "hyper_animated") === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSettings({ pacingIntensity: id })}
+                className={`rounded-lg px-2.5 py-2 text-left border transition-colors ${
+                  active ? "bg-accent text-ink border-accent" : "chip hover:border-accent"
+                }`}
+              >
+                <div className="text-[11px] font-bold leading-tight">{title}</div>
+                <div className={`text-[9px] mt-0.5 font-mono ${active ? "text-ink/80" : "text-dune-400"}`}>
+                  {desc}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </Section>
+
       {/* Procedural Auto-SFX Controls right inside Motion/Effects */}
       <Section title="Procedural Auto-SFX">
         <div className="rounded-xl border border-line bg-panel2 p-2.5 space-y-2">
@@ -875,7 +906,7 @@ function StepMotion() {
             className="w-full"
           />
           <div className="flex flex-wrap gap-1">
-            {(["whoosh", "pop", "tick_rise", "shutter", "riser"] as const).map((kind) => (
+            {(["whoosh", "pop", "tick_rise", "shutter", "riser", "thud"] as const).map((kind) => (
               <button
                 key={kind}
                 type="button"
@@ -1717,6 +1748,39 @@ function StepZoom() {
         )}
       </Section>
 
+      {/* DSLR Background Bokeh Blur (V4.0A) */}
+      <Section title="Background bokeh blur">
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              ["off", "Off"],
+              ["smart_beats", "Smart Beats"],
+              ["always_bokeh", "Always Bokeh"],
+              ["studio_backdrop", "Studio Backdrop"],
+            ] as Array<[BgBlurMode, string]>
+          ).map(([id, label]) => {
+            const active = (s.settings.bgBlurMode ?? "smart_beats") === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSettings({ bgBlurMode: id })}
+                className={`rounded-lg py-1.5 px-2 text-[10px] font-mono font-bold border transition-colors ${
+                  active
+                    ? "bg-accent text-ink border-accent"
+                    : "bg-ink border-line text-dune-300 hover:border-accent"
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[10px] text-dune-500 mt-1.5 leading-relaxed">
+          Smart Beats smoothly ramps 0 → 10px DSLR blur on emphasis titles, stamps &amp; orbit cards.
+        </p>
+      </Section>
+
       <Section title="Smart auto-reframe">
         <div className="grid grid-cols-4 gap-2 mb-2.5">
           {(["original", "9:16", "1:1", "16:9"] as const).map((r) => (
@@ -2126,26 +2190,36 @@ function StepAudio() {
               </div>
             </label>
             {s.settings.voicePolish && (
-              <div className="grid grid-cols-2 gap-1.5 mt-2">
-                {(
-                  [
-                    ["natural", "Natural"],
-                    ["podcast_pro", "Podcast Pro"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setSettings({ voiceEnhanceStrength: id })}
-                    className={`rounded-lg py-1 text-[10px] font-mono font-bold border ${
-                      (s.settings.voiceEnhanceStrength ?? "podcast_pro") === id
-                        ? "bg-accent text-ink border-accent"
-                        : "bg-ink border-line text-dune-300 hover:border-accent"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="space-y-2 mt-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      ["natural", "Natural"],
+                      ["podcast_pro", "Podcast Pro"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSettings({ voiceEnhanceStrength: id })}
+                      className={`rounded-lg py-1 text-[10px] font-mono font-bold border ${
+                        (s.settings.voiceEnhanceStrength ?? "podcast_pro") === id
+                          ? "bg-accent text-ink border-accent"
+                          : "bg-ink border-line text-dune-300 hover:border-accent"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <label className="flex items-center justify-between gap-2 rounded-lg bg-ink/70 border border-line px-2.5 py-1.5 cursor-pointer text-[11px]">
+                  <span className="text-cream font-semibold">Auto Noise Removal</span>
+                  <input
+                    type="checkbox"
+                    checked={s.settings.autoNoiseRemoval !== false}
+                    onChange={(e) => setSettings({ autoNoiseRemoval: e.target.checked })}
+                  />
+                </label>
               </div>
             )}
           </div>
@@ -2321,7 +2395,7 @@ function StepAudio() {
           />
         </div>
         <div className="grid grid-cols-3 gap-1.5">
-          {(["whoosh", "pop", "tick_rise", "shutter", "riser"] as const).map((kind) => (
+          {(["whoosh", "pop", "tick_rise", "shutter", "riser", "thud"] as const).map((kind) => (
             <button
               key={kind}
               type="button"
@@ -2534,11 +2608,11 @@ function StepExport() {
                   const p = s.settings.exportBitratePreset ?? "high";
                   const is4k = s.settings.exportResolution === "4k";
                   if (p === "draft") return "4 Mbps";
-                  if (p === "balanced") return is4k ? "20 Mbps" : "12 Mbps";
-                  if (p === "high") return is4k ? "28 Mbps" : "14 Mbps";
-                  if (p === "master") return is4k ? "36 Mbps" : "22 Mbps";
-                  if (p === "custom") return `${s.settings.exportCustomBitrateMbps ?? 14} Mbps`;
-                  return is4k ? "28 Mbps" : "14 Mbps";
+                  if (p === "balanced") return is4k ? "22 Mbps" : "12 Mbps";
+                  if (p === "high") return is4k ? "32 Mbps" : "16 Mbps";
+                  if (p === "master") return is4k ? "40 Mbps" : "24 Mbps";
+                  if (p === "custom") return `${s.settings.exportCustomBitrateMbps ?? 16} Mbps`;
+                  return is4k ? "32 Mbps" : "16 Mbps";
                 })()}
               </span>
             </div>
@@ -2547,8 +2621,8 @@ function StepExport() {
                 [
                   ["draft", "Draft 4M"],
                   ["balanced", "Bal 12M"],
-                  ["high", "High 14M"],
-                  ["master", "Master 22M"],
+                  ["high", "High 16M"],
+                  ["master", "Master 24M"],
                   ["custom", "Custom"],
                 ] as Array<[ExportBitratePreset, string]>
               ).map(([presetId, label]) => (
@@ -2582,7 +2656,7 @@ function StepExport() {
           </div>
 
           {/* Quick Studio Enhancer Toggles */}
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-panel2 border border-line px-2.5 py-2 text-[10px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-panel2 border border-line px-2.5 py-2 text-[10px]">
             <label className="flex items-center gap-1.5 cursor-pointer text-cream font-bold">
               <input
                 type="checkbox"
@@ -2590,6 +2664,15 @@ function StepExport() {
                 onChange={(e) => setSettings({ voicePolish: e.target.checked })}
               />
               Voice DSP
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer text-cream font-bold">
+              <input
+                type="checkbox"
+                checked={s.settings.autoNoiseRemoval !== false}
+                disabled={!s.settings.voicePolish}
+                onChange={(e) => setSettings({ autoNoiseRemoval: e.target.checked })}
+              />
+              Noise Removal
             </label>
             <select
               value={s.settings.videoEnhanceMode ?? "studio_crisp"}
@@ -2648,17 +2731,18 @@ function StepExport() {
             <span className="text-gold font-bold tabular-nums">
               ~
               {(() => {
-                const p = s.settings.exportBitratePreset ?? "balanced";
+                const p = s.settings.exportBitratePreset ?? "high";
+                const is4k = s.settings.exportResolution === "4k";
                 const vBps =
                   p === "draft"
                     ? 4_000_000
                     : p === "high"
-                      ? 14_000_000
+                      ? is4k ? 32_000_000 : 16_000_000
                       : p === "master"
-                        ? 22_000_000
+                        ? is4k ? 40_000_000 : 24_000_000
                         : p === "custom"
-                          ? (s.settings.exportCustomBitrateMbps ?? 8) * 1_000_000
-                          : 8_000_000;
+                          ? (s.settings.exportCustomBitrateMbps ?? 16) * 1_000_000
+                          : is4k ? 22_000_000 : 12_000_000;
                 const aBps = (s.settings.exportAudioBitrateKbps ?? 192) * 1000;
                 const mb = ((vBps + aBps) * Math.max(0, outputSec)) / 8 / (1024 * 1024);
                 return mb < 1 ? `${mb.toFixed(1)} MB` : `${Math.round(mb)} MB`;

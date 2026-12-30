@@ -226,3 +226,96 @@ export function drawAmbientBackdrop(
     ctx.fillRect(gx, gy, 1.5, 1.5);
   }
 }
+
+export type WhipDirection = "left" | "right" | "up" | "down";
+
+/**
+ * Lightweight multi-tap directional whip-pan motion blur + scale punch transition (0.18s ideal window).
+ * Works cleanly on any 2D Canvas without WebGL shaders (1:1 preview <-> MP4 export parity).
+ */
+export function drawWhipPanTransition(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  drawPrev: () => void,
+  drawNext: () => void,
+  progress: number,
+  direction: WhipDirection = "left"
+): void {
+  const p = clamp01(progress);
+  const eased = easeInOutCubic(p);
+  const bell = Math.sin(Math.PI * p); // peaks at mid-whip (p = 0.5)
+  const dirX = direction === "left" ? -1 : direction === "right" ? 1 : 0;
+  const dirY = direction === "up" ? -1 : direction === "down" ? 1 : 0;
+  const smearDist = bell * Math.min(w, h) * 0.085;
+  const scalePunch = 1 + bell * 0.065;
+  const taps = [
+    { off: -1.0, alpha: 0.14 },
+    { off: -0.45, alpha: 0.24 },
+    { off: 0, alpha: 0.56 },
+    { off: 0.45, alpha: 0.22 },
+  ];
+
+  // Outgoing layer sweeping out
+  if (p < 0.85) {
+    const outSlideX = dirX * eased * w * 0.55;
+    const outSlideY = dirY * eased * h * 0.55;
+    const outAlpha = clamp01(1 - p * 1.18);
+    for (const tap of taps) {
+      ctx.save();
+      ctx.globalAlpha = outAlpha * tap.alpha;
+      ctx.translate(w / 2 + outSlideX + dirX * smearDist * tap.off, h / 2 + outSlideY + dirY * smearDist * tap.off);
+      ctx.scale(scalePunch, scalePunch);
+      ctx.translate(-w / 2, -h / 2);
+      drawPrev();
+      ctx.restore();
+    }
+  }
+
+  // Incoming layer whipping into frame
+  if (p > 0.12) {
+    const inSlideX = -dirX * (1 - eased) * w * 0.55;
+    const inSlideY = -dirY * (1 - eased) * h * 0.55;
+    const inAlpha = clamp01((p - 0.12) / 0.88);
+    for (const tap of taps) {
+      ctx.save();
+      ctx.globalAlpha = inAlpha * tap.alpha;
+      ctx.translate(w / 2 + inSlideX + dirX * smearDist * tap.off, h / 2 + inSlideY + dirY * smearDist * tap.off);
+      ctx.scale(scalePunch, scalePunch);
+      ctx.translate(-w / 2, -h / 2);
+      drawNext();
+      ctx.restore();
+    }
+  }
+}
+
+export interface ImpactShakeOffset {
+  x: number;
+  y: number;
+  rot: number;
+}
+
+/**
+ * Damped high-frequency micro camera shake (±8px, 0.22s decay)
+ * triggered on stamp_verdict slams, price/stat slashes, and hook hits.
+ */
+export function getImpactShake(
+  tSec: number,
+  hitTimeSec: number,
+  intensity = 1.0
+): ImpactShakeOffset {
+  const dt = tSec - hitTimeSec;
+  if (!Number.isFinite(dt) || dt < 0 || dt > 0.22) {
+    return { x: 0, y: 0, rot: 0 };
+  }
+  const amp = Math.max(0, Math.min(2, intensity)) * 8.0;
+  const decay = Math.exp(-dt * 18.0) * (1 - dt / 0.22);
+  const x = Math.sin(dt * 175.0) * amp * decay;
+  const y = Math.cos(dt * 210.0) * amp * 0.78 * decay;
+  const rot = Math.sin(dt * 150.0) * 0.011 * Math.max(0, Math.min(2, intensity)) * decay;
+  return {
+    x: Number.isFinite(x) ? x : 0,
+    y: Number.isFinite(y) ? y : 0,
+    rot: Number.isFinite(rot) ? rot : 0,
+  };
+}

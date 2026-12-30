@@ -75,7 +75,11 @@ export type CaptionTemplateId =
   | "kinetic_stage"
   | "editorial_hierarchy"
   | "luxury_serif_stack"
-  | "viral_impact_mix";
+  | "viral_impact_mix"
+  | "agency_pill";
+
+export type BgBlurMode = "off" | "smart_beats" | "always_bokeh" | "studio_backdrop";
+export type PacingIntensity = "balanced" | "hyper_animated";
 
 export type CaptionAnimationStyle =
   | "spring_pop"
@@ -129,7 +133,13 @@ export type MotionGraphicKind =
   | "notification_pop"
   | "social_card"
   | "kinetic_counter"
-  | "bento_grid";
+  | "bento_grid"
+  | "odometer_roll"
+  | "script_rewrite"
+  | "viewfinder_shot"
+  | "color_reveal"
+  | "stamp_verdict"
+  | "orbit_cards";
 
 export interface MotionChartPoint {
   label: string;
@@ -388,10 +398,13 @@ export interface Settings {
   hookEnabled: boolean;
   hookText: string;
   reframeOffsetX: number; // -1 (left) .. 0 (center) .. +1 (right)
-  // audio studio (Phase 3 + V3.2 DSP)
+  // audio studio (Phase 3 + V3.2 DSP + V4.0A Spectral Noise Removal)
   voicePolish: boolean;
   voiceEnhanceStrength?: VoiceEnhanceStrength;
+  autoNoiseRemoval?: boolean;
   videoEnhanceMode?: VideoEnhanceMode;
+  bgBlurMode?: BgBlurMode;
+  pacingIntensity?: PacingIntensity;
   musicTrackId: MusicTrackId;
   musicVolume: number; // 0..1
   autoDucking: boolean;
@@ -440,7 +453,10 @@ export const DEFAULT_SETTINGS: Settings = {
   reframeOffsetX: 0,
   voicePolish: true,
   voiceEnhanceStrength: "podcast_pro",
+  autoNoiseRemoval: true,
   videoEnhanceMode: "studio_crisp",
+  bgBlurMode: "smart_beats",
+  pacingIntensity: "hyper_animated",
   musicTrackId: "none",
   musicVolume: 0.35,
   autoDucking: true,
@@ -457,7 +473,7 @@ export const DEFAULT_SETTINGS: Settings = {
   exportResolution: "1080p",
   exportFps: 30,
   exportBitratePreset: "high",
-  exportCustomBitrateMbps: 14,
+  exportCustomBitrateMbps: 16,
   exportAudioBitrateKbps: 192,
   exportEncoderMode: "auto",
 };

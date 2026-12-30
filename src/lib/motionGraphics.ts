@@ -23,6 +23,7 @@ import {
 import {
   drawAmbientBackdrop,
   formatAnimatedCounter,
+  getImpactShake,
   spring,
   stagger,
 } from "./motionPhysics";
@@ -199,7 +200,11 @@ export function resolveMotionDisplayMode(item: MotionGraphicItem): MotionDisplay
   if (
     item.kind === "callout_pill" ||
     item.kind === "side_element" ||
-    item.kind === "notification_pop"
+    item.kind === "notification_pop" ||
+    item.kind === "viewfinder_shot" ||
+    item.kind === "color_reveal" ||
+    item.kind === "stamp_verdict" ||
+    item.kind === "orbit_cards"
   ) {
     return "no_bg_overlay";
   }
@@ -225,6 +230,36 @@ export function hasActiveBehindWaveMotion(
     const mode = resolveMotionDisplayMode(m);
     return mode === "behind" || mode === "behind_speaker";
   });
+}
+
+/** Return active damped impact shake offset from stamp_verdict slams or script slashes. */
+export function getActiveStampShake(
+  motionGraphics: MotionGraphicItem[] | undefined,
+  currentTime: number
+): { x: number; y: number; rot: number } {
+  if (!motionGraphics || motionGraphics.length === 0) return { x: 0, y: 0, rot: 0 };
+  let x = 0;
+  let y = 0;
+  let rot = 0;
+  for (let i = 0; i < motionGraphics.length; i++) {
+    const m = motionGraphics[i];
+    if (m.kind === "stamp_verdict") {
+      const s = getImpactShake(currentTime, m.start + 0.08, 1.0);
+      x += s.x;
+      y += s.y;
+      rot += s.rot;
+    } else if (m.kind === "script_rewrite" || m.kind === "before_after") {
+      const s = getImpactShake(currentTime, m.start + 0.32, 0.55);
+      x += s.x;
+      y += s.y;
+      rot += s.rot;
+    }
+  }
+  return {
+    x: Number.isFinite(x) ? x : 0,
+    y: Number.isFinite(y) ? y : 0,
+    rot: Number.isFinite(rot) ? rot : 0,
+  };
 }
 
 export function hasActiveSpotlightMotion(
@@ -477,6 +512,82 @@ export const MOTION_GRAPHIC_CATALOG: MotionCatalogEntry[] = [
       title: "Four Rules",
       steps: ["Hook Fast", "Cut Pauses", "Show Proof", "Loop Ending"],
       displayMode: "cutaway",
+    },
+  },
+  {
+    kind: "odometer_roll",
+    name: "Odometer Roll",
+    tagline: "Spinning digits w/ motion smear",
+    icon: "⇅",
+    defaultItem: {
+      kind: "odometer_roll",
+      title: "Total Savings",
+      subtitle: "Before vs ZeroCut",
+      fromValue: 49494,
+      value: 0,
+      unit: "₹",
+      displayMode: "full_screen",
+    },
+  },
+  {
+    kind: "script_rewrite",
+    name: "Script Rewrite",
+    tagline: "Cross out + live typewriter pill",
+    icon: "✎",
+    defaultItem: {
+      kind: "script_rewrite",
+      title: "The Rewrite",
+      beforeText: "Hours of manual cutting",
+      afterText: "One-click AI studio edit",
+      displayMode: "full_screen",
+    },
+  },
+  {
+    kind: "viewfinder_shot",
+    name: "Viewfinder Shot",
+    tagline: "Cinema brackets + REC indicator",
+    icon: "⌜⌝",
+    defaultItem: {
+      kind: "viewfinder_shot",
+      title: "SHOT 04",
+      subtitle: "REC · 24FPS",
+      displayMode: "no_bg_overlay",
+    },
+  },
+  {
+    kind: "color_reveal",
+    name: "Color Reveal",
+    tagline: "B&W contrast to full color wipe",
+    icon: "◐",
+    defaultItem: {
+      kind: "color_reveal",
+      title: "Color Shift",
+      subtitle: "BEFORE / AFTER",
+      displayMode: "no_bg_overlay",
+    },
+  },
+  {
+    kind: "stamp_verdict",
+    name: "Stamp Verdict",
+    tagline: "Slamming rubber stamp + thud",
+    icon: "◈",
+    defaultItem: {
+      kind: "stamp_verdict",
+      title: "TRUE",
+      subtitle: "VERDICT",
+      displayMode: "no_bg_overlay",
+    },
+  },
+  {
+    kind: "orbit_cards",
+    name: "Orbit Cards",
+    tagline: "Mini cards popping on shoulders",
+    icon: "◌",
+    defaultItem: {
+      kind: "orbit_cards",
+      title: "Key Signals",
+      steps: ["Fast Hook", "Clear Audio", "Sharp Cuts", "Clean B-Roll"],
+      displayMode: "no_bg_overlay",
     },
   },
 ];
@@ -1633,6 +1744,172 @@ function drawFullCutaway(
       });
       break;
     }
+
+    case "odometer_roll": {
+      const fromVal = Math.round(item.fromValue ?? 49494);
+      const toVal = Math.round(item.value ?? 0);
+      const unit = (item.unit ?? "").trim();
+      const isPrefix = unit === "₹" || unit === "$" || unit === "€" || unit === "£";
+      const rollP = easeOutExpo(Math.max(0, (elapsed - 0.12) / 1.15));
+      const speedBlur = Math.max(0, Math.sin(Math.PI * clamp01((elapsed - 0.12) / 0.95)));
+
+      drawEyebrowPill(ctx, item.subtitle || "PRICE SHIFT", w / 2, h * 0.22, minD, theme);
+
+      const finalLabel = `${isPrefix ? unit : ""}${Math.max(Math.abs(fromVal), Math.abs(toVal)).toLocaleString("en-US")}${!isPrefix && unit ? unit : ""}`;
+      const numFs = fitFontSize(
+        ctx,
+        finalLabel,
+        w - safePad * 2,
+        Math.round(minD * (isVertical ? 0.18 : 0.22)),
+        24,
+        (fs) => `900 ${fs}px ${TITLE_FONT}`
+      );
+      const slotH = Math.round(numFs * 1.12);
+      const valY = h * 0.49;
+
+      const curVal = fromVal + (toVal - fromVal) * rollP;
+      const curStr = Math.round(curVal).toLocaleString("en-US");
+      const fullStr = `${isPrefix ? unit : ""}${curStr}${!isPrefix && unit ? unit : ""}`;
+
+      ctx.save();
+      ctx.font = `900 ${numFs}px ${TITLE_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const boxW = Math.min(w - safePad * 1.4, Math.max(ctx.measureText(finalLabel).width + numFs * 0.8, minD * 0.55));
+      const boxX = (w - boxW) / 2;
+      const boxY = valY - slotH / 2;
+
+      // Subtle drum frame
+      ctx.fillStyle = theme.surface;
+      ctx.strokeStyle = theme.border;
+      ctx.lineWidth = 1.5;
+      roundRect(ctx, boxX, boxY, boxW, slotH, Math.max(12, Math.round(slotH * 0.16)));
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.save();
+      roundRect(ctx, boxX, boxY, boxW, slotH, Math.max(12, Math.round(slotH * 0.16)));
+      ctx.clip();
+
+      // Render each digit spinning vertically with motion smear
+      const totalChars = fullStr.length;
+      const charW = numFs * 0.6;
+      const startX = w / 2 - ((totalChars - 1) * charW) / 2;
+      for (let i = 0; i < totalChars; i++) {
+        const ch = fullStr[i];
+        const cx = startX + i * charW;
+        if (/\d/.test(ch)) {
+          const digit = parseInt(ch, 10);
+          const spinShift = (1 - rollP) * (i + 1) * 1.3;
+          const frac = spinShift - Math.floor(spinShift);
+          const offsetPx = frac * slotH * 0.42;
+          // Vertical smear ghosts while moving fast
+          if (speedBlur > 0.12) {
+            ctx.fillStyle = hexToRgba(theme.text.startsWith("#") ? theme.text : "#111111", 0.2 * speedBlur);
+            ctx.fillText(String((digit + 1) % 10), cx, valY - slotH * 0.52 + offsetPx);
+            ctx.fillText(String((digit + 9) % 10), cx, valY + slotH * 0.52 + offsetPx);
+          }
+          ctx.fillStyle = toVal < fromVal && rollP > 0.7 ? theme.positive : theme.text;
+          ctx.fillText(ch, cx, valY + offsetPx * 0.25);
+        } else {
+          ctx.fillStyle = theme.accent;
+          ctx.fillText(ch, cx, valY);
+        }
+      }
+      ctx.restore();
+
+      // Title underneath
+      const tFs = fitFontSize(ctx, item.title, w - safePad * 2, Math.round(minD * 0.062), 14, (fs) => `800 ${fs}px ${TITLE_FONT}`);
+      ctx.font = `800 ${tFs}px ${TITLE_FONT}`;
+      ctx.fillStyle = theme.text;
+      ctx.fillText(truncateToWidth(ctx, item.title, w - safePad * 2), w / 2, h * 0.73);
+      ctx.restore();
+      break;
+    }
+
+    case "script_rewrite": {
+      const oldClaim = item.beforeText?.trim() || "Old slow workflow";
+      const newClaim = item.afterText?.trim() || "Instant kinetic edit";
+      const cardW = Math.min(w - safePad * 1.4, Math.round(w * (isVertical ? 0.88 : 0.74)));
+      const cardH = Math.round(h * (isVertical ? 0.48 : 0.58));
+      const cx = (w - cardW) / 2;
+      const cy = (h - cardH) / 2;
+      const pad = Math.round(minD * 0.06);
+
+      ctx.shadowColor = theme.shadow;
+      ctx.shadowBlur = Math.max(14, Math.round(minD * 0.045));
+      ctx.shadowOffsetY = 8;
+      ctx.fillStyle = theme.surface;
+      roundRect(ctx, cx, cy, cardW, cardH, Math.max(12, Math.round(minD * 0.03)));
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = theme.border;
+      ctx.lineWidth = 1.5;
+      roundRect(ctx, cx, cy, cardW, cardH, Math.max(12, Math.round(minD * 0.03)));
+      ctx.stroke();
+
+      // Editorial header line
+      const tagFs = Math.max(9, Math.round(minD * 0.027));
+      ctx.font = `700 ${tagFs}px ${MONO_FONT}`;
+      ctx.fillStyle = theme.muted;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText((item.title || "SCRIPT REWRITE").toUpperCase(), cx + pad, cy + pad * 0.78);
+
+      // Old line + sweeping accent strikethrough
+      const strikeP = easeOutExpo((elapsed - 0.25) / 0.45);
+      const oldFs = fitFontSize(ctx, oldClaim, cardW - pad * 2, Math.round(minD * 0.065), 14, (fs) => `700 ${fs}px ${TITLE_FONT}`);
+      ctx.font = `700 ${oldFs}px ${TITLE_FONT}`;
+      const oldStr = truncateToWidth(ctx, oldClaim, cardW - pad * 2);
+      const oldY = cy + cardH * 0.36;
+      ctx.save();
+      ctx.globalAlpha *= 1 - 0.48 * strikeP;
+      ctx.fillStyle = theme.text;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(oldStr, cx + pad, oldY);
+      ctx.restore();
+
+      const oldW = ctx.measureText(oldStr).width;
+      if (strikeP > 0.01) {
+        ctx.strokeStyle = theme.danger;
+        ctx.lineWidth = Math.max(3, Math.round(oldFs * 0.12));
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(cx + pad - 4, oldY + 2);
+        ctx.lineTo(cx + pad - 4 + (oldW + 8) * strikeP, oldY - 2);
+        ctx.stroke();
+      }
+
+      // New bold phrase typing in character-by-character with highlighted pill badge
+      const typeP = clamp01((elapsed - 0.58) / 0.85);
+      const shownChars = Math.max(0, Math.round(newClaim.length * typeP));
+      const typed = newClaim.slice(0, shownChars);
+      const newFs = fitFontSize(ctx, newClaim, cardW - pad * 2.4, Math.round(minD * 0.072), 14, (fs) => `900 ${fs}px ${TITLE_FONT}`);
+      ctx.font = `900 ${newFs}px ${TITLE_FONT}`;
+      const newY = cy + cardH * 0.67;
+
+      if (typed.length > 0) {
+        const tw = ctx.measureText(typed).width;
+        const pH = newFs * 1.48;
+        const pW = Math.min(cardW - pad * 1.6, tw + newFs * 0.55);
+        ctx.fillStyle = theme.accent;
+        roundRect(ctx, cx + pad - 8, newY - pH / 2, pW, pH, Math.max(8, pH * 0.2));
+        ctx.fill();
+        ctx.fillStyle = theme.accentText;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(typed, cx + pad + 4, newY + 1);
+      }
+      // Blinking caret
+      if (Math.floor(elapsed * 4) % 2 === 0 && typeP < 1) {
+        const tw = ctx.measureText(typed).width;
+        ctx.fillStyle = theme.accentText;
+        ctx.fillRect(cx + pad + 8 + tw, newY - newFs * 0.45, 3, newFs * 0.9);
+      }
+      break;
+    }
   }
 
   ctx.restore();
@@ -1948,7 +2225,7 @@ export function renderBehindWaveOnCanvas(
   }
 }
 
-/** Giant bold kinetic word/stat animated BEHIND the speaker's head & shoulders. */
+/** Giant 140-200px 1-2 word chapter headline animated BEHIND speaker's head with directional vertical blur. */
 function drawBehindSpeakerHeadline(
   ctx: CanvasRenderingContext2D,
   item: MotionGraphicItem,
@@ -1968,29 +2245,42 @@ function drawBehindSpeakerHeadline(
   const displayStr =
     typeof item.value === "number" && Number.isFinite(item.value)
       ? formatAnimatedCounter(formatAnimatedStat(0, item.value, 1, item.unit ?? ""), easeOutExpo(elapsed / 0.85))
-      : (item.title || "KEY").split(/\s+/).slice(0, 2).join(" ").toUpperCase();
+      : (item.title || "ALONE.").split(/\s+/).slice(0, 2).join(" ").toUpperCase();
 
   ctx.save();
-  ctx.globalAlpha = alpha * 0.94;
-  const cy = isVertical ? h * 0.25 : h * 0.30;
-  const scale = 0.88 + 0.12 * Math.min(1.06, enter);
-  ctx.translate(w / 2, cy);
+  const cy = isVertical ? h * 0.26 : h * 0.30;
+  const scale = 0.86 + 0.14 * Math.min(1.06, enter);
+  const slideY = (1 - Math.min(1.04, enter)) * minD * 0.08;
+  const blurStrength = clamp01(1 - elapsed / 0.24);
+  ctx.translate(w / 2, cy + slideY);
   ctx.scale(scale, scale);
 
+  // Target giant 140-200px on 1080p, scaled cleanly to canvas dimensions
+  const idealGiant = Math.round(minD * (isVertical ? 0.24 : 0.29));
   const fs = fitFontSize(
     ctx,
     displayStr,
     w * 0.92,
-    Math.round(minD * (isVertical ? 0.24 : 0.27)),
-    28,
+    Math.max(idealGiant, Math.round(Math.min(200, minD * 0.32))),
+    32,
     (f) => `900 ${f}px ${TITLE_FONT}`
   );
   ctx.font = `900 ${fs}px ${TITLE_FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(0,0,0,0.45)";
+  ctx.shadowColor = "rgba(0,0,0,0.48)";
   ctx.shadowBlur = Math.max(12, Math.round(fs * 0.16));
-  ctx.fillStyle = theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+  const color = theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+
+  // Directional vertical motion blur smear during opening 0.24s slam
+  if (blurStrength > 0.08) {
+    const smear = blurStrength * fs * 0.14;
+    ctx.fillStyle = hexToRgba(color, 0.24 * alpha * blurStrength);
+    ctx.fillText(displayStr, 0, -smear);
+    ctx.fillText(displayStr, 0, smear);
+  }
+  ctx.globalAlpha = alpha * 0.95;
+  ctx.fillStyle = color;
   ctx.fillText(displayStr, 0, 0);
   ctx.restore();
 }
@@ -2184,7 +2474,23 @@ export function renderMotionGraphicsOnCanvas(
       continue;
     }
 
-    // no_bg_overlay / overlay: pure borderless typography (except notification_pop frosted alert banner)
+    // no_bg_overlay / overlay: specialized kinetic overlays + pure borderless typography
+    if (item.kind === "viewfinder_shot") {
+      drawViewfinderShot(ctx, item, width, height, elapsed, remaining, theme);
+      continue;
+    }
+    if (item.kind === "color_reveal") {
+      drawColorRevealOverlay(ctx, item, width, height, elapsed, remaining, theme);
+      continue;
+    }
+    if (item.kind === "stamp_verdict") {
+      drawStampVerdict(ctx, item, width, height, elapsed, remaining, theme);
+      continue;
+    }
+    if (item.kind === "orbit_cards") {
+      drawOrbitCards(ctx, item, width, height, elapsed, remaining, theme);
+      continue;
+    }
     if (item.kind === "notification_pop") {
       const rect = getMotionGraphicBounds(item, width, height);
       drawNotificationPop(ctx, item, rect, elapsed, remaining, theme, Boolean(selectedId && item.id === selectedId));
@@ -2201,6 +2507,294 @@ export function renderMotionGraphicsOnCanvas(
       Boolean(selectedId && item.id === selectedId)
     );
   }
+}
+
+/** Cinema camera corner brackets ([  ]) + SHOT / REC indicator framing speaker. */
+function drawViewfinderShot(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette
+): void {
+  const enter = easeOutExpo(elapsed / 0.34);
+  const exit = fadeOutTail(remaining, 0.22);
+  const alpha = enter * exit;
+  if (alpha <= 0.01) return;
+
+  const minD = Math.min(w, h);
+  const pad = Math.round(minD * 0.065 * (1.28 - 0.28 * enter));
+  const arm = Math.max(20, Math.round(minD * 0.085));
+  const lw = Math.max(2.5, Math.round(minD * 0.0065));
+  const accentHex = theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = "#FFFFFF";
+  ctx.shadowColor = "rgba(0,0,0,0.65)";
+  ctx.shadowBlur = 6;
+  ctx.lineWidth = lw;
+  ctx.lineCap = "square";
+
+  // 4 Cinema L-brackets
+  ctx.beginPath();
+  // TL
+  ctx.moveTo(pad, pad + arm);
+  ctx.lineTo(pad, pad);
+  ctx.lineTo(pad + arm, pad);
+  // TR
+  ctx.moveTo(w - pad - arm, pad);
+  ctx.lineTo(w - pad, pad);
+  ctx.lineTo(w - pad, pad + arm);
+  // BL
+  ctx.moveTo(pad, h - pad - arm);
+  ctx.lineTo(pad, h - pad);
+  ctx.lineTo(pad + arm, h - pad);
+  // BR
+  ctx.moveTo(w - pad - arm, h - pad);
+  ctx.lineTo(w - pad, h - pad);
+  ctx.lineTo(w - pad, h - pad - arm);
+  ctx.stroke();
+
+  // Subtle center focus crosshair
+  const cross = Math.max(8, Math.round(minD * 0.02));
+  ctx.lineWidth = 1.5;
+  ctx.globalAlpha = alpha * 0.55;
+  ctx.beginPath();
+  ctx.moveTo(w / 2 - cross, h / 2);
+  ctx.lineTo(w / 2 + cross, h / 2);
+  ctx.moveTo(w / 2, h / 2 - cross);
+  ctx.lineTo(w / 2, h / 2 + cross);
+  ctx.stroke();
+
+  // Top-left REC blinking dot + SHOT label
+  ctx.globalAlpha = alpha;
+  const fs = Math.max(10, Math.round(minD * 0.028));
+  const recOn = Math.floor(elapsed * 2.5) % 2 === 0;
+  ctx.fillStyle = recOn ? "#E11D48" : "rgba(225,29,72,0.35)";
+  ctx.beginPath();
+  ctx.arc(pad + fs * 0.9, pad + fs * 0.95, fs * 0.34, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.font = `700 ${fs}px ${MONO_FONT}`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillText(item.subtitle || "REC · 24FPS", pad + fs * 1.55, pad + fs * 0.95);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = accentHex;
+  ctx.fillText(item.title || "SHOT 04", w - pad - fs * 0.6, pad + fs * 0.95);
+  ctx.restore();
+}
+
+/** Angled monochrome-to-vibrant color wipe sweeping across the frame. */
+function drawColorRevealOverlay(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette
+): void {
+  const dur = Math.max(1.2, item.end - item.start);
+  const exit = fadeOutTail(remaining, 0.25);
+  const wipeP = easeOutExpo(Math.max(0, (elapsed - 0.18) / Math.min(1.1, dur * 0.52)));
+  const alpha = clamp01(elapsed / 0.15) * exit;
+  if (alpha <= 0.01) return;
+
+  // Draw crisp angled B&W desaturation mask shrinking away from left->right
+  const sweepX = w * wipeP;
+  const skew = Math.min(w * 0.16, h * 0.16);
+  const accentHex = theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  if (wipeP < 0.995) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(sweepX + skew, 0);
+    ctx.lineTo(w, 0);
+    ctx.lineTo(w, h);
+    ctx.lineTo(sweepX - skew, h);
+    ctx.closePath();
+    ctx.clip();
+    // High-contrast monochrome film overlay via saturation blend
+    ctx.fillStyle = "rgba(18, 18, 22, 0.85)";
+    ctx.globalCompositeOperation = "saturation";
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "rgba(0, 0, 0, 0.14)";
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+
+    // Glowing diagonal wipe divider line
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = Math.max(3, Math.round(Math.min(w, h) * 0.008));
+    ctx.shadowColor = accentHex;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(sweepX + skew, 0);
+    ctx.lineTo(sweepX - skew, h);
+    ctx.stroke();
+  }
+
+  // Subtle corner tag
+  if (elapsed > 0.25 && elapsed < dur - 0.25) {
+    const fs = Math.max(10, Math.round(Math.min(w, h) * 0.028));
+    ctx.shadowBlur = 4;
+    ctx.font = `800 ${fs}px ${MONO_FONT}`;
+    ctx.fillStyle = accentHex;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText((item.title || "COLOR REVEAL").toUpperCase(), w * 0.05, h * 0.92);
+  }
+  ctx.restore();
+}
+
+/** Giant angled rubber stamp (PASS / TRUE / WRONG / STOP / 100%) slamming with spring overshoot. */
+function drawStampVerdict(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette
+): void {
+  const exit = fadeOutTail(remaining, 0.22);
+  const slamT = Math.max(0, elapsed - 0.04);
+  const sp = spring(slamT, { stiffness: 420, damping: 18, mass: 1 });
+  const alpha = clamp01(slamT / 0.08) * exit;
+  if (alpha <= 0.01) return;
+
+  const minD = Math.min(w, h);
+  const label = (item.title || "TRUE").toUpperCase().slice(0, 12);
+  const isNegative = /^(WRONG|NO|STOP|FAKE|FAIL|MYTH|SCAM)$/i.test(label);
+  const isPositive = /^(TRUE|PASS|YES|WIN|REAL|100%|PROVEN)$/i.test(label);
+  const stampColor = isNegative ? "#E11D48" : isPositive ? "#10B981" : theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+
+  // Slam scale starts huge (2.1x) and snaps down to 1.0x with elastic overshoot
+  const scale = Math.max(0.92, 2.1 - 1.1 * sp);
+  const fs = fitFontSize(ctx, label, w * 0.64, Math.round(minD * 0.16), 24, (f) => `900 ${f}px ${TITLE_FONT}`);
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.95;
+  ctx.translate(w / 2, h * 0.48);
+  ctx.rotate(-0.14);
+  ctx.scale(scale, scale);
+
+  ctx.font = `900 ${fs}px ${TITLE_FONT}`;
+  const tw = ctx.measureText(label).width;
+  const bw = tw + fs * 0.72;
+  const bh = fs * 1.38;
+  const borderW = Math.max(4, Math.round(fs * 0.09));
+
+  // Translucent dark backing plate for razor legibility over busy video
+  ctx.fillStyle = "rgba(12, 12, 14, 0.56)";
+  roundRect(ctx, -bw / 2, -bh / 2, bw, bh, Math.max(8, fs * 0.14));
+  ctx.fill();
+
+  ctx.strokeStyle = stampColor;
+  ctx.lineWidth = borderW;
+  roundRect(ctx, -bw / 2, -bh / 2, bw, bh, Math.max(8, fs * 0.14));
+  ctx.stroke();
+
+  ctx.lineWidth = Math.max(1.5, borderW * 0.35);
+  roundRect(ctx, -bw / 2 + borderW * 1.1, -bh / 2 + borderW * 1.1, bw - borderW * 2.2, bh - borderW * 2.2, Math.max(5, fs * 0.1));
+  ctx.stroke();
+
+  ctx.fillStyle = stampColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, 0, fs * 0.04);
+  ctx.restore();
+}
+
+/** 4-6 sleek mini cards popping around speaker's left & right shoulders (never covering face center). */
+function drawOrbitCards(
+  ctx: CanvasRenderingContext2D,
+  item: MotionGraphicItem,
+  w: number,
+  h: number,
+  elapsed: number,
+  remaining: number,
+  theme: MotionThemePalette
+): void {
+  const labels = (item.steps && item.steps.length >= 2 ? item.steps : ["Fast Hook", "Clear Audio", "Smart Cuts", "Pro Color"]).slice(0, 6);
+  const exit = fadeOutTail(remaining, 0.24);
+  if (exit <= 0.01) return;
+
+  const isVertical = h > w;
+  const minD = Math.min(w, h);
+  const slots: Array<{ x: number; y: number; side: "left" | "right" }> = isVertical
+    ? [
+        { x: w * 0.22, y: h * 0.20, side: "left" },
+        { x: w * 0.78, y: h * 0.24, side: "right" },
+        { x: w * 0.20, y: h * 0.42, side: "left" },
+        { x: w * 0.80, y: h * 0.46, side: "right" },
+        { x: w * 0.22, y: h * 0.62, side: "left" },
+        { x: w * 0.78, y: h * 0.65, side: "right" },
+      ]
+    : [
+        { x: w * 0.15, y: h * 0.26, side: "left" },
+        { x: w * 0.85, y: h * 0.26, side: "right" },
+        { x: w * 0.14, y: h * 0.50, side: "left" },
+        { x: w * 0.86, y: h * 0.50, side: "right" },
+        { x: w * 0.16, y: h * 0.73, side: "left" },
+        { x: w * 0.84, y: h * 0.73, side: "right" },
+      ];
+
+  const cardFs = Math.max(10, Math.round(minD * (isVertical ? 0.036 : 0.034)));
+  ctx.save();
+  labels.forEach((lbl, idx) => {
+    const sp = stagger(elapsed, idx, 0.11, 0.34);
+    if (sp <= 0.01) return;
+    const slot = slots[idx % slots.length];
+    const drift = Math.sin(elapsed * 2.2 + idx * 1.4) * 4;
+    const sc = 0.72 + 0.28 * Math.min(1.08, sp);
+    const pushX = (1 - Math.min(1, sp)) * (slot.side === "left" ? -28 : 28);
+
+    ctx.save();
+    ctx.globalAlpha = clamp01(sp) * exit;
+    ctx.translate(slot.x + pushX, slot.y + drift);
+    ctx.scale(sc, sc);
+
+    ctx.font = `800 ${cardFs}px ${BODY_FONT}`;
+    const maxCW = w * (isVertical ? 0.36 : 0.24);
+    const safeText = truncateToWidth(ctx, lbl, maxCW - cardFs * 1.6);
+    const cw = Math.min(maxCW, ctx.measureText(safeText).width + cardFs * 2.1);
+    const ch = cardFs * 2.15;
+
+    ctx.shadowColor = "rgba(0,0,0,0.36)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 5;
+    ctx.fillStyle = theme.isLight ? "rgba(255,255,255,0.94)" : "rgba(20,22,30,0.88)";
+    roundRect(ctx, -cw / 2, -ch / 2, cw, ch, ch * 0.36);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    ctx.strokeStyle = idx % 2 === 0 ? theme.accent : theme.border;
+    ctx.lineWidth = 1.5;
+    roundRect(ctx, -cw / 2, -ch / 2, cw, ch, ch * 0.36);
+    ctx.stroke();
+
+    // Accent dot marker
+    ctx.fillStyle = theme.accent.startsWith("#") ? theme.accent : "#F4E84A";
+    ctx.beginPath();
+    ctx.arc(-cw / 2 + cardFs * 0.78, 0, Math.max(3, cardFs * 0.22), 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = theme.text;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(safeText, -cw / 2 + cardFs * 1.32, 0.5);
+    ctx.restore();
+  });
+  ctx.restore();
 }
 
 /**
