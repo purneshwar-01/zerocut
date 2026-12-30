@@ -16,6 +16,7 @@ import type {
   AIZoomPoint,
   BrandFontWeight,
   BrollClip,
+  CameraAngle,
   CameraSegment,
   CaptionAnimationStyle,
   CaptionCue,
@@ -404,7 +405,8 @@ function drawBrollOverlay(
   outW: number,
   outH: number,
   active: ActiveBrollFrame,
-  accentColor = "#ff5a1f"
+  accentColor = "#ff5a1f",
+  activeSpeakerAngle?: CameraAngle | null
 ): void {
   const { clip, media, localTime } = active;
   const dur = Math.max(0.5, clip.end - clip.start);
@@ -435,10 +437,13 @@ function drawBrollOverlay(
       ctx.fillStyle = accentColor;
       ctx.fillRect(0, splitH - 1.5, outW, 3);
     } else {
+      // Speaker-aware B-roll split: cover silent listener's half, keep active speaker visible
+      const placeOnLeft = activeSpeakerAngle === "speaker_right";
       const splitW = Math.round(outW / 2);
-      drawSlot(splitW, 0, outW - splitW, outH);
+      const sx = placeOnLeft ? 0 : splitW;
+      drawSlot(sx, 0, splitW, outH);
       ctx.fillStyle = accentColor;
-      ctx.fillRect(splitW - 1.5, 0, 3, outH);
+      ctx.fillRect(placeOnLeft ? splitW - 1.5 : splitW - 1.5, 0, 3, outH);
     }
     ctx.restore();
     return;
@@ -532,6 +537,22 @@ export function computeActiveBgBlurPx(
   return Number.isFinite(peak) ? Math.max(0, Math.min(10, peak)) : 0;
 }
 
+/**
+ * Return true when the active camera frame is a 2-person wide shot.
+ * Used to strictly disable heavy per-frame MediaPipe bokeh/masking on wide shots (zero lag).
+ */
+export function isTwoPersonWideShot(
+  sourceTime: number,
+  cameraSegments: CameraSegment[] | undefined,
+  faceProfile: FaceProfile | null | undefined
+): boolean {
+  if (!faceProfile || faceProfile.speakerCount < 2) return false;
+  if (!cameraSegments || cameraSegments.length === 0) return true;
+  const active = cameraSegments.find((c) => sourceTime >= c.start && sourceTime < c.end);
+  if (!active) return true;
+  return active.angle === "wide" && (active.scale ?? 1) <= 1.2;
+}
+
 export function renderVideoFrame(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement | VideoFrame,
@@ -553,8 +574,12 @@ export function renderVideoFrame(
       : video.displayHeight || video.codedHeight || outH;
   const videoFilter = getVideoEnhanceCssFilter(settings.videoEnhanceMode);
   const bgBlurMode = settings.bgBlurMode ?? "smart_beats";
-  const bgBlurPx = computeActiveBgBlurPx(bgBlurMode, sourceTime, params.motionGraphics);
-  const hasCutoutForBlur = Boolean(params.personCutoutCanvas && params.personCutoutCanvas.width > 0);
+  const wideTwoPerson = isTwoPersonWideShot(sourceTime, params.cameraSegments, params.faceProfile);
+  const activeCamSeg = params.cameraSegments?.find((c) => sourceTime >= c.start && sourceTime < c.end);
+  const activeSpeakerAngle: CameraAngle | null = activeCamSeg?.angle ?? null;
+  // Strictly disable DSLR bokeh / segmentation on 2-person wide shots (zero lag, zero ghost/sliced faces)
+  const bgBlurPx = wideTwoPerson ? 0 : computeActiveBgBlurPx(bgBlurMode, sourceTime, params.motionGraphics);
+  const hasCutoutForBlur = !wideTwoPerson && Boolean(params.personCutoutCanvas && params.personCutoutCanvas.width > 0);
   const shake = getActiveStampShake(params.motionGraphics, sourceTime);
   const kf = evaluateCameraKeyframe(sourceTime, {
     cameraSegments: params.cameraSegments,
@@ -670,9 +695,9 @@ export function renderVideoFrame(
     ctx.drawImage(params.personCutoutCanvas, 0, 0, outW, outH);
   }
 
-  // 1b) Active B-Roll Cutaway / Floating Card (drawn below captions & watermark)
+  // 1b) Active B-Roll Cutaway / Speaker-Aware Split (drawn below captions & watermark)
   if (activeBroll) {
-    drawBrollOverlay(ctx, outW, outH, activeBroll, params.motionAccentColor || settings.brandAccent || "#ff5a1f");
+    drawBrollOverlay(ctx, outW, outH, activeBroll, params.motionAccentColor || settings.brandAccent || "#ff5a1f", activeSpeakerAngle);
   }
 
   // 1b-fx) Deterministic AI Video Effects & Transitions (flash, film burn, whip, vignette, rgb snap)
@@ -704,7 +729,7 @@ export function renderVideoFrame(
     }
   }
 
-  // 2) Active Motion Graphics Layer (face-safe placement + strictly clamped to video duration)
+  // 2) Active Motion Graphics Layer (face-safe placement, speaker-aware split, clamped to video duration)
   if (!atOrPastEnd && params.motionGraphics && params.motionGraphics.length > 0) {
     renderMotionGraphicsOnCanvas(
       ctx,
@@ -713,9 +738,10 @@ export function renderVideoFrame(
       sourceTime,
       params.motionGraphics,
       params.selectedMotionId,
-      params.personCutoutCanvas,
+      wideTwoPerson ? null : params.personCutoutCanvas,
       params.motionAccentColor,
-      params.faceProfile
+      params.faceProfile,
+      activeSpeakerAngle
     );
   }
 

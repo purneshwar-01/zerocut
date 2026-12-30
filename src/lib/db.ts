@@ -12,6 +12,7 @@ const DB_NAME = "zerocut";
 const DB_VER = 2;
 const MAX_VIDEO_BLOB = 220 * 1024 * 1024; // keep videos under ~220MB locally
 export const MAX_RECENT_PROJECTS = 3;
+export const AI_CACHE_VERSION = "v4.3";
 
 export function isSampleFileName(fileName: string): boolean {
   return /^zerocut-sample\./i.test(fileName.trim());
@@ -156,7 +157,7 @@ export async function clearLocalDatabase(): Promise<void> {
 
 export async function saveAICache(entry: Omit<AICacheEntry, "key">): Promise<void> {
   const db = await open();
-  const full: AICacheEntry = { ...entry, key: `${entry.projectId}::${entry.fingerprint}` };
+  const full: AICacheEntry = { ...entry, key: `${AI_CACHE_VERSION}::${entry.projectId}::${entry.fingerprint}` };
   await tx(db, "ai_cache", "readwrite", (s) => s.put(full));
 }
 
@@ -168,7 +169,7 @@ export async function getAICache(
   if (projectId) {
     const exact = await new Promise<AICacheEntry | null>((resolve, reject) => {
       const s = db.transaction("ai_cache", "readonly").objectStore("ai_cache");
-      const r = s.get(`${projectId}::${fingerprint}`);
+      const r = s.get(`${AI_CACHE_VERSION}::${projectId}::${fingerprint}`);
       r.onsuccess = () => resolve((r.result as AICacheEntry) ?? null);
       r.onerror = () => reject(r.error);
     });
@@ -178,7 +179,9 @@ export async function getAICache(
     const idx = db.transaction("ai_cache", "readonly").objectStore("ai_cache").index("by_fingerprint");
     const r = idx.getAll(fingerprint);
     r.onsuccess = () => {
-      const rows = (r.result as AICacheEntry[]) ?? [];
+      const rows = ((r.result as AICacheEntry[]) ?? []).filter((row) =>
+        String(row.key ?? "").startsWith(`${AI_CACHE_VERSION}::`)
+      );
       if (!rows.length) return resolve(null);
       rows.sort((a, b) => b.createdAt - a.createdAt);
       resolve(rows[0]);

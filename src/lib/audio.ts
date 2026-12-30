@@ -189,10 +189,12 @@ export function sanitizeTranscriptWords(
       if (start < prev.start) start = prev.start;
       if (end < start + 0.06 && start + 0.06 <= cap) end = start + 0.06;
     }
+    // Preserve diarized speaker ID across sanitization
     out.push({
       word: text,
       start: Math.round(start * 1000) / 1000,
       end: Math.round(end * 1000) / 1000,
+      ...(typeof words[i].speaker === "number" ? { speaker: words[i].speaker } : {}),
     });
   }
   return out;
@@ -375,6 +377,12 @@ export function detectSilence(
   const minSilenceWin = Math.max(1, Math.round((minSilenceSec * 1000) / windowMs));
   const padSec = Math.max(0, (options?.padMs ?? settings.paddingMs) / 1000);
   const crossfadeMs = clampCrossfadeMs(settings.crossfadeMs);
+  // Root-cause fix: trim duration AFTER subtracting both pads (e.g. 0.90s - 0.30s = 0.60s),
+  // NEVER drop valid trimmed pauses because of comparing padded-out length against raw minSilenceSec!
+  const trimmedFloorSec = Math.max(0.22, minSilenceSec - padSec * 2);
+  const effectiveMinCutSec = options?.minCutSec
+    ? Math.min(options.minCutSec, trimmedFloorSec)
+    : trimmedFloorSec;
 
   const rawCuts: Cut[] = [];
   let runStart = -1;
@@ -389,7 +397,7 @@ export function detectSilence(
       if (len >= minSilenceWin) {
         const start = Math.max(0, runStart * (windowMs / 1000) + padSec);
         const end = Math.min(duration, runEnd * (windowMs / 1000) - padSec);
-        if (end - start >= Math.max(0.18, options?.minCutSec ?? minSilenceSec * 0.55)) {
+        if (end - start >= effectiveMinCutSec) {
           rawCuts.push({
             id: uid(),
             start,
@@ -411,7 +419,7 @@ export function detectSilence(
       rawCuts,
       options.words,
       options.shieldPadSec ?? WORD_EDGE_SHIELD_SEC,
-      options.minCutSec ?? Math.max(0.18, minSilenceSec - padSec * 2)
+      effectiveMinCutSec
     );
   }
   return rawCuts;

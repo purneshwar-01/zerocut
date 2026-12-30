@@ -5,6 +5,7 @@
    - Real animated line_chart, bar_chart, timeline_step, before_after, stat_counter, dot_matrix, quote_card */
 
 import type {
+  CameraAngle,
   FaceProfile,
   MotionChartPoint,
   MotionDisplayMode,
@@ -2418,7 +2419,8 @@ function drawSplitScreenMotion(
   h: number,
   elapsed: number,
   remaining: number,
-  theme: MotionThemePalette
+  theme: MotionThemePalette,
+  activeSpeakerAngle?: CameraAngle | null
 ): void {
   const exitP = fadeOutTail(remaining, 0.22);
   const enter = spring(elapsed, { stiffness: 250, damping: 19, mass: 1 });
@@ -2426,9 +2428,11 @@ function drawSplitScreenMotion(
   if (alpha <= 0.01) return;
 
   const isVertical = h > w;
-  const px = isVertical ? 0 : Math.round(w / 2);
+  // Speaker-aware split: when right speaker talks -> place graphic on LEFT half; otherwise RIGHT half.
+  const placeOnLeft = !isVertical && activeSpeakerAngle === "speaker_right";
+  const px = isVertical ? 0 : placeOnLeft ? 0 : Math.round(w / 2);
   const py = 0;
-  const pw = isVertical ? w : w - px;
+  const pw = isVertical ? w : Math.round(w / 2);
   const ph = isVertical ? Math.round(h / 2) : h;
 
   ctx.save();
@@ -2453,7 +2457,8 @@ function drawSplitScreenMotion(
     ctx.fillRect((w - dw) / 2, ph - 1.5, dw, 3);
   } else {
     const dh = h * wipe;
-    ctx.fillRect(px - 1.5, (h - dh) / 2, 3, dh);
+    const divX = placeOnLeft ? pw - 1.5 : px - 1.5;
+    ctx.fillRect(divX, (h - dh) / 2, 3, dh);
   }
   ctx.restore();
 }
@@ -2472,7 +2477,8 @@ export function renderMotionGraphicsOnCanvas(
   selectedId?: string | null,
   personCutout?: HTMLCanvasElement | null,
   customAccent?: string,
-  faceProfile?: FaceProfile | null
+  faceProfile?: FaceProfile | null,
+  activeSpeakerAngle?: CameraAngle | null
 ): void {
   if (!motionGraphics || motionGraphics.length === 0) return;
   const hasCutout = Boolean(personCutout && personCutout.width > 0 && personCutout.height > 0);
@@ -2498,7 +2504,7 @@ export function renderMotionGraphicsOnCanvas(
       continue;
     }
     if (mode === "split_screen") {
-      drawSplitScreenMotion(ctx, item, width, height, elapsed, remaining, theme);
+      drawSplitScreenMotion(ctx, item, width, height, elapsed, remaining, theme, activeSpeakerAngle);
       continue;
     }
     if (mode === "spotlight") {

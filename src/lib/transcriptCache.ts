@@ -10,6 +10,7 @@ const STORE_NAME = "transcripts";
 const DB_VERSION = 1;
 const MAX_ENTRIES = 15;
 const SLICE_BYTES = 64 * 1024;
+export const TRANSCRIPT_CACHE_VERSION = "v4.3";
 
 export interface CachedTranscriptRecord {
   key: string;
@@ -63,7 +64,7 @@ export async function computeTranscriptCacheKey(
   combined.set(new Uint8Array(head), 0);
   combined.set(new Uint8Array(tail), head.byteLength);
   const hash = await sha256Hex(combined.buffer);
-  return `${file.name}::${file.size}::${file.lastModified}::${captionLanguage}::${hash.slice(0, 24)}`;
+  return `${TRANSCRIPT_CACHE_VERSION}::${file.name}::${file.size}::${file.lastModified}::${captionLanguage}::${hash.slice(0, 24)}`;
 }
 
 export async function getCachedTranscript(

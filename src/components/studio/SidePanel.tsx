@@ -137,7 +137,7 @@ function StepCut() {
             <svg viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor" aria-hidden="true">
               <path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7L12 2z" />
             </svg>
-            {s.aiBlueprint ? "✦ AI Magic Cut (cached)" : "✦ AI Magic Cut"}
+            {s.aiBlueprint ? "✦ Re-analyze fresh" : "✦ AI Magic Cut"}
           </button>
         ) : (
           <div className="card p-3">
@@ -911,11 +911,18 @@ function StepMotion() {
                 key={kind}
                 type="button"
                 onClick={() => playPreviewSfx(kind, s.settings.sfxVolume || 0.35)}
-                className="chip rounded px-1.5 py-0.5 text-[9px] font-mono hover:border-accent"
+                className="chip rounded px-1.5 py-0.5 text-[10px] font-mono hover:border-accent"
               >
                 ▶ {kind.replace("_", " ")}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => playPreviewSfx("thud", Math.min(1, (s.settings.sfxVolume || 0.35) * 1.2))}
+              className="chip rounded px-1.5 py-0.5 text-[10px] font-mono hover:border-accent"
+            >
+              ▶ slam
+            </button>
           </div>
         </div>
       </Section>
@@ -2414,11 +2421,18 @@ function StepAudio() {
               key={kind}
               type="button"
               onClick={() => playPreviewSfx(kind, s.settings.sfxVolume)}
-              className="chip rounded-lg py-1.5 text-[10px] font-mono capitalize hover:border-accent"
+              className="chip rounded-lg py-1.5 text-[11px] font-mono capitalize hover:border-accent"
             >
               ▶ {kind.replace("_", " ")}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => playPreviewSfx("thud", Math.min(1, (s.settings.sfxVolume || 0.35) * 1.2))}
+            className="chip rounded-lg py-1.5 text-[11px] font-mono capitalize hover:border-accent"
+          >
+            ▶ slam
+          </button>
         </div>
       </Section>
     </div>

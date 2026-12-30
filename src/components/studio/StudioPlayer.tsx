@@ -20,6 +20,7 @@ import {
   evaluateZoomScale,
   getActiveHookText,
   getVideoEnhanceCssFilter,
+  isTwoPersonWideShot,
   renderCaptionTemplateOnCanvas,
   resolveActiveCaption,
 } from "@/lib/overlayRenderer";
@@ -39,7 +40,7 @@ import {
   segmentPersonCutout,
   segmentSingleSpeakerFrozenCutout,
 } from "@/lib/personSegmentation";
-import { playPreviewSfx } from "@/lib/audioStudio";
+import { DUCK_GAIN, loadMoodMusicBuffer, playPreviewSfx } from "@/lib/audioStudio";
 import { buildSfxEvents } from "@/lib/sfxEngine";
 import StudioContextMenu from "./StudioContextMenu";
 
@@ -59,6 +60,7 @@ export default function StudioPlayer() {
     setActiveStep,
     setPlaying,
     setCurrentTime,
+    getCustomMusicBuffer,
   } = useStudio();
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -80,7 +82,14 @@ export default function StudioPlayer() {
     pres: BiquadFilterNode;
     air: BiquadFilterNode;
     comp: DynamicsCompressorNode;
+    analyser: AnalyserNode;
   } | null>(null);
+  const liveMusicRef = useRef<{
+    src: AudioBufferSourceNode | null;
+    gain: GainNode | null;
+    trackId: string;
+  }>({ src: null, gain: null, trackId: "none" });
+  const analyserBufRef = useRef<Float32Array<ArrayBuffer> | null>(null);
   const dragStateRef = useRef<{ type: "motion"; id: string; moved: boolean } | { type: "caption"; moved: boolean } | null>(null);
   const didDragRef = useRef(false);
   const [dragLabel, setDragLabel] = useState<string | null>(null);
@@ -111,6 +120,7 @@ export default function StudioPlayer() {
   const motionGraphicsRef = useRef(s.motionGraphics);
   const bgBlurModeRef = useRef(s.settings.bgBlurMode);
   const videoEnhanceModeRef = useRef(s.settings.videoEnhanceMode);
+  const faceProfileRef = useRef(s.faceProfile);
   const playingRef = useRef(s.playing);
   const reframeOffsetXRef = useRef(s.settings.reframeOffsetX);
   const drawOverlayRef = useRef<(timeOverride?: number) => void>(() => undefined);
@@ -128,6 +138,7 @@ export default function StudioPlayer() {
   motionGraphicsRef.current = s.motionGraphics;
   bgBlurModeRef.current = s.settings.bgBlurMode;
   videoEnhanceModeRef.current = s.settings.videoEnhanceMode;
+  faceProfileRef.current = s.faceProfile;
   playingRef.current = s.playing;
   reframeOffsetXRef.current = s.settings.reframeOffsetX;
 
@@ -214,9 +225,10 @@ export default function StudioPlayer() {
             enableBreathing: true,
           })
         : { scale: 1, panX: 0, panY: 0, focusRackBlur: 0 };
-      const bgBlurPx = previewCutsRef.current
-        ? computeActiveBgBlurPx(bgBlurModeRef.current, t, motionGraphicsRef.current)
-        : 0;
+      const bgBlurPx =
+        previewCutsRef.current && !isTwoPersonWideShot(t, cameraSegmentsRef.current, faceProfileRef.current)
+          ? computeActiveBgBlurPx(bgBlurModeRef.current, t, motionGraphicsRef.current)
+          : 0;
       const hasCutout = Boolean(personCutoutRef.current && personCutoutRef.current.width > 0);
       const baseFilter = getVideoEnhanceCssFilter(videoEnhanceModeRef.current);
       const blurVal = hasCutout && bgBlurPx > 0.25 ? bgBlurPx : kf.focusRackBlur;
@@ -453,7 +465,11 @@ export default function StudioPlayer() {
 
   // Real-time Broadcast Voice DSP node chain matching enhanceVoicePcm() for live Studio preview parity
   const applyLiveVoiceParams = useCallback(
-    (enabled: boolean, strength: "natural" | "podcast_pro" = "podcast_pro") => {
+    (
+      enabled: boolean,
+      strength: "natural" | "podcast_pro" = "podcast_pro",
+      noiseRemoval = true
+    ) => {
       const chain = voiceChainRef.current;
       if (!chain) return;
       const now = chain.ctx.currentTime;
@@ -467,9 +483,10 @@ export default function StudioPlayer() {
         return;
       }
       const sc = strength === "podcast_pro" ? 1 : 0.6;
-      chain.hpf.frequency.setTargetAtTime(85, now, 0.02);
+      // Auto Noise Removal tightens sub-rumble roll-off + low-level clarity live during playback
+      chain.hpf.frequency.setTargetAtTime(noiseRemoval ? 105 : 80, now, 0.02);
       chain.low.gain.setTargetAtTime(1.8 * sc, now, 0.02);
-      chain.mud.gain.setTargetAtTime(-3.0 * sc, now, 0.02);
+      chain.mud.gain.setTargetAtTime((noiseRemoval ? -4.2 : -2.6) * sc, now, 0.02);
       chain.pres.gain.setTargetAtTime(3.0 * sc, now, 0.02);
       chain.air.gain.setTargetAtTime(1.5 * sc, now, 0.02);
       chain.comp.threshold.setTargetAtTime(strength === "podcast_pro" ? -18 : -15, now, 0.02);
@@ -510,14 +527,17 @@ export default function StudioPlayer() {
         const comp = ctx.createDynamicsCompressor();
         comp.attack.value = 0.008;
         comp.release.value = 0.14;
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
         src.connect(hpf);
         hpf.connect(low);
         low.connect(mud);
         mud.connect(pres);
         pres.connect(air);
         air.connect(comp);
-        comp.connect(ctx.destination);
-        voiceChainRef.current = { ctx, hpf, low, mud, pres, air, comp };
+        comp.connect(analyser);
+        analyser.connect(ctx.destination);
+        voiceChainRef.current = { ctx, hpf, low, mud, pres, air, comp, analyser };
       } catch {
         return;
       }
@@ -525,12 +545,132 @@ export default function StudioPlayer() {
     if (voiceChainRef.current.ctx.state === "suspended") {
       void voiceChainRef.current.ctx.resume();
     }
-    applyLiveVoiceParams(s.settings.voicePolish, s.settings.voiceEnhanceStrength ?? "podcast_pro");
-  }, [videoRef, applyLiveVoiceParams, s.settings.voicePolish, s.settings.voiceEnhanceStrength]);
+    applyLiveVoiceParams(
+      s.settings.voicePolish,
+      s.settings.voiceEnhanceStrength ?? "podcast_pro",
+      s.settings.autoNoiseRemoval !== false
+    );
+  }, [
+    videoRef,
+    applyLiveVoiceParams,
+    s.settings.voicePolish,
+    s.settings.voiceEnhanceStrength,
+    s.settings.autoNoiseRemoval,
+  ]);
 
   useEffect(() => {
-    applyLiveVoiceParams(s.settings.voicePolish, s.settings.voiceEnhanceStrength ?? "podcast_pro");
-  }, [applyLiveVoiceParams, s.settings.voicePolish, s.settings.voiceEnhanceStrength]);
+    applyLiveVoiceParams(
+      s.settings.voicePolish,
+      s.settings.voiceEnhanceStrength ?? "podcast_pro",
+      s.settings.autoNoiseRemoval !== false
+    );
+  }, [
+    applyLiveVoiceParams,
+    s.settings.voicePolish,
+    s.settings.voiceEnhanceStrength,
+    s.settings.autoNoiseRemoval,
+  ]);
+
+  // Live looping background mood music synced to playback + real-time -22 dB auto-ducking
+  useEffect(() => {
+    const stopMusic = () => {
+      if (liveMusicRef.current.src) {
+        try {
+          liveMusicRef.current.src.stop();
+        } catch {
+          /* already stopped */
+        }
+        try {
+          liveMusicRef.current.src.disconnect();
+        } catch {
+          /* ignore */
+        }
+        liveMusicRef.current.src = null;
+      }
+      if (liveMusicRef.current.gain) {
+        try {
+          liveMusicRef.current.gain.disconnect();
+        } catch {
+          /* ignore */
+        }
+        liveMusicRef.current.gain = null;
+      }
+      liveMusicRef.current.trackId = "none";
+    };
+
+    if (!s.playing || s.settings.musicTrackId === "none" || s.settings.musicVolume <= 0.005) {
+      stopMusic();
+      return;
+    }
+
+    let cancelled = false;
+    let duckTimer: ReturnType<typeof setInterval> | null = null;
+    void (async () => {
+      ensureLiveVoiceChain();
+      const chain = voiceChainRef.current;
+      if (!chain || cancelled) return;
+      if (chain.ctx.state === "suspended") {
+        await chain.ctx.resume().catch(() => undefined);
+      }
+      const buf = await loadMoodMusicBuffer(
+        s.settings.musicTrackId,
+        getCustomMusicBuffer(),
+        s.duration || 30,
+        chain.ctx.sampleRate
+      );
+      if (!buf || cancelled) return;
+
+      stopMusic();
+      const src = chain.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const gain = chain.ctx.createGain();
+      const baseGain = Math.max(0, Math.min(1, s.settings.musicVolume)) * 0.45;
+      gain.gain.value = baseGain;
+      src.connect(gain);
+      gain.connect(chain.ctx.destination);
+      src.start(0);
+      liveMusicRef.current = { src, gain, trackId: s.settings.musicTrackId };
+
+      duckTimer = setInterval(() => {
+        const gNode = liveMusicRef.current.gain;
+        const activeChain = voiceChainRef.current;
+        if (!gNode || !activeChain) return;
+        const base = Math.max(0, Math.min(1, s.settings.musicVolume)) * 0.45;
+        if (!s.settings.autoDucking) {
+          gNode.gain.setTargetAtTime(base, activeChain.ctx.currentTime, 0.06);
+          return;
+        }
+        if (!analyserBufRef.current || analyserBufRef.current.length !== activeChain.analyser.fftSize) {
+          analyserBufRef.current = new Float32Array(new ArrayBuffer(activeChain.analyser.fftSize * 4));
+        }
+        activeChain.analyser.getFloatTimeDomainData(analyserBufRef.current);
+        let sum = 0;
+        for (let i = 0; i < analyserBufRef.current.length; i++) {
+          const v = analyserBufRef.current[i];
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / analyserBufRef.current.length);
+        const target = rms >= 0.02 ? base * DUCK_GAIN : base;
+        gNode.gain.setTargetAtTime(target, activeChain.ctx.currentTime, rms >= 0.02 ? 0.04 : 0.18);
+      }, 90);
+    })();
+
+    return () => {
+      cancelled = true;
+      if (duckTimer) clearInterval(duckTimer);
+      stopMusic();
+    };
+  }, [
+    s.playing,
+    s.settings.musicTrackId,
+    s.settings.musicVolume,
+    s.settings.autoDucking,
+    s.customMusicName,
+    getCustomMusicBuffer,
+    s.duration,
+    ensureLiveVoiceChain,
+  ]);
 
   const showWatermark = !s.settings.hideWatermark;
   const isCropping = s.settings.ratio !== "original" || useVirtualCam;
@@ -561,17 +701,21 @@ export default function StudioPlayer() {
       const realVideoDur = v && isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current || Infinity;
       const t = Math.max(0, Math.min(realVideoDur, timeOverride ?? s.currentTime));
       const atOrPastEnd = isFinite(realVideoDur) && t >= realVideoDur - 0.02;
+      const wideTwoPerson = isTwoPersonWideShot(t, s.cameraSegments, s.faceProfile);
+      const activeCamSeg = s.cameraSegments.find((c) => t >= c.start && t < c.end);
+      const activeSpeakerAngle = activeCamSeg?.angle ?? null;
       const activeSpotlight =
-        s.previewCuts && !atOrPastEnd
+        s.previewCuts && !atOrPastEnd && !wideTwoPerson
           ? s.motionGraphics.find(
               (m) => t >= m.start && t <= m.end && resolveMotionDisplayMode(m) === "spotlight"
             )
           : undefined;
-      const needsDepthCutout = !atOrPastEnd && s.captionsOn && s.captionTemplateId === "depth_behind";
+      const needsDepthCutout =
+        !atOrPastEnd && !wideTwoPerson && s.captionsOn && s.captionTemplateId === "depth_behind";
       const needsBehindWave =
-        !atOrPastEnd && s.previewCuts && hasActiveBehindWaveMotion(s.motionGraphics, t);
+        !atOrPastEnd && !wideTwoPerson && s.previewCuts && hasActiveBehindWaveMotion(s.motionGraphics, t);
       const bgBlurPx =
-        s.previewCuts && !atOrPastEnd
+        s.previewCuts && !atOrPastEnd && !wideTwoPerson
           ? computeActiveBgBlurPx(s.settings.bgBlurMode, t, s.motionGraphics)
           : 0;
       const needsBokehCutout = bgBlurPx > 0.25;
@@ -658,7 +802,7 @@ export default function StudioPlayer() {
         }
       }
 
-      // 1) Foreground Motion Graphics Layer (face-safe placement, clamped strictly inside video duration)
+      // 1) Foreground Motion Graphics Layer (face-safe, speaker-aware split, clamped to video duration)
       if (!atOrPastEnd && s.previewCuts && s.motionGraphics.length > 0) {
         renderMotionGraphicsOnCanvas(
           ctx,
@@ -669,7 +813,8 @@ export default function StudioPlayer() {
           s.selectedMotionId,
           activeCutout,
           s.motionAccentColor,
-          s.faceProfile
+          s.faceProfile,
+          activeSpeakerAngle
         );
       }
 

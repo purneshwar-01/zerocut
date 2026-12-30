@@ -1529,7 +1529,7 @@ async function runDeepgramNova3(
   captionLanguage: CaptionLanguage
 ): Promise<WhisperResult> {
   const dgLang = captionLanguage === "en" ? "en" : captionLanguage === "hi" ? "hi" : "multi";
-  const url = `https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&diarize=true&language=${dgLang}`;
+  const url = `https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&diarize=true&utterances=true&language=${dgLang}`;
   const bytes = await audio.arrayBuffer();
 
   const res = await fetchWithTimeout(
@@ -1716,7 +1716,27 @@ async function runFireworksWhisper(
   };
 }
 
-/** 5-tier auto-failover STT w/ per-key pool rotation & circuit-breaker: Groq turbo -> Groq v3 -> Deepgram Nova-3 -> Fireworks -> CF AI. */
+export function getSttProviderOrder(
+  archetypeHint: "auto" | VideoArchetype | undefined,
+  hasGroq: boolean,
+  hasDeepgram: boolean,
+  hasFireworks: boolean,
+  hasCfAi: boolean
+): string[] {
+  const order: string[] = [];
+  const preferDeepgramFirst = archetypeHint === "podcast_interview";
+  if (preferDeepgramFirst && hasDeepgram) order.push("deepgram-nova-3");
+  if (hasGroq) {
+    order.push("groq-whisper-turbo", "groq-whisper-v3");
+  }
+  if (!preferDeepgramFirst && hasDeepgram) order.push("deepgram-nova-3");
+  if (hasFireworks) order.push("fireworks-whisper");
+  if (hasCfAi) order.push("cf-ai-whisper");
+  return order;
+}
+
+/** 5-tier auto-failover STT w/ per-key pool rotation & circuit-breaker.
+ *  Routes Deepgram nova-3 (diarize=true, utterances=true) FIRST for podcast_interview! */
 async function transcribeWithFailover(params: {
   groqKey: string | null;
   groqKeys?: KeyPoolSlot[];
@@ -1728,6 +1748,7 @@ async function transcribeWithFailover(params: {
   fileName: string;
   captionLanguage: CaptionLanguage;
   legacyLanguage?: string;
+  archetypeHint?: "auto" | VideoArchetype;
 }): Promise<WhisperResult & { sttProvider: string }> {
   const errors: string[] = [];
 
@@ -1745,26 +1766,38 @@ async function transcribeWithFailover(params: {
         ? [{ key: params.deepgramKey, index: 0, slot: "deepgram:0" }]
         : [];
 
-  for (const s of groqSlots) {
-    sttSteps.push({
-      id: `groq-whisper-turbo(${s.slot})`,
-      circuitKey: s.slot,
-      run: () => runGroqWhisper(s.key, params.audio, params.fileName, params.captionLanguage, params.legacyLanguage, "whisper-large-v3-turbo"),
-    });
-  }
-  for (const s of groqSlots) {
-    sttSteps.push({
-      id: `groq-whisper-v3(${s.slot})`,
-      circuitKey: s.slot,
-      run: () => runGroqWhisper(s.key, params.audio, params.fileName, params.captionLanguage, params.legacyLanguage, "whisper-large-v3"),
-    });
-  }
-  for (const s of dgSlots) {
-    sttSteps.push({
-      id: `deepgram-nova-3(${s.slot})`,
-      circuitKey: s.slot,
-      run: () => runDeepgramNova3(s.key, params.audio, params.captionLanguage),
-    });
+  const pushDeepgram = () => {
+    for (const s of dgSlots) {
+      sttSteps.push({
+        id: `deepgram-nova-3(${s.slot})`,
+        circuitKey: s.slot,
+        run: () => runDeepgramNova3(s.key, params.audio, params.captionLanguage),
+      });
+    }
+  };
+  const pushGroq = () => {
+    for (const s of groqSlots) {
+      sttSteps.push({
+        id: `groq-whisper-turbo(${s.slot})`,
+        circuitKey: s.slot,
+        run: () => runGroqWhisper(s.key, params.audio, params.fileName, params.captionLanguage, params.legacyLanguage, "whisper-large-v3-turbo"),
+      });
+    }
+    for (const s of groqSlots) {
+      sttSteps.push({
+        id: `groq-whisper-v3(${s.slot})`,
+        circuitKey: s.slot,
+        run: () => runGroqWhisper(s.key, params.audio, params.fileName, params.captionLanguage, params.legacyLanguage, "whisper-large-v3"),
+      });
+    }
+  };
+
+  if (params.archetypeHint === "podcast_interview") {
+    pushDeepgram();
+    pushGroq();
+  } else {
+    pushGroq();
+    pushDeepgram();
   }
   if (params.fireworksKey) {
     const fk = params.fireworksKey;
@@ -2095,11 +2128,14 @@ export function mergeAgentOutputs(opts: {
 }
 
 const DUMMY_PHRASE_RE = /\b(cut pauses|show proof|execute|hook fast|next step|point 0\d)\b/i;
-const REPEATED_FILLER_RE = /\b(\w+(?:\s+\w+){0,2})\s*,\s*\1\b/i;
+const REPEATED_FILLER_RE = /\b(\w+(?:\s+\w+){0,2})[\s,]+\1\b/i;
+const TRUNCATED_FRAGMENT_RE = /\b(i'm going to get|one thing|you know what i|going to be like|and then i)\s*$/i;
+const MID_PERIOD_FRAGMENT_RE = /^[a-z]{2,14}\.\s+[A-Z]/;
 
 /**
  * Strict sanitizer rejecting dummy template placeholders, identical before/after
- * cards, repeated filler loops, and empty/broken titles.
+ * cards, repeated filler loops ("tell me, tell me"), meaningless "0" stats,
+ * truncated mid-sentence fragments, and empty titles.
  */
 export function isValidMotionCard(m: {
   title?: string;
@@ -2107,11 +2143,23 @@ export function isValidMotionCard(m: {
   afterText?: string;
   steps?: string[];
   kind?: string;
+  value?: number;
+  fromValue?: number;
 }): boolean {
   const title = (m.title ?? "").trim();
   if (!title || title.length < 2) return false;
   if (DUMMY_PHRASE_RE.test(title)) return false;
   if (REPEATED_FILLER_RE.test(title)) return false;
+  if (TRUNCATED_FRAGMENT_RE.test(title)) return false;
+  if (MID_PERIOD_FRAGMENT_RE.test(title) && title.split(/\s+/).length >= 4) return false;
+  if (m.kind === "stat_counter" || m.kind === "kinetic_counter" || m.kind === "dot_matrix") {
+    if (typeof m.value === "number" && m.value === 0) return false;
+  }
+  if (m.kind === "odometer_roll") {
+    const f = m.fromValue ?? 0;
+    const t = m.value ?? 0;
+    if (f === 0 && t === 0) return false;
+  }
   if (m.kind === "before_after" || m.kind === "script_rewrite" || m.kind === "split_compare") {
     const b = (m.beforeText ?? "").trim().toLowerCase().replace(/[^a-z0-9\s]/g, "");
     const a = (m.afterText ?? "").trim().toLowerCase().replace(/[^a-z0-9\s]/g, "");
@@ -2123,7 +2171,112 @@ export function isValidMotionCard(m: {
   return true;
 }
 
-function sanitizeMotionGraphics(
+/**
+ * Fast Romanized Hinglish transliteration & phonetic cleanup pass (1-to-1 word alignment).
+ * Converts Devanagari words -> natural Romanized Hindi while preserving English business terms verbatim.
+ */
+async function transliterateHinglishWords(
+  words: WhisperWord[],
+  keys: { groqSlots: KeyPoolSlot[]; geminiSlots: KeyPoolSlot[] }
+): Promise<WhisperWord[]> {
+  if (words.length === 0) return words;
+  const hasDevanagari = words.some((w) => /[\u0900-\u097f]/.test(w.word));
+  if (!hasDevanagari && words.length > 0) {
+    // Only invoke fast LLM cleanup if Devanagari or obvious broken English artifacts are present
+    const sample = words.slice(0, 80).map((w) => w.word).join(" ");
+    const suspicious = /\b(a culture|the police|kana|founder hoon|kya karte)\b/i.test(sample);
+    if (!suspicious) return words;
+  }
+
+  const chunkSize = 180;
+  const out = words.map((w) => ({ ...w }));
+  for (let offset = 0; offset < out.length; offset += chunkSize) {
+    const slice = out.slice(offset, offset + chunkSize);
+    const indexed = slice.map((w, i) => `${i}:${w.word}`).join(" | ");
+    const prompt = `Convert every word into NATURAL ROMANIZED HINGLISH (Latin script only, zero Devanagari).
+Preserve English business/tech terms verbatim (founder, startup, developer, architect, marketing, agriculture, policy, revenue).
+Fix obvious phonetic mistakes ("a culture" -> "agriculture", "the police" -> "policy").
+Return STRICT JSON ONLY: { "words": [string] } with EXACT length ${slice.length} (1-to-1 alignment, same order).
+WORDS: ${indexed}`;
+
+    let converted: string[] | null = null;
+    for (const s of keys.groqSlots) {
+      if (isCircuitOpen(s.slot)) continue;
+      try {
+        const res = await fetchWithTimeout(
+          "https://api.groq.com/openai/v1/chat/completions",
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${s.key}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model: "openai/gpt-oss-20b",
+              temperature: 0.1,
+              max_completion_tokens: 1400,
+              messages: [
+                { role: "system", content: "Return strict JSON only." },
+                { role: "user", content: prompt },
+              ],
+            }),
+          },
+          10_000,
+          `hinglish-groq(${s.slot})`
+        );
+        if (!res.ok) continue;
+        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const txt = data.choices?.[0]?.message?.content;
+        if (!txt) continue;
+        const parsed = extractJsonObject(txt) as { words?: unknown };
+        if (Array.isArray(parsed.words) && parsed.words.length === slice.length) {
+          converted = parsed.words.map((v) => String(v ?? "").trim());
+          break;
+        }
+      } catch {
+        /* try next slot */
+      }
+    }
+    if (!converted) {
+      for (const s of keys.geminiSlots) {
+        if (isCircuitOpen(s.slot)) continue;
+        try {
+          const res = await fetchWithTimeout(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: prompt }] }],
+                generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+              }),
+            },
+            10_000,
+            `hinglish-gemini(${s.slot})`
+          );
+          if (!res.ok) continue;
+          const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+          const txt = data.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!txt) continue;
+          const parsed = extractJsonObject(txt) as { words?: unknown };
+          if (Array.isArray(parsed.words) && parsed.words.length === slice.length) {
+            converted = parsed.words.map((v) => String(v ?? "").trim());
+            break;
+          }
+        } catch {
+          /* try next slot */
+        }
+      }
+    }
+    if (converted) {
+      for (let i = 0; i < slice.length; i++) {
+        if (converted[i] && !/[\u0900-\u097f]/.test(converted[i])) {
+          out[offset + i].word = converted[i];
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function sanitizeMotionGraphics(
   raw: MotionGraphicItem[] | undefined,
   opts: {
     maxDur: number;
@@ -2143,14 +2296,17 @@ function sanitizeMotionGraphics(
         ? 18
         : 6;
   const blocked = [...opts.retakes, ...opts.silenceGaps];
+  // Outro Guard: never place motion graphics in the final 5.0 seconds
+  const outroSafeEnd = opts.maxDur > 8 ? opts.maxDur - 5.0 : opts.maxDur;
 
   const sorted = raw
     .map((m, idx) => {
       const title = (m.title ?? "").trim().slice(0, 60);
       if (!title) return null;
-      const start = Math.max(1.5, Math.min(opts.maxDur - 2.2, m.start));
+      if (m.start >= outroSafeEnd) return null;
+      const start = Math.max(1.5, Math.min(outroSafeEnd - 1.5, m.start));
       const rawDur = Math.max(2.2, Math.min(7.0, m.end - start));
-      const end = Math.min(opts.maxDur, start + rawDur);
+      const end = Math.min(outroSafeEnd, start + rawDur);
       if (end - start < 2.2) return null;
       const safeItems = m.items
         ?.map((it) => ({
@@ -2899,6 +3055,12 @@ app.post("/api/transcribe-chunk", auth, async (c) => {
       : null;
   const captionLanguage: CaptionLanguage = parsedCaptionLang?.success ? parsedCaptionLang.data : "auto";
 
+  const archetypeHintRaw = form.get("archetypeHint") ?? form.get("niche");
+  const archetypeHint: "auto" | VideoArchetype =
+    typeof archetypeHintRaw === "string" && (archetypeHintRaw === "talking_head" || archetypeHintRaw === "podcast_interview")
+      ? archetypeHintRaw
+      : "auto";
+
   const byokGroq = sanitizeKeyHeader(c.req.header("X-User-Groq-Key"));
   const sttGroqSlots = byokGroq
     ? [{ key: byokGroq, index: 0, slot: "groq:byok" }]
@@ -2928,6 +3090,7 @@ app.post("/api/transcribe-chunk", auth, async (c) => {
       fileName,
       captionLanguage,
       legacyLanguage: captionLangRaw === null ? legacyLanguage : undefined,
+      archetypeHint,
     });
 
     const round3 = (n: number) => Math.round((n + offsetSeconds) * 1000) / 1000;
@@ -3057,12 +3220,6 @@ app.post("/api/ai/analyze", auth, async (c) => {
     }
   }
 
-  const archetypeHintRaw = form.get("archetypeHint");
-  const archetypeHint: "auto" | VideoArchetype =
-    typeof archetypeHintRaw === "string" && (archetypeHintRaw === "talking_head" || archetypeHintRaw === "podcast_interview")
-      ? archetypeHintRaw
-      : "auto";
-
   const videoAspectRaw = form.get("videoAspect");
   const parsedAspect =
     typeof videoAspectRaw === "string" ? VideoAspectSchema.safeParse(videoAspectRaw.trim().toLowerCase()) : null;
@@ -3077,6 +3234,12 @@ app.post("/api/ai/analyze", auth, async (c) => {
       ? CaptionLanguageSchema.safeParse(captionLangRaw.trim().toLowerCase())
       : null;
   const captionLanguage: CaptionLanguage = parsedCaptionLang?.success ? parsedCaptionLang.data : "auto";
+
+  const archetypeHintRaw = form.get("archetypeHint") ?? form.get("niche");
+  const archetypeHint: "auto" | VideoArchetype =
+    typeof archetypeHintRaw === "string" && (archetypeHintRaw === "talking_head" || archetypeHintRaw === "podcast_interview")
+      ? archetypeHintRaw
+      : "auto";
 
   const vibeRaw = form.get("vibe");
   const parsedVibe =
@@ -3217,15 +3380,31 @@ app.post("/api/ai/analyze", auth, async (c) => {
         fileName: audioFileName,
         captionLanguage,
         legacyLanguage: captionLangRaw === null ? legacyLanguage : undefined,
+        archetypeHint,
       });
     }
     audioSec = whisper.duration || safeDurationHint || telemetry?.duration || 0;
-    const cleanWords = stripWhisperHallucinations(
+    let cleanWords = stripWhisperHallucinations(
       whisper.words,
       telemetry?.silenceGaps ?? [],
       audioSec
     );
-    if (cleanWords.length !== whisper.words.length) {
+    // True 95%+ Romanized Hinglish transliteration & phonetic cleanup pass (1-to-1 timestamp preservation)
+    if (captionLanguage === "hinglish" && cleanWords.length > 0) {
+      cleanWords = await transliterateHinglishWords(cleanWords, {
+        groqSlots: isByok
+          ? byokGroq
+            ? [{ key: byokGroq, index: 0, slot: "groq:byok" }]
+            : []
+          : getAvailableKeySlots("groq", c.env.GROQ_API_KEY, c.env.GROQ_API_KEYS),
+        geminiSlots: isByok
+          ? byokGemini
+            ? [{ key: byokGemini, index: 0, slot: "gemini:byok" }]
+            : []
+          : getAvailableKeySlots("gemini", c.env.GEMINI_API_KEY, c.env.GEMINI_API_KEYS),
+      });
+    }
+    if (cleanWords.length !== whisper.words.length || captionLanguage === "hinglish") {
       whisper = {
         ...whisper,
         words: cleanWords,

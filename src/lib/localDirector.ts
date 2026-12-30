@@ -159,8 +159,9 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
   const winSize = dur / targetMotionCount;
   const clipDur = pacing === "hyper_animated" ? 2.8 : 3.4;
 
+  const outroSafeEnd = dur > 8 ? dur - 5.0 : dur;
   const pickBestInWindow = (wStart: number, wEnd: number) =>
-    sentences.filter((s) => s.start >= Math.max(1.2, wStart) && s.start < Math.min(dur - 2.2, wEnd));
+    sentences.filter((s) => s.start >= Math.max(1.2, wStart) && s.start < Math.min(outroSafeEnd - 1.5, wEnd));
 
   for (let i = 0; i < targetMotionCount; i++) {
     const wStart = i * winSize;
@@ -190,12 +191,12 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
     if (removed_retakes.some((r) => chosen.start < r.end && chosen.start + 3.2 > r.start)) continue;
     if (brollWins.some((b) => chosen.start < b.end + 0.4 && chosen.start + 3.0 > b.start - 0.4)) continue;
 
-    const start = Math.round(Math.max(1.2, Math.min(dur - 2.2, chosen.start)) * 100) / 100;
-    const end = Math.round(Math.min(dur - 0.25, start + clipDur) * 100) / 100;
+    const start = Math.round(Math.max(1.2, Math.min(outroSafeEnd - 1.5, chosen.start)) * 100) / 100;
+    const end = Math.round(Math.min(outroSafeEnd, start + clipDur) * 100) / 100;
     if (end - start < 1.8) continue;
 
     const shortTitle = chosen.words.slice(0, 5).map((w) => w.word).join(" ").replace(/[.!?]+$/, "").slice(0, 48);
-    if (!shortTitle || /\b(\w+(?:\s+\w+){0,2})\s*,\s*\1\b/i.test(shortTitle)) continue;
+    if (!shortTitle || /\b(\w+(?:\s+\w+){0,2})[\s,]+\1\b/i.test(shortTitle)) continue;
     const chapterWord = chosen.words
       .map((w) => w.word.replace(/[^\w\u0900-\u097f]/g, ""))
       .find((w) => w.length >= 4 && !STOPWORDS.has(w.toLowerCase())) ?? "FOCUS";

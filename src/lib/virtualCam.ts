@@ -464,15 +464,18 @@ export async function analyzeVirtualCameras(
 }
 
 /**
- * Build accurate speaker-synced Virtual 3-Cam segments from Deepgram diarized words
+ * Build rhythmic, cinematic Virtual 3-Cam segments from Deepgram diarized words
  * mapped onto Left/Right detected speaker anchors (zero per-frame ML load).
- * Enforces smooth 2.8s minimum shot hold so cuts never jitter on short interjections.
+ * - Smooth intro (wide 0..3s) and outro (wide final 4s)
+ * - Periodic wide establishing breathers every ~24s
+ * - Rapid <2s back-and-forth interjections hold wide instead of jittering
+ * - Minimum 3.2s hold floor for close-ups
  */
 export function buildCameraSegmentsFromDiarization(
   words: AIWordTimestamp[],
   faceProfile: FaceProfile | null | undefined,
   durationSec: number,
-  transition: "cut" | "smooth" = "cut"
+  transition: "cut" | "smooth" = "smooth"
 ): CameraSegment[] {
   const safeDur = Math.max(0.5, durationSec || 1);
   const diarized = words.filter((w) => typeof w.speaker === "number" && w.start < safeDur);
@@ -487,8 +490,13 @@ export function buildCameraSegmentsFromDiarization(
     [uniqueSpeakers[0]]: "left",
     [uniqueSpeakers[1]]: "right",
   };
+  const DIARIZED_MIN_HOLD_SEC = 3.2;
+  const BREATHER_INTERVAL_SEC = 24.0;
+  const BREATHER_DUR_SEC = 4.0;
+  const INTRO_WIDE_SEC = Math.min(3.0, safeDur * 0.12);
+  const OUTRO_WIDE_START = safeDur > 16 ? safeDur - 4.0 : safeDur;
 
-  // Group contiguous turns by dominant speaker
+  // Group contiguous word turns by speaker ID
   const rawTurns: Array<{ start: number; end: number; angle: CameraAngle }> = [];
   for (let i = 0; i < diarized.length; i++) {
     const w = diarized[i];
@@ -497,36 +505,76 @@ export function buildCameraSegmentsFromDiarization(
     const last = rawTurns[rawTurns.length - 1];
     if (last && last.angle === angle) {
       last.end = Math.min(safeDur, Math.max(last.end, w.end));
-    } else if (!last || w.start - last.start >= MIN_SHOT_HOLD_SEC) {
-      if (last) last.end = Math.min(safeDur, w.start);
-      rawTurns.push({ start: Math.max(0, w.start), end: Math.min(safeDur, Math.max(w.start + 0.4, w.end)), angle });
     } else {
-      last.end = Math.min(safeDur, Math.max(last.end, w.end));
+      rawTurns.push({ start: Math.max(0, w.start), end: Math.min(safeDur, Math.max(w.start + 0.3, w.end)), angle });
     }
   }
 
   if (rawTurns.length === 0) return [makeWideSegment(0, safeDur, transition)];
 
   const segs: CameraSegment[] = [];
-  if (rawTurns[0].start > 0.2) {
-    segs.push(makeWideSegment(0, rawTurns[0].start, transition));
-  }
-  for (let i = 0; i < rawTurns.length; i++) {
-    const cur = rawTurns[i];
-    const end = i < rawTurns.length - 1 ? rawTurns[i + 1].start : safeDur;
-    if (end - cur.start <= 0.1) continue;
-    const anchor = cur.angle === "speaker_left" ? leftAnchor : rightAnchor;
+  const push = (angle: CameraAngle, start: number, end: number) => {
+    const s0 = round2(Math.max(0, start));
+    const s1 = round2(Math.min(safeDur, end));
+    if (s1 - s0 <= 0.15) return;
+    const prev = segs[segs.length - 1];
+    if (prev && prev.angle === angle) {
+      prev.end = s1;
+      return;
+    }
+    const anchor = angle === "speaker_left" ? leftAnchor : angle === "speaker_right" ? rightAnchor : null;
     segs.push({
       id: uid(),
-      start: round2(cur.start),
-      end: round2(end),
-      angle: cur.angle,
-      focusX: round2(anchor.x),
-      focusY: round2(anchor.y),
-      scale: anchor.scale,
+      start: s0,
+      end: s1,
+      angle,
+      focusX: anchor ? round2(anchor.x) : 0.5,
+      focusY: anchor ? round2(anchor.y) : 0.5,
+      scale: anchor ? anchor.scale : 1.0,
       transition,
-      label: cur.angle === "speaker_left" ? "Left" : "Right",
+      label: angle === "speaker_left" ? "Left" : angle === "speaker_right" ? "Right" : "Wide",
     });
+  };
+
+  if (INTRO_WIDE_SEC > 0.2) {
+    push("wide", 0, INTRO_WIDE_SEC);
+  }
+  let lastWideAt = 0;
+
+  for (let i = 0; i < rawTurns.length; i++) {
+    const turn = rawTurns[i];
+    const nextStart = i < rawTurns.length - 1 ? rawTurns[i + 1].start : OUTRO_WIDE_START;
+    const tStart = Math.max(INTRO_WIDE_SEC, turn.start);
+    const tEnd = Math.min(OUTRO_WIDE_START, nextStart);
+    const turnDur = tEnd - tStart;
+    if (turnDur <= 0.15) continue;
+
+    // Rapid <2s back-and-forth interjections -> hold wide instead of jumpy cuts
+    if (turnDur < 2.0) {
+      push("wide", tStart, tEnd);
+      lastWideAt = tEnd;
+      continue;
+    }
+
+    // Periodic wide establishing breather every ~24s
+    if (tStart - lastWideAt >= BREATHER_INTERVAL_SEC && turnDur >= 8.0) {
+      push("wide", tStart, Math.min(tEnd, tStart + BREATHER_DUR_SEC));
+      lastWideAt = Math.min(tEnd, tStart + BREATHER_DUR_SEC);
+      push(turn.angle, lastWideAt, tEnd);
+      continue;
+    }
+
+    const prev = segs[segs.length - 1];
+    if (prev && prev.angle !== "wide" && prev.angle !== turn.angle && prev.end - prev.start < DIARIZED_MIN_HOLD_SEC) {
+      push("wide", tStart, tEnd);
+      lastWideAt = tEnd;
+    } else {
+      push(turn.angle, tStart, tEnd);
+    }
+  }
+
+  if (OUTRO_WIDE_START < safeDur - 0.2) {
+    push("wide", OUTRO_WIDE_START, safeDur);
   }
   return segs.length > 0 ? segs : [makeWideSegment(0, safeDur, transition)];
 }

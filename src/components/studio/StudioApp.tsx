@@ -301,6 +301,7 @@ interface StudioApi {
   updateBrandKit: (patch: { brandAccent?: string; brandFontWeight?: Settings["brandFontWeight"]; hideWatermark?: boolean }) => void;
   uploadCustomMusic: (f: File) => Promise<void>;
   clearCustomMusic: () => void;
+  getCustomMusicBuffer: () => AudioBuffer | null;
   cutWordRange: (start: number, end: number, label: string) => void;
   restoreWordRange: (start: number, end: number) => void;
   recomputeSilence: () => void;
@@ -907,23 +908,26 @@ export default function StudioApp() {
     }
 
     const fingerprint = getFileFingerprint(s.file);
+    const forceFresh = Boolean(s.aiBlueprint);
 
-    // 1) Check local IndexedDB cache first -> ZERO repeat API calls!
-    try {
-      const cached = await getAICache(s.projectId, fingerprint);
-      if (cached) {
-        applyAIBlueprint(
-          cached.blueprint,
-          cached.transcript,
-          cached.words,
-          `${cached.provider} (cached)`,
-          s.settings.crossfadeMs ?? 8
-        );
-        showToast("Loaded cached AI Magic Cut — 0 credits used");
-        return;
+    // 1) Check local IndexedDB cache first -> ZERO repeat API calls (unless user clicks Re-analyze fresh)!
+    if (!forceFresh) {
+      try {
+        const cached = await getAICache(s.projectId, fingerprint);
+        if (cached) {
+          applyAIBlueprint(
+            cached.blueprint,
+            cached.transcript,
+            cached.words,
+            `${cached.provider} (cached)`,
+            s.settings.crossfadeMs ?? 8
+          );
+          showToast("Loaded cached AI Magic Cut — 0 credits used");
+          return;
+        }
+      } catch {
+        /* proceed without cache */
       }
-    } catch {
-      /* proceed without cache */
     }
 
     const token = await getAccessToken();
@@ -990,7 +994,10 @@ export default function StudioApp() {
       const nicheId: PresetVibeId = isPodcast ? "podcast_natural" : "talking_head_crisp";
       const nichePreset = getPresetVibe(nicheId);
       const padMs = Math.round((isPodcast ? PODCAST_BEAT_PAD_SEC : TALKING_HEAD_BREATH_PAD_SEC) * 1000);
-      const minCutSec = isPodcast ? PODCAST_SILENCE_MIN_SEC : TALKING_HEAD_SILENCE_MIN_SEC;
+      const minCutSec = Math.max(
+        0.24,
+        (isPodcast ? PODCAST_SILENCE_MIN_SEC : TALKING_HEAD_SILENCE_MIN_SEC) - (padMs / 1000) * 2
+      );
       void analyze({
         words: sanitizeTranscriptWords(result.transcript.words),
         settingsOverride: {
@@ -1163,6 +1170,8 @@ export default function StudioApp() {
     },
     [showToast]
   );
+
+  const getCustomMusicBuffer = useCallback(() => customMusicBufRef.current, []);
 
   const clearCustomMusic = useCallback(() => {
     customMusicBufRef.current = null;
@@ -2481,6 +2490,7 @@ export default function StudioApp() {
             result = await requestAIAnalyze(extracted, token, undefined, {
               captionLanguage: cfg.captionLanguage,
               vibe: cfg.vibe,
+              archetypeHint: s.detectedArchetype ?? "auto",
               videoAspect,
               telemetry: telemetryPayload,
               contactSheetBase64: tel?.contactSheetBase64 || undefined,
@@ -2528,6 +2538,7 @@ export default function StudioApp() {
                 });
                 const res = await transcribeAudioChunk(ch, token, {
                   captionLanguage: cfg.captionLanguage,
+                  archetypeHint: s.detectedArchetype ?? "auto",
                 });
                 chunkResults[i] = res;
                 completed++;
@@ -2655,11 +2666,23 @@ export default function StudioApp() {
       if (suggestions.length > 0) {
         const orientation = await probeVideoOrientation(file);
         const settled = await Promise.allSettled(
-          suggestions.map(async (sug) => {
+          suggestions.map(async (sug, sugIdx) => {
             const res = await searchBrollStock(sug.query, orientation, 4);
             const first = res.configured ? res.items[0] : undefined;
             if (!first?.videoUrl) return null;
             const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
+            // Face-safe B-Roll: in 2-person podcast/interview mode NEVER use corner PiP over faces!
+            // Default ~70% full-screen and ~30% speaker-aware split-screen.
+            const isPodcastInterview =
+              blueprint.detectedArchetype === "podcast_interview" ||
+              s.detectedArchetype === "podcast_interview";
+            const safeDisplayMode: BrollDisplayMode = isPodcastInterview
+              ? sugIdx % 3 === 1
+                ? "split"
+                : "fullscreen"
+              : sug.layout === "card"
+                ? "pip"
+                : s.defaultBrollMode;
             const clip: BrollClip = {
               id: uid(),
               start: sug.start,
@@ -2671,8 +2694,8 @@ export default function StudioApp() {
               thumbnail: first.thumbnailUrl || first.thumbnail,
               query: sug.query,
               keyword: sug.query,
-              layout: sug.layout === "card" ? "card" : "full",
-              displayMode: sug.layout === "card" ? "pip" : s.defaultBrollMode,
+              layout: safeDisplayMode === "pip" ? "card" : "full",
+              displayMode: safeDisplayMode,
               author: first.author,
             };
             pushFeed(`B-Roll added: '${sug.query}' at ${fmtTime(sug.start)}`, "done");
@@ -2948,7 +2971,7 @@ export default function StudioApp() {
         words,
         settingsOverride: nextDirectorSettings,
         padMs: nichePadMs,
-        minCutSec: nicheMinSilenceMs / 1000,
+        minCutSec: Math.max(0.24, nicheMinSilenceMs / 1000 - (nichePadMs / 1000) * 2),
       });
     }
     if (!fromCache && !usedByok && !isLifetime) {
@@ -3055,6 +3078,7 @@ export default function StudioApp() {
       updateBrandKit,
       uploadCustomMusic,
       clearCustomMusic,
+      getCustomMusicBuffer,
       cutWordRange,
       restoreWordRange,
       recomputeSilence,
@@ -3123,7 +3147,7 @@ export default function StudioApp() {
     }),
     [
       s, loadFile, relinkFile, analyze, runAIMagicCut, applyPreset, applyPresetVibe, applyBRollCuts,
-      updateBrandKit, uploadCustomMusic, clearCustomMusic, cutWordRange, restoreWordRange,
+      updateBrandKit, uploadCustomMusic, clearCustomMusic, getCustomMusicBuffer, cutWordRange, restoreWordRange,
       recomputeSilence, mutateCuts, undo, transcribe, detectFillersRetakes,
       rebuildCaptions, setCueText, setCueTime, removeCue, addCue, importSrt, downloadSrt, downloadVtt,
       seek, togglePlay, togglePreviewCuts, setCaptionsOn, setCurrentTime, setPlaying, exportNow, cancelExport,

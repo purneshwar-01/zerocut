@@ -105,7 +105,7 @@ async function fetchWithTimeout(
 export async function transcribeAudioChunk(
   chunk: AudioChunk,
   accessToken: string,
-  options?: { captionLanguage?: CaptionLanguage; language?: string }
+  options?: { captionLanguage?: CaptionLanguage; language?: string; archetypeHint?: "auto" | VideoArchetype }
 ): Promise<{ text: string; language?: string; words: AIWordTimestamp[]; sttProvider: string }> {
   const base = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
   if (!base) {
@@ -129,6 +129,9 @@ export async function transcribeAudioChunk(
     }
     if (options?.language && options.language !== "auto") {
       form.append("language", options.language);
+    }
+    if (options?.archetypeHint) {
+      form.append("archetypeHint", options.archetypeHint);
     }
     return form;
   };
