@@ -397,7 +397,7 @@ function drawMediaCover(
 
 function resolveBrollDisplayMode(clip: BrollClip): "fullscreen" | "split" | "pip" {
   if (clip.displayMode) return clip.displayMode;
-  return clip.layout === "card" ? "pip" : "fullscreen";
+  return clip.layout === "card" ? "split" : "fullscreen";
 }
 
 function drawBrollOverlay(

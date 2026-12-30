@@ -2043,10 +2043,16 @@ export function getSttProviderOrder(
   hasGroq: boolean,
   hasDeepgram: boolean,
   hasFireworks: boolean,
-  hasCfAi: boolean
+  hasCfAi: boolean,
+  durationSec = 0
 ): string[] {
   const order: string[] = [];
-  const preferDeepgramFirst = archetypeHint === "podcast_interview";
+  // Always prefer Deepgram nova-3 (diarize=true) FIRST for >45s, auto, or podcast_interview
+  const preferDeepgramFirst =
+    archetypeHint === "podcast_interview" ||
+    archetypeHint === "auto" ||
+    archetypeHint === undefined ||
+    durationSec > 45;
   if (preferDeepgramFirst && hasDeepgram) order.push("deepgram-nova-3");
   if (hasGroq) {
     order.push("groq-whisper-turbo", "groq-whisper-v3");
@@ -2058,7 +2064,7 @@ export function getSttProviderOrder(
 }
 
 /** 5-tier auto-failover STT w/ per-key pool rotation & circuit-breaker.
- *  Routes Deepgram nova-3 (diarize=true, utterances=true) FIRST for podcast_interview! */
+ *  Routes Deepgram nova-3 (diarize=true, utterances=true) FIRST for >45s, auto, or podcast_interview! */
 async function transcribeWithFailover(params: {
   groqKey: string | null;
   groqKeys?: KeyPoolSlot[];
@@ -2071,6 +2077,7 @@ async function transcribeWithFailover(params: {
   captionLanguage: CaptionLanguage;
   legacyLanguage?: string;
   archetypeHint?: "auto" | VideoArchetype;
+  durationSec?: number;
 }): Promise<WhisperResult & { sttProvider: string }> {
   const errors: string[] = [];
 
@@ -2114,7 +2121,14 @@ async function transcribeWithFailover(params: {
     }
   };
 
-  if (params.archetypeHint === "podcast_interview") {
+  const estAudioDurSec = params.durationSec ?? (params.audio.size > 0 ? params.audio.size / 32_000 : 0);
+  const preferDeepgram =
+    params.archetypeHint === "podcast_interview" ||
+    params.archetypeHint === "auto" ||
+    params.archetypeHint === undefined ||
+    estAudioDurSec > 45;
+
+  if (preferDeepgram) {
     pushDeepgram();
     pushGroq();
   } else {
@@ -2236,7 +2250,8 @@ async function callOpenAICompatible(
   timeoutMs = LLM_TIMEOUT_MS,
   fetchImpl: typeof fetch = fetch
 ): Promise<AIBlueprint> {
-  const send = async (useResponseFormat: boolean) => {
+  const isGroqReasoning = isGroq && /^openai\/gpt-oss-/i.test(model);
+  const send = async (useResponseFormat: boolean, includeReasoningEffort = isGroqReasoning) => {
     const body: Record<string, unknown> = {
       model,
       temperature: 0.2,
@@ -2246,7 +2261,10 @@ async function callOpenAICompatible(
       ],
     };
     if (isGroq) {
-      body.max_completion_tokens = 4096;
+      body.max_completion_tokens = isGroqReasoning ? 6000 : 4096;
+      if (includeReasoningEffort) {
+        body.reasoning_effort = "low";
+      }
     }
     if (useResponseFormat) {
       body.response_format = { type: "json_object" };
@@ -2268,13 +2286,13 @@ async function callOpenAICompatible(
     );
   };
 
-  let res = await send(true);
+  let res = await send(true, isGroqReasoning);
 
-  // If Groq rejects response_format: json_object with HTTP 400, retry once without it
+  // If Groq rejects response_format or reasoning_effort with HTTP 400, retry once without them
   if (isGroq && res.status === 400) {
     const firstDetail = await readSafeErrorBody(res);
     console.warn(JSON.stringify({ event: "groq_retry_no_response_format", provider: providerTag, detail: firstDetail }));
-    res = await send(false);
+    res = await send(false, false);
   }
 
   if (!res.ok) {
@@ -3059,6 +3077,86 @@ async function runBrollCuratorChain(
   };
 }
 
+export function ensureGuaranteedMotionCardsServer(
+  existing: MotionGraphicItem[] | undefined,
+  words: WhisperWord[],
+  durationSec: number,
+  theme: MotionThemeId = "editorial_cream",
+  retakes: Array<{ start: number; end: number }> = [],
+  silenceGaps: Array<{ start: number; end: number }> = []
+): MotionGraphicItem[] {
+  const safeDur = Math.max(0, durationSec);
+  if (Array.isArray(existing) && existing.length > 0) return existing;
+  if (safeDur <= 20) return existing ?? [];
+
+  const outroSafeEnd = Math.max(3.5, safeDur - 5.0);
+  const startFloor = Math.min(2.2, safeDur * 0.08);
+  const usableSpan = outroSafeEnd - startFloor;
+  if (usableSpan < 4) return [];
+
+  const targetCount = Math.max(2, Math.min(14, Math.round(safeDur / 32)));
+  const step = usableSpan / targetCount;
+  const fillers = new Set(["um", "uh", "erm", "hmm", "mmm", "umm", "uhh", "matlab", "arre"]);
+  const stops = new Set(["the", "and", "for", "that", "this", "with", "are", "was", "were", "have", "has", "had", "you", "your", "from", "into", "about", "what", "when", "where", "which", "will", "just", "like", "they", "them", "their", "then", "than", "very", "also", "more", "some", "been", "hai", "hain", "aur", "mein", "bhi", "toh", "woh", "yeh", "kya", "nahi", "kar", "kiya"]);
+  const kinds: Array<{ kind: MotionGraphicItem["kind"]; displayMode: NonNullable<MotionGraphicItem["displayMode"]> }> = [
+    { kind: "quote_card", displayMode: "cutaway" },
+    { kind: "side_element", displayMode: "overlay" },
+    { kind: "behind_wave", displayMode: "behind" },
+    { kind: "chapter_slate", displayMode: "cutaway" },
+    { kind: "news_highlight", displayMode: "cutaway" },
+  ];
+
+  const out: MotionGraphicItem[] = [];
+  for (let i = 0; i < targetCount; i++) {
+    const winStart = startFloor + i * step;
+    const winEnd = Math.min(outroSafeEnd, winStart + step);
+    const mid = winStart + (winEnd - winStart) * 0.35;
+    const candidateWords = words.filter((w) => {
+      const clean = w.word.toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/g, "");
+      return w.start >= winStart && w.start < winEnd && clean.length >= 2 && !fillers.has(clean);
+    });
+    const anchorIdx =
+      candidateWords.length > 0
+        ? words.indexOf(candidateWords.find((w) => w.start >= mid) ?? candidateWords[0])
+        : -1;
+    const rawSlice = anchorIdx >= 0 ? words.slice(anchorIdx, anchorIdx + 6) : [];
+    const snippet = rawSlice
+      .map((w) => w.word.trim())
+      .filter((t) => t.length > 0 && t !== "0" && !fillers.has(t.toLowerCase().replace(/[^a-z]/g, "")))
+      .slice(0, 5)
+      .join(" ")
+      .replace(/[.!?,;:]+$/, "")
+      .trim();
+    if (snippet.length < 4 || /^0+$/.test(snippet)) continue;
+    const cardStart = Math.round(Math.max(startFloor, Math.min(outroSafeEnd - 2.4, anchorIdx >= 0 ? words[anchorIdx].start : mid)) * 100) / 100;
+    const cardEnd = Math.round(Math.min(outroSafeEnd, cardStart + 3.4) * 100) / 100;
+    if (cardEnd - cardStart < 2.0) continue;
+    if (retakes.some((r) => cardStart < r.end && cardEnd > r.start)) continue;
+    if (silenceGaps.some((g) => g.start <= cardStart && g.end >= cardEnd)) continue;
+    if (out.some((m) => cardStart < m.end + 2.5 && cardEnd > m.start - 2.5)) continue;
+
+    const pick = kinds[i % kinds.length];
+    const labelWord =
+      snippet
+        .split(/\s+/)
+        .map((w) => w.replace(/[^a-zA-Z0-9]/g, ""))
+        .find((w) => w.length >= 4 && !stops.has(w.toLowerCase()))?.toUpperCase() ?? "INSIGHT";
+
+    out.push({
+      id: `auto-mg-${i + 1}`,
+      kind: pick.kind,
+      theme,
+      start: cardStart,
+      end: cardEnd,
+      title: pick.kind === "behind_wave" ? labelWord : snippet.slice(0, 48),
+      subtitle: pick.kind === "side_element" ? "KEY POINT" : pick.kind === "chapter_slate" ? `POINT ${String(out.length + 1).padStart(2, "0")}` : undefined,
+      displayMode: pick.displayMode,
+      side: i % 2 === 0 ? "right" : "left",
+    });
+  }
+  return out;
+}
+
 function buildFallbackBlueprint(
   words: WhisperWord[],
   durationSec: number,
@@ -3077,6 +3175,14 @@ function buildFallbackBlueprint(
       duration: 2.0,
       reason: "energy_peak",
     }));
+  const guaranteedMotion = ensureGuaranteedMotionCardsServer(
+    [],
+    words,
+    safeDur,
+    "editorial_cream",
+    [],
+    telemetry?.silenceGaps ?? []
+  );
   return AIBlueprintSchema.parse({
     keep_segments: [{ start: 0, end: safeDur }],
     removed_retakes: [],
@@ -3091,7 +3197,7 @@ function buildFallbackBlueprint(
     recommendedCaptionStyle: "punch",
     recommendedMotionTheme: "editorial_cream",
     emphasisWords: [],
-    motionGraphics: [],
+    motionGraphics: guaranteedMotion,
     videoEffects: [],
   });
 }
@@ -3813,7 +3919,12 @@ app.post("/api/ai/analyze", auth, async (c) => {
     let whisper: WhisperResult & { sttProvider: string };
     if (precomputed) {
       const cleanWords = precomputed.words
-        .map((w) => ({ word: w.word.trim(), start: w.start, end: Math.max(w.start, w.end) }))
+        .map((w) => ({
+          word: w.word.trim(),
+          start: w.start,
+          end: Math.max(w.start, w.end),
+          ...(typeof w.speaker === "number" ? { speaker: w.speaker } : {}),
+        }))
         .filter((w) => w.word.length > 0);
       const inferredDur =
         safeDurationHint ||
@@ -4078,7 +4189,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
     const recommendedMotionTheme: MotionThemeId =
       blueprint.recommendedMotionTheme ?? "editorial_cream";
     const emphasisWords = sanitizeEmphasisWords(blueprint.emphasisWords);
-    const motionGraphics = sanitizeMotionGraphics(blueprint.motionGraphics, {
+    const rawMotionGraphics = sanitizeMotionGraphics(blueprint.motionGraphics, {
       maxDur,
       format: detectedFormat,
       pacingIntensity: effectivePacing,
@@ -4086,6 +4197,14 @@ app.post("/api/ai/analyze", auth, async (c) => {
       retakes: safeRetakes,
       silenceGaps: telemetry?.silenceGaps ?? [],
     });
+    const motionGraphics = ensureGuaranteedMotionCardsServer(
+      rawMotionGraphics,
+      whisper.words,
+      maxDur,
+      recommendedMotionTheme,
+      safeRetakes,
+      telemetry?.silenceGaps ?? []
+    );
 
     // Server-side merge of Agent 2 (Motion) + Agent 3 (B-Roll) ensuring zero full-screen overlap
     const combinedBrollCandidates: BrollSuggestionClean[] = [

@@ -579,6 +579,79 @@ export function buildCameraSegmentsFromDiarization(
   return segs.length > 0 ? segs : [makeWideSegment(0, safeDur, transition)];
 }
 
+/**
+ * Safety-net rhythmic 3-Cam generator for 2-person videos when MediaPipe detects
+ * Left + Right faces but transcript lacks diarized speaker IDs (e.g. Groq failover).
+ * Aligns switches to natural sentence/pause boundaries (4s-8s holds), intro/outro wide.
+ */
+export function buildRhythmicFallbackCamSegments(
+  words: AIWordTimestamp[],
+  faceProfile: FaceProfile | null | undefined,
+  durationSec: number,
+  transition: "cut" | "smooth" = "smooth"
+): CameraSegment[] {
+  const safeDur = Math.max(0.5, durationSec || 1);
+  if (safeDur < 8) return [makeWideSegment(0, safeDur, transition)];
+
+  const leftAnchor = faceProfile?.left ?? { x: 0.28, y: 0.38, scale: CLOSEUP_SCALE };
+  const rightAnchor = faceProfile?.right ?? { x: 0.72, y: 0.38, scale: CLOSEUP_SCALE };
+  const introEnd = Math.min(3.0, safeDur * 0.1);
+  const outroStart = safeDur > 18 ? safeDur - 4.0 : safeDur;
+
+  // Natural pause/sentence break timestamps spaced inside [introEnd, outroStart]
+  const breaks: number[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const prev = words[i - 1];
+    const cur = words[i];
+    if (cur.start <= introEnd + 2 || cur.start >= outroStart - 2) continue;
+    if (cur.start - prev.end >= 0.38 || /[.!?।]$/.test(prev.word)) {
+      breaks.push(cur.start);
+    }
+  }
+
+  const segs: CameraSegment[] = [];
+  const push = (angle: CameraAngle, start: number, end: number) => {
+    const s0 = round2(Math.max(0, start));
+    const s1 = round2(Math.min(safeDur, end));
+    if (s1 - s0 <= 0.2) return;
+    const prev = segs[segs.length - 1];
+    if (prev && prev.angle === angle) {
+      prev.end = s1;
+      return;
+    }
+    const anchor = angle === "speaker_left" ? leftAnchor : angle === "speaker_right" ? rightAnchor : null;
+    segs.push({
+      id: uid(),
+      start: s0,
+      end: s1,
+      angle,
+      focusX: anchor ? round2(anchor.x) : 0.5,
+      focusY: anchor ? round2(anchor.y) : 0.5,
+      scale: anchor ? anchor.scale : 1.0,
+      transition,
+      label: angle === "speaker_left" ? "Left" : angle === "speaker_right" ? "Right" : "Wide",
+    });
+  };
+
+  push("wide", 0, introEnd);
+  const cycle: CameraAngle[] = ["speaker_left", "speaker_right", "wide", "speaker_right", "speaker_left", "wide"];
+  let t = introEnd;
+  let step = 0;
+  while (t < outroStart - 1.5) {
+    const targetHold = cycle[step % cycle.length] === "wide" ? 4.0 : 6.0;
+    const targetEnd = Math.min(outroStart, t + targetHold);
+    const snap = breaks.find((b) => b >= t + 4.0 && b <= Math.min(outroStart, t + 8.0));
+    const end = snap ?? targetEnd;
+    push(cycle[step % cycle.length], t, end);
+    t = end;
+    step++;
+  }
+  if (outroStart < safeDur - 0.2) {
+    push("wide", outroStart, safeDur);
+  }
+  return segs.length > 0 ? segs : [makeWideSegment(0, safeDur, transition)];
+}
+
 export interface CameraTransformResult {
   sx: number;
   sy: number;

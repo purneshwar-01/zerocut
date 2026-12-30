@@ -445,3 +445,90 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
 
   return { blueprint, transcript };
 }
+
+/**
+ * Guaranteed clean editorial motion cards when AI Director returns 0 cards on a >20s video.
+ * Proportional pacing (~1 card per 32s, 8-14 cards on a 7-min video), final-5s Outro Guard,
+ * and rejects fillers, fragments, and "0" stats.
+ */
+export function ensureGuaranteedMotionCards(
+  existing: MotionGraphicItem[] | undefined,
+  words: AIWordTimestamp[],
+  durationSec: number,
+  theme: MotionThemeId = "editorial_cream",
+  retakes: Array<{ start: number; end: number }> = [],
+  silenceGaps: Array<{ start: number; end: number }> = []
+): MotionGraphicItem[] {
+  const safeDur = Math.max(0, durationSec);
+  if (Array.isArray(existing) && existing.length > 0) return existing;
+  if (safeDur <= 20) return existing ?? [];
+
+  const outroSafeEnd = Math.max(3.5, safeDur - 5.0);
+  const startFloor = Math.min(2.2, safeDur * 0.08);
+  const usableSpan = outroSafeEnd - startFloor;
+  if (usableSpan < 4) return [];
+
+  const targetCount = Math.max(2, Math.min(14, Math.round(safeDur / 32)));
+  const step = usableSpan / targetCount;
+  const kinds: Array<{ kind: MotionGraphicItem["kind"]; displayMode: MotionGraphicItem["displayMode"] }> = [
+    { kind: "quote_card", displayMode: "full_screen" },
+    { kind: "side_element", displayMode: "no_bg_overlay" },
+    { kind: "behind_wave", displayMode: "behind_speaker" },
+    { kind: "chapter_slate", displayMode: "full_screen" },
+    { kind: "news_highlight", displayMode: "split_screen" },
+  ];
+
+  const out: MotionGraphicItem[] = [];
+  for (let i = 0; i < targetCount; i++) {
+    const winStart = startFloor + i * step;
+    const winEnd = Math.min(outroSafeEnd, winStart + step);
+    const mid = winStart + (winEnd - winStart) * 0.35;
+    const candidateWords = words.filter((w) => {
+      const clean = w.word.toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/g, "");
+      return w.start >= winStart && w.start < winEnd && clean.length >= 2 && !FILLER_WORDS.has(clean);
+    });
+    const anchorIdx =
+      candidateWords.length > 0
+        ? words.indexOf(
+            candidateWords.find((w) => w.start >= mid) ?? candidateWords[0]
+          )
+        : -1;
+    const rawSlice = anchorIdx >= 0 ? words.slice(anchorIdx, anchorIdx + 6) : [];
+    const snippet = rawSlice
+      .map((w) => w.word.trim())
+      .filter((t) => t.length > 0 && t !== "0" && !FILLER_WORDS.has(t.toLowerCase().replace(/[^a-z]/g, "")))
+      .slice(0, 5)
+      .join(" ")
+      .replace(/[.!?,;:]+$/, "")
+      .trim();
+
+    if (snippet.length < 4 || /^0+$/.test(snippet)) continue;
+    const cardStart = Math.round(Math.max(startFloor, Math.min(outroSafeEnd - 2.4, anchorIdx >= 0 ? words[anchorIdx].start : mid)) * 100) / 100;
+    const cardEnd = Math.round(Math.min(outroSafeEnd, cardStart + 3.4) * 100) / 100;
+    if (cardEnd - cardStart < 2.0) continue;
+    if (retakes.some((r) => cardStart < r.end && cardEnd > r.start)) continue;
+    if (silenceGaps.some((g) => g.start <= cardStart && g.end >= cardEnd)) continue;
+    if (out.some((m) => cardStart < m.end + 2.5 && cardEnd > m.start - 2.5)) continue;
+
+    const pick = kinds[i % kinds.length];
+    const cleanTitle = snippet.slice(0, 48);
+    const labelWord =
+      snippet
+        .split(/\s+/)
+        .map((w) => w.replace(/[^a-zA-Z0-9]/g, ""))
+        .find((w) => w.length >= 4 && !STOPWORDS.has(w.toLowerCase()))?.toUpperCase() ?? "INSIGHT";
+
+    out.push({
+      id: `auto-mg-${i + 1}`,
+      kind: pick.kind,
+      theme,
+      start: cardStart,
+      end: cardEnd,
+      title: pick.kind === "behind_wave" ? labelWord : cleanTitle,
+      subtitle: pick.kind === "side_element" ? "KEY POINT" : pick.kind === "chapter_slate" ? `POINT ${String(out.length + 1).padStart(2, "0")}` : undefined,
+      displayMode: pick.displayMode,
+      side: i % 2 === 0 ? "right" : "left",
+    });
+  }
+  return out;
+}

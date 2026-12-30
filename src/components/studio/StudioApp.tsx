@@ -35,7 +35,8 @@ import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normali
 import { getEffectCatalogEntry } from "@/lib/effects";
 import { getMotionCatalogEntry, resolveMotionDisplayMode } from "@/lib/motionGraphics";
 import { getSpeakerCropRectForSpotlight, segmentSingleSpeakerFrozenCutout } from "@/lib/personSegmentation";
-import { analyzeVirtualCameras, buildCameraSegmentsFromDiarization } from "@/lib/virtualCam";
+import { analyzeVirtualCameras, buildCameraSegmentsFromDiarization, buildRhythmicFallbackCamSegments } from "@/lib/virtualCam";
+import { ensureGuaranteedMotionCards } from "@/lib/localDirector";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
 import {
@@ -2682,18 +2683,9 @@ export default function StudioApp() {
             const first = res.configured ? res.items[0] : undefined;
             if (!first?.videoUrl) return null;
             const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
-            // Face-safe B-Roll: in 2-person podcast/interview mode NEVER use corner PiP over faces!
-            // Default ~70% full-screen and ~30% speaker-aware split-screen.
-            const isPodcastInterview =
-              blueprint.detectedArchetype === "podcast_interview" ||
-              s.detectedArchetype === "podcast_interview";
-            const safeDisplayMode: BrollDisplayMode = isPodcastInterview
-              ? sugIdx % 3 === 1
-                ? "split"
-                : "fullscreen"
-              : sug.layout === "card"
-                ? "pip"
-                : s.defaultBrollMode;
+            // Face-safe B-Roll: NEVER auto-place corner PiP over faces across ANY niche!
+            // Default ~75% full-screen and ~25% speaker-aware split-screen.
+            const safeDisplayMode: BrollDisplayMode = sugIdx % 4 === 1 ? "split" : "fullscreen";
             const clip: BrollClip = {
               id: uid(),
               start: sug.start,
@@ -2705,7 +2697,7 @@ export default function StudioApp() {
               thumbnail: first.thumbnailUrl || first.thumbnail,
               query: sug.query,
               keyword: sug.query,
-              layout: safeDisplayMode === "pip" ? "card" : "full",
+              layout: "full",
               displayMode: safeDisplayMode,
               author: first.author,
             };
@@ -2752,26 +2744,46 @@ export default function StudioApp() {
     setSubStatus("Joining speaker detection & building timeline…");
     let camSegments: CameraSegment[] = [];
     let camFaceProfile: FaceProfile | null = null;
+    const realDurForCam = videoDurationRef.current || tel?.duration || s.duration || 10;
     const camRes = await camPromise;
     if (camRes) {
       camSegments = camRes.cameraSegments;
       camFaceProfile = camRes.faceProfile;
-      // Upgrade to Deepgram diarization-synced switching when speaker IDs are available
-      if (
-        camFaceProfile.speakerCount >= 2 &&
-        words.some((w) => typeof w.speaker === "number")
-      ) {
-        const diarizedSegs = buildCameraSegmentsFromDiarization(
-          words,
-          camFaceProfile,
-          videoDurationRef.current || tel?.duration || s.duration || 10,
-          s.cameraTransition
-        );
-        if (diarizedSegs.length >= 2) {
-          camSegments = diarizedSegs;
-          pushFeed(`Speaker-synced 3-Cam: locked ${diarizedSegs.length} diarized angle switches`, "done");
-        }
+    }
+
+    // Auto-detect 2-person mode from EITHER diarized speakers OR 2 detected left/right faces
+    const uniqueDiarizedSpeakers = new Set(
+      words.filter((w) => typeof w.speaker === "number").map((w) => w.speaker!)
+    ).size;
+    const hasTwoFaces =
+      (camFaceProfile?.speakerCount ?? 0) >= 2 ||
+      Boolean(camFaceProfile?.left && camFaceProfile?.right);
+
+    if (uniqueDiarizedSpeakers >= 2) {
+      const diarizedSegs = buildCameraSegmentsFromDiarization(
+        words,
+        camFaceProfile,
+        realDurForCam,
+        s.cameraTransition
+      );
+      if (diarizedSegs.length >= 2) {
+        camSegments = diarizedSegs;
+        pushFeed(`Speaker-synced 3-Cam: locked ${diarizedSegs.length} diarized angle switches`, "done");
       }
+    } else if (hasTwoFaces && camSegments.length < 2) {
+      const rhythmicSegs = buildRhythmicFallbackCamSegments(
+        words,
+        camFaceProfile,
+        realDurForCam,
+        s.cameraTransition
+      );
+      if (rhythmicSegs.length >= 2) {
+        camSegments = rhythmicSegs;
+        pushFeed(`Auto 2-person 3-Cam: mapped ${rhythmicSegs.length} rhythmic angle switches`, "done");
+      }
+    }
+
+    if (camSegments.length > 0) {
       patchCounts({ cam: camSegments.length });
       pushFeed(`Virtual 3-Cam: ${camSegments.length} angle switch${camSegments.length === 1 ? "" : "es"} mapped`, "done");
     }
@@ -2781,7 +2793,15 @@ export default function StudioApp() {
     const primaryFaceX = camFaceProfile?.left?.x ?? camFaceProfile?.right?.x;
     const defaultOppositeSide: "left" | "right" =
       typeof primaryFaceX === "number" ? (primaryFaceX < 0.5 ? "right" : "left") : "right";
-    const resolvedMotion = (blueprint.motionGraphics ?? []).map((m) =>
+    const guaranteedMotion = ensureGuaranteedMotionCards(
+      blueprint.motionGraphics,
+      words,
+      realDurForCam,
+      blueprint.recommendedMotionTheme ?? s.motionThemeId ?? "editorial_cream",
+      blueprint.removed_retakes ?? [],
+      tel?.silenceGaps ?? []
+    );
+    const resolvedMotion = guaranteedMotion.map((m) =>
       m.kind === "side_element" && !m.side
         ? { ...m, side: defaultOppositeSide }
         : m
