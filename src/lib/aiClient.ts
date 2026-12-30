@@ -8,6 +8,7 @@ import type {
   BrollStockItem,
   CaptionLanguage,
   DirectorVibe,
+  PacingIntensity,
   TranscriptSegment,
   VideoArchetype,
   VideoAspect,
@@ -31,6 +32,7 @@ export interface PrecomputedTranscript {
 export interface AIAnalyzeOptions {
   captionLanguage?: CaptionLanguage;
   vibe?: DirectorVibe;
+  pacingIntensity?: PacingIntensity;
   archetypeHint?: "auto" | VideoArchetype;
   videoAspect?: VideoAspect;
   durationSec?: number;
@@ -243,6 +245,9 @@ export async function requestAIAnalyze(
   }
   if (options?.vibe) {
     form.append("vibe", options.vibe);
+  }
+  if (options?.pacingIntensity) {
+    form.append("pacingIntensity", options.pacingIntensity);
   }
   if (options?.archetypeHint) {
     form.append("archetypeHint", options.archetypeHint);

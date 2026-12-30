@@ -274,6 +274,13 @@ export interface AIBlueprint {
   detectedAspect?: VideoAspect;
   recommendedCaptionStyle?: CaptionTemplateId;
   recommendedMotionTheme?: MotionThemeId;
+  recommendedBgBlurMode?: BgBlurMode;
+  pacingIntensity?: PacingIntensity;
+  agentTelemetry?: {
+    choreographerProvider: string;
+    brollProvider: string;
+    elapsedMs: number;
+  };
   emphasisWords?: string[];
   motionGraphics?: MotionGraphicItem[];
   videoEffects?: VideoEffectItem[];
