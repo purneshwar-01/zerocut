@@ -67,6 +67,11 @@ import { AIAnalyzeError, ensureFreshAccessToken, getProxiedBrollUrl, requestAIAn
 import { resolveRealBrollSlots } from "@/lib/realBroll";
 import { isNativeAndroid } from "@/lib/nativeBridge";
 import { hasActiveByok } from "@/lib/byok";
+import {
+  DEVANAGARI_RE,
+  enforceHinglishWords,
+  transliterateDevanagariToHinglish,
+} from "@/lib/hinglish";
 import { useAuth } from "@/lib/auth";
 import {
   flagTranscript,
@@ -2636,6 +2641,19 @@ export default function StudioApp() {
             createdAt: Date.now(),
           }).catch(() => undefined);
         }
+      }
+
+      // V5.1 Zero-Devanagari Hinglish Lock on both word tokens & segment text
+      if (
+        cfg.captionLanguage === "hinglish" ||
+        (cfg.captionLanguage === "auto" && words.some((w) => DEVANAGARI_RE.test(w.word)))
+      ) {
+        words = enforceHinglishWords(words);
+        transcriptSegs = transcriptSegs.map((seg) => ({
+          ...seg,
+          text: transliterateDevanagariToHinglish(seg.text),
+          words: seg.words ? enforceHinglishWords(seg.words) : undefined,
+        }));
       }
 
       const wordCount = words.length || blueprint.captions.reduce((acc, c) => acc + c.text.split(/\s+/).filter(Boolean).length, 0);

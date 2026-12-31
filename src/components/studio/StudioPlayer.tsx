@@ -61,6 +61,7 @@ export default function StudioPlayer() {
     setPlaying,
     setCurrentTime,
     getCustomMusicBuffer,
+    swapCameraSides,
   } = useStudio();
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -68,6 +69,7 @@ export default function StudioPlayer() {
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const rafRef = useRef(0);
   const lastUpdate = useRef(0);
+  const playheadTimeRef = useRef(s.currentTime);
   const lastZoomIdxRef = useRef<number>(-1);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const personCutoutRef = useRef<HTMLCanvasElement | null>(null);
@@ -303,13 +305,15 @@ export default function StudioPlayer() {
                 }
               }
             }
+            playheadTimeRef.current = t;
             const now = performance.now();
-            if (now - lastUpdate.current > 40) {
+            // Throttle React UI playhead/timeline state to ~15fps (66ms); Canvas paints at full 60fps below
+            if (now - lastUpdate.current >= 66) {
               lastUpdate.current = now;
-              setCurrentTime(Math.min(dur || v.currentTime, v.currentTime));
+              setCurrentTime(Math.min(dur || t, t));
             }
             // Keep overlay canvas gliding at 60fps during active playback
-            drawOverlayRef.current(v.currentTime);
+            drawOverlayRef.current(playheadTimeRef.current);
           } else if (playingRef.current) {
             setPlaying(false);
           }
@@ -403,11 +407,16 @@ export default function StudioPlayer() {
     () =>
       s.previewCuts && s.brollEnabled
         ? s.brollClips.filter(
-            (b) => s.currentTime >= b.start - 2.5 && s.currentTime <= b.end + 0.3
+            (b) => Boolean(b.url) && s.currentTime >= b.start - 3.2 && s.currentTime <= b.end + 0.4
           )
         : [],
     [s.previewCuts, s.brollEnabled, s.brollClips, s.currentTime]
   );
+
+  const isTwoSpeakerCamActive =
+    s.virtualCamEnabled &&
+    ((s.faceProfile?.speakerCount ?? 0) >= 2 ||
+      s.cameraSegments.some((c) => c.angle === "speaker_left" || c.angle === "speaker_right"));
 
   const jump = (dir: 1 | -1) => {
     const t = videoRef.current?.currentTime ?? 0;
@@ -1202,6 +1211,17 @@ export default function StudioPlayer() {
         )}
         <div className="flex-1" />
 
+        {isTwoSpeakerCamActive && (
+          <button
+            type="button"
+            onClick={swapCameraSides}
+            className="px-2 py-1 rounded-md text-[11px] font-semibold chip text-cream hover:border-accent transition-colors shrink-0"
+            title="Swap Left ↔ Right speaker camera assignments"
+          >
+            ⇄ Flip Speakers
+          </button>
+        )}
+
         <button
           onClick={() => setSettings({ safeZoneGuide: !s.settings.safeZoneGuide })}
           aria-pressed={s.settings.safeZoneGuide}
@@ -1289,6 +1309,14 @@ function BrollPreviewLayer({
       if (playing && isActive && v.paused) void v.play().catch(() => undefined);
       if ((!playing || !isActive) && !v.paused) v.pause();
     };
+    // Pre-warm upcoming B-Roll buffer immediately so 0.35s crossfade enters with zero stutter
+    if (v.readyState === 0) {
+      try {
+        v.load();
+      } catch {
+        /* ignore before src attaches */
+      }
+    }
     if (v.readyState >= 1) sync();
     else v.addEventListener("loadedmetadata", sync, { once: true });
     return () => v.removeEventListener("loadedmetadata", sync);

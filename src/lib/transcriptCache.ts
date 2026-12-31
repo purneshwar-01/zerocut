@@ -10,7 +10,7 @@ const STORE_NAME = "transcripts";
 const DB_VERSION = 1;
 const MAX_ENTRIES = 15;
 const SLICE_BYTES = 64 * 1024;
-export const TRANSCRIPT_CACHE_VERSION = "v4.3.4";
+export const TRANSCRIPT_CACHE_VERSION = "v5.1";
 
 export interface CachedTranscriptRecord {
   key: string;

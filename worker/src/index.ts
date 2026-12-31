@@ -512,7 +512,7 @@ async function probeAllProviders(env: Bindings): Promise<Record<string, ProbeRes
         "gemini",
         await runSingleProbe(async () => {
           const res = await fetchWithTimeout(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
             {
               method: "POST",
               headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
@@ -2436,6 +2436,8 @@ export interface BrollSuggestionClean {
  * Pure server-side merge between Agent 2 (Kinetic Scene Choreographer) and Agent 3 (Visual B-Roll Curator).
  * Guarantees zero timestamp overlap between full-screen motion cutaways, retakes, and B-Roll slots.
  */
+const BANNED_GENERIC_BROLL_RE = /\b(modern city street|futuristic computer screen|city traffic|abstract neon|technology background|corporate skyline)\b/i;
+
 export function mergeAgentOutputs(opts: {
   motionGraphics: MotionGraphicItem[];
   brollCandidates: BrollSuggestionClean[];
@@ -2489,6 +2491,7 @@ export function mergeAgentOutputs(opts: {
       (b) =>
         b.query.length > 0 &&
         b.end - b.start >= 1.8 &&
+        !BANNED_GENERIC_BROLL_RE.test(b.query) &&
         !opts.retakes.some((r) => b.start < r.end && b.end > r.start)
     )
     .sort((a, b) => a.start - b.start);
@@ -3012,7 +3015,7 @@ function buildBrollCuratorPrompt(opts: {
   durationSec: number;
   videoAspect?: VideoAspect;
 }): string {
-  const count = opts.durationSec > 120 ? Math.min(12, Math.max(6, Math.round(opts.durationSec / 35))) : 5;
+  const count = opts.durationSec > 120 ? Math.min(12, Math.max(6, Math.round(opts.durationSec / 38))) : 5;
   return `You are ZeroCut's Visual B-Roll Curator (Agent 3).
 Clip duration: ${opts.durationSec.toFixed(1)}s, aspect: ${opts.videoAspect ?? "portrait"}.
 Return STRICT JSON ONLY:
@@ -3020,7 +3023,8 @@ Return STRICT JSON ONLY:
 
 Rules:
 - Generate ${count} evenly spaced B-Roll slots from 10% to 92% of the video (2.5-4.5s each, never in first 2s).
-- EVERY "query" MUST be a concrete, filmable 2-4 word ENGLISH visual phrase matching what is spoken at that timestamp (e.g. "developer coding laptop", "cash currency stack", "studio microphone podcast").
+- EVERY "query" MUST be a concrete, filmable 2-4 word ENGLISH visual phrase tied DIRECTLY to what is spoken at that exact timestamp (e.g. "solar panel farm aerial", "developer coding laptop", "cash currency stack", "studio microphone podcast").
+- STRICTLY BANNED generic filler queries: "modern city street", "futuristic computer screen", "city traffic", "abstract neon", "technology background", "corporate skyline".
 - FORBID vague abstract words ("success", "future", "growth", "business", "mindset") alone.
 - ALWAYS use "full_screen" layout (never corner PiP or split-screen).
 
@@ -3340,7 +3344,75 @@ export function parseStoryFirstMotionResponse(
   return { storySummary, videoFormat, items };
 }
 
-async function runCuratedMotionDirector(
+/* ---------- Deterministic zero-Devanagari Hinglish lock (V5.1) ---------- */
+const HINGLISH_WORD_MAP: Record<string, string> = {
+  "बताइये": "bataiye", "बताइए": "bataiye", "बताओ": "batao", "कि": "ki",
+  "आप": "aap", "आपका": "aapka", "आपकी": "aapki", "आपके": "aapke",
+  "कौन": "kaun", "है": "hain", "हैं": "hain", "हूँ": "hoon", "हूं": "hoon",
+  "हो": "ho", "था": "tha", "थे": "the", "थी": "thi", "और": "aur",
+  "पूछना": "poochna", "जैसे": "jaise", "एक": "ek", "मैं": "main",
+  "मैंने": "maine", "मेरा": "mera", "मेरी": "meri", "मेरे": "mere",
+  "हम": "hum", "यह": "yeh", "ये": "ye", "वह": "woh", "वो": "wo",
+  "क्या": "kya", "क्यों": "kyun", "क्योंकि": "kyunki", "कैसे": "kaise",
+  "कब": "kab", "कहाँ": "kahan", "नहीं": "nahi", "तो": "toh", "भी": "bhi",
+  "ही": "hi", "से": "se", "में": "mein", "पर": "par", "को": "ko",
+  "का": "ka", "की": "ki", "के": "ke", "ने": "ne", "करना": "karna",
+  "करते": "karte", "करता": "karta", "कर": "kar", "किया": "kiya",
+  "होता": "hota", "होती": "hoti", "होते": "hote", "रहा": "raha",
+  "रही": "rahi", "रहे": "rahe", "गया": "gaya", "बहुत": "bahut",
+  "अगर": "agar", "लेकिन": "lekin", "अब": "ab", "जब": "jab",
+  "सब": "sab", "कुछ": "kuch", "जो": "jo", "इस": "is", "उस": "us",
+  "अपना": "apna", "अपनी": "apni", "अपने": "apne", "साथ": "saath",
+  "लिए": "liye", "वाला": "wala", "वाली": "wali", "वाले": "wale",
+  "बात": "baat", "लोग": "log", "समय": "samay", "काम": "kaam",
+  "साल": "saal", "चाहिए": "chahiye", "मिल": "mil", "मतलब": "matlab",
+};
+const DEV_INDEP: Record<string, string> = {
+  "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo",
+  "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "ऑ": "o", "ऍ": "e",
+};
+const DEV_MATRA: Record<string, string> = {
+  "ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u",
+  "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o", "ॅ": "e",
+};
+const DEV_CONS: Record<string, string> = {
+  "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
+  "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
+  "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+  "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+  "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+  "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh",
+  "ष": "sh", "स": "s", "ह": "h", "ळ": "l",
+  "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "d", "ढ़": "dh", "फ़": "f",
+};
+export function transliterateDevanagariServer(text: string): string {
+  if (!text || !DEVANAGARI_RE.test(text)) return text;
+  const converted = text.replace(/[\u0900-\u097F]+/g, (tok) => {
+    if (HINGLISH_WORD_MAP[tok]) return HINGLISH_WORD_MAP[tok];
+    let out = "";
+    const chars = Array.from(tok);
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      const next = chars[i + 1] ?? "";
+      if (DEV_CONS[ch]) {
+        out += DEV_CONS[ch];
+        if (next === "्") i++;
+        else if (DEV_MATRA[next]) { out += DEV_MATRA[next]; i++; }
+        else if (next === "ं" || next === "ँ") { out += "an"; i++; }
+        else if (next && DEVANAGARI_RE.test(next) && next !== "।" && next !== "॥") out += "a";
+      } else if (DEV_INDEP[ch]) out += DEV_INDEP[ch];
+      else if (DEV_MATRA[ch]) out += DEV_MATRA[ch];
+      else if (ch === "ं" || ch === "ँ") out += "n";
+      else if (ch === "ः") out += "h";
+      else if (ch === "।" || ch === "॥") out += ".";
+      else if (!DEVANAGARI_RE.test(ch)) out += ch;
+    }
+    return out;
+  });
+  return converted.replace(/[\u0900-\u097F]/g, "").replace(/\s{2,}/g, " ").trim();
+}
+
+export async function runCuratedMotionDirector(
   keys: {
     geminiSlots: KeyPoolSlot[];
     groqSlots: KeyPoolSlot[];
@@ -3352,6 +3424,8 @@ async function runCuratedMotionDirector(
     directorFormat: "interview" | "podcast" | "talking_head";
     defaultTheme: MotionThemeId;
     deadlineMs: number;
+    fetchImpl?: typeof fetch;
+    skipCircuitBreaker?: boolean;
   }
 ): Promise<{
   items: MotionGraphicItem[];
@@ -3360,39 +3434,11 @@ async function runCuratedMotionDirector(
   provider: string;
   providerAttempts: ProviderAttemptLog[];
 }> {
+  const fetchFn = opts.fetchImpl ?? fetch;
   const providerAttempts: ProviderAttemptLog[] = [];
   type Attempt = { name: string; model: string; circuitKey: string; run: (t: number) => Promise<string> };
   const attempts: Attempt[] = [];
-  // 1) V5.0 Primary: gemini-flash-latest (12s cap, native JSON mode) -> gemini-flash-lite-latest failover
-  for (const model of ["gemini-flash-latest", "gemini-flash-lite-latest"]) {
-    const capMs = model === "gemini-flash-latest" ? 12_000 : 9_000;
-    for (const s of keys.geminiSlots) {
-      attempts.push({
-        name: `${model}(${s.slot})`,
-        model,
-        circuitKey: s.slot,
-        run: async (t) => {
-          const res = await fetchWithTimeout(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
-              body: JSON.stringify({
-                contents: [{ role: "user", parts: [{ text: prompt }] }],
-                generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
-              }),
-            },
-            Math.min(capMs, t),
-            `agent2b-${model}(${s.slot})`
-          );
-          if (!res.ok) throw new Error(`agent2b-${model}:${res.status}`);
-          const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-          return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-        },
-      });
-    }
-  }
-  // 2) Groq openai/gpt-oss-120b (reasoning_effort: low)
+  // V5.1 Order: 1) Groq openai/gpt-oss-120b (7s) -> 2) Gemini flash-lite-latest (6s) -> 3) OpenRouter (6s)
   for (const s of keys.groqSlots) {
     attempts.push({
       name: `groq-gpt-oss-120b(${s.slot})`,
@@ -3416,8 +3462,9 @@ async function runCuratedMotionDirector(
               ],
             }),
           },
-          Math.min(8_000, t),
-          `agent2b-groq(${s.slot})`
+          Math.min(7_000, t),
+          `agent2b-groq(${s.slot})`,
+          fetchFn
         );
         if (!res.ok) throw new Error(`agent2b-groq:${res.status}`);
         const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
@@ -3425,7 +3472,32 @@ async function runCuratedMotionDirector(
       },
     });
   }
-  // 3) OpenRouter fallback
+  for (const s of keys.geminiSlots) {
+    attempts.push({
+      name: `gemini-flash-lite-latest(${s.slot})`,
+      model: "gemini-flash-lite-latest",
+      circuitKey: s.slot,
+      run: async (t) => {
+        const res = await fetchWithTimeout(
+          "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: prompt }] }],
+              generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
+            }),
+          },
+          Math.min(6_000, t),
+          `agent2b-gemini-lite(${s.slot})`,
+          fetchFn
+        );
+        if (!res.ok) throw new Error(`agent2b-gemini-lite:${res.status}`);
+        const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+        return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+      },
+    });
+  }
   for (const s of keys.openRouterSlots) {
     attempts.push({
       name: `openrouter-free(${s.slot})`,
@@ -3446,8 +3518,9 @@ async function runCuratedMotionDirector(
               ],
             }),
           },
-          Math.min(8_000, t),
-          `agent2b-or(${s.slot})`
+          Math.min(6_000, t),
+          `agent2b-or(${s.slot})`,
+          fetchFn
         );
         if (!res.ok) throw new Error(`agent2b-or:${res.status}`);
         const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
@@ -3456,8 +3529,15 @@ async function runCuratedMotionDirector(
     });
   }
 
+  let best: {
+    items: MotionGraphicItem[];
+    storySummary?: string;
+    videoFormat?: "interview" | "podcast" | "talking_head";
+    provider: string;
+  } = { items: [], provider: "none" };
+
   for (const a of attempts) {
-    if (isCircuitOpen(a.circuitKey)) {
+    if (!opts.skipCircuitBreaker && isCircuitOpen(a.circuitKey)) {
       providerAttempts.push({ provider: a.name, model: a.model, status: "cooling_down", ms: 0 });
       continue;
     }
@@ -3476,23 +3556,82 @@ async function runCuratedMotionDirector(
         status: parsed.items.length > 0 ? 200 : "empty",
         ms: Date.now() - t0,
       });
-      if (parsed.items.length > 0) {
-        return {
+      if (parsed.items.length > best.items.length) {
+        best = {
           items: parsed.items,
           storySummary: parsed.storySummary,
           videoFormat: parsed.videoFormat,
           provider: a.name,
-          providerAttempts,
         };
+      }
+      if (best.items.length >= 4 || (opts.maxDur <= 90 && best.items.length > 0)) {
+        return { ...best, providerAttempts };
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "error";
       providerAttempts.push({ provider: a.name, model: a.model, status: parseHttpStatusFromError(msg), ms: Date.now() - t0 });
-      tripCircuit(a.circuitKey, msg);
+      if (!opts.skipCircuitBreaker) tripCircuit(a.circuitKey, msg);
       console.warn(JSON.stringify({ event: "agent2b_fallback", provider: a.name, reason: msg }));
     }
   }
-  return { items: [], provider: "none", providerAttempts };
+
+  // Guaranteed non-empty retry guard: if < 4 Signature cards on > 90s video, try fast openai/gpt-oss-20b (4s cap)
+  if (opts.maxDur > 90 && best.items.length < 4 && keys.groqSlots.length > 0) {
+    const gSlot = keys.groqSlots[0];
+    const remaining = opts.deadlineMs - Date.now();
+    if (remaining >= 1000) {
+      const t0 = Date.now();
+      try {
+        const res = await fetchWithTimeout(
+          "https://api.groq.com/openai/v1/chat/completions",
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${gSlot.key}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model: "openai/gpt-oss-20b",
+              temperature: 0.2,
+              max_completion_tokens: 3200,
+              reasoning_effort: "low",
+              response_format: { type: "json_object" },
+              messages: [
+                { role: "system", content: "Return strict JSON only using the 5 Signature Templates." },
+                { role: "user", content: prompt },
+              ],
+            }),
+          },
+          Math.min(4_000, remaining),
+          "agent2b-groq-20b-retry",
+          fetchFn
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const txt = data.choices?.[0]?.message?.content ?? "";
+          const retryParsed = txt ? parseStoryFirstMotionResponse(txt, opts) : { items: [] };
+          providerAttempts.push({
+            provider: "groq-gpt-oss-20b-retry",
+            model: "openai/gpt-oss-20b",
+            status: retryParsed.items.length > 0 ? 200 : "empty",
+            ms: Date.now() - t0,
+          });
+          if (retryParsed.items.length > best.items.length) {
+            best = {
+              items: retryParsed.items,
+              storySummary: retryParsed.storySummary,
+              videoFormat: retryParsed.videoFormat,
+              provider: "groq-gpt-oss-20b-retry",
+            };
+          }
+        } else {
+          providerAttempts.push({ provider: "groq-gpt-oss-20b-retry", model: "openai/gpt-oss-20b", status: res.status, ms: Date.now() - t0 });
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "error";
+        providerAttempts.push({ provider: "groq-gpt-oss-20b-retry", model: "openai/gpt-oss-20b", status: parseHttpStatusFromError(msg), ms: Date.now() - t0 });
+      }
+    }
+  }
+
+  return { ...best, providerAttempts };
 }
 
 /**
@@ -3635,8 +3774,8 @@ export async function runMasterLLMChain(
       });
     }
   }
-  // 2) Gemini Flash failover (verified live aliases only, native x-goog-api-key header)
-  for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest"]) {
+  // 2) Gemini Flash Lite failover (verified fast, zero 503-prone Flash alias wait)
+  for (const model of ["gemini-flash-lite-latest"]) {
     for (const s of geminiSlots) {
       attempts.push({
         name: `${model}(${s.slot})`,
@@ -4342,6 +4481,14 @@ app.post("/api/ai/analyze", auth, async (c) => {
         },
         Math.min(analyzeDeadlineMs - 10_000, Date.now() + 6_000)
       );
+      // V5.1 hard zero-Devanagari post-pass guarantees 0 Devanagari chars in Hinglish mode
+      cleanWords = cleanWords
+        .map((w) =>
+          DEVANAGARI_RE.test(w.word)
+            ? { ...w, word: transliterateDevanagariServer(w.word) }
+            : w
+        )
+        .filter((w) => w.word.length > 0);
       hinglishMs = Date.now() - hT0;
     }
     if (cleanWords.length !== whisper.words.length || captionLanguage === "hinglish") {

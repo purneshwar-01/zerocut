@@ -659,8 +659,8 @@ export interface NormalizedFaceBox {
 }
 
 /**
- * Mean absolute grayscale pixel difference inside the lower-third mouth/jaw ROI
- * of a detected face box. Used to verify which speaker is actually speaking.
+ * Mean absolute grayscale pixel difference inside the inner lower-third mouth ROI
+ * of a detected face box (tightened to avoid forehead/shoulder nod motion).
  */
 export function computeMouthRoiMotionDelta(
   prevGray: Uint8Array,
@@ -670,11 +670,11 @@ export function computeMouthRoiMotionDelta(
   faceCenter: NormalizedFaceBox
 ): number {
   if (width <= 0 || height <= 0 || prevGray.length !== nextGray.length) return 0;
-  const roiHalfW = Math.max(4, Math.round(width * 0.085));
-  const roiHalfH = Math.max(3, Math.round(height * 0.065));
+  const roiHalfW = Math.max(3, Math.round(width * 0.055));
+  const roiHalfH = Math.max(2, Math.round(height * 0.042));
   const cx = Math.round(clamp(faceCenter.x, 0.08, 0.92) * width);
-  // Mouth/jaw sits slightly below detected face center
-  const cy = Math.round(clamp(faceCenter.y + 0.085, 0.12, 0.94) * height);
+  // Inner lower-third mouth crop sits below face center
+  const cy = Math.round(clamp(faceCenter.y + 0.105, 0.12, 0.94) * height);
 
   const x0 = Math.max(0, cx - roiHalfW);
   const x1 = Math.min(width - 1, cx + roiHalfW);
@@ -695,19 +695,27 @@ export function computeMouthRoiMotionDelta(
 }
 
 /**
- * Pure side resolver from mouth-ROI motion sums across speaker 0 and speaker 1 windows.
- * Uses relative right-vs-left differential so background/camera drift cancels cleanly.
+ * Differential lower-mouth activity resolver (V5.1).
+ * Subtracts each speaker's silent-turn baseline energy from their active-turn energy
+ * so listener head-nods / body sway cancel out cleanly:
+ *   leftSpk0Score  = spk0Left  - spk1Left
+ *   rightSpk0Score = spk0Right - spk1Right
  */
 export function resolveSpeakerSideFromMouthMotion(
   spk0LeftDelta: number,
   spk0RightDelta: number,
   spk1LeftDelta: number,
-  spk1RightDelta: number
+  spk1RightDelta: number,
+  silentLeftBaseline = 0,
+  silentRightBaseline = 0
 ): Record<number, "left" | "right"> {
-  const spk0Diff = spk0RightDelta - spk0LeftDelta;
-  const spk1Diff = spk1RightDelta - spk1LeftDelta;
-  const spk0IsRight = spk0Diff > spk1Diff;
-  return spk0IsRight
+  const s0L = Math.max(0, spk0LeftDelta - silentLeftBaseline);
+  const s0R = Math.max(0, spk0RightDelta - silentRightBaseline);
+  const s1L = Math.max(0, spk1LeftDelta - silentLeftBaseline);
+  const s1R = Math.max(0, spk1RightDelta - silentRightBaseline);
+  // Differential net gain: speaker 0 active-minus-silent energy on Right vs Left
+  const spk0OnRightGain = (s0R - s1R) - (s0L - s1L);
+  return spk0OnRightGain > 0
     ? { 0: "right", 1: "left" }
     : { 0: "left", 1: "right" };
 }

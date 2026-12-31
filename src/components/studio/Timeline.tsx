@@ -91,9 +91,13 @@ export default function Timeline() {
     () => MUSIC_TRACKS.find((t) => t.id === s.settings.musicTrackId),
     [s.settings.musicTrackId]
   );
+  const activeBrollClips = useMemo(
+    () => s.brollClips.filter((b) => Boolean(b.url)),
+    [s.brollClips]
+  );
   const selectedBroll = useMemo(
-    () => s.brollClips.find((b) => b.id === s.selectedBrollId) ?? null,
-    [s.brollClips, s.selectedBrollId]
+    () => activeBrollClips.find((b) => b.id === s.selectedBrollId) ?? null,
+    [activeBrollClips, s.selectedBrollId]
   );
   const selectedMotion = useMemo(
     () => s.motionGraphics.find((m) => m.id === s.selectedMotionId) ?? null,
@@ -734,16 +738,15 @@ export default function Timeline() {
 
             {/* Track 3: B-ROLL blocks in warm gold #e8a33d (zero ghost blocks — only verified loaded URLs) */}
             <div style={{ height: TRACK_H.broll }} className="relative box-border shrink-0 border-b border-line/60 bg-panel/30">
-              {s.brollClips
-                .filter((b) => Boolean(b.url))
-                .map((b) => {
+              {activeBrollClips.map((b) => {
                   const left = pct(b.start);
                   const width = Math.max(1.2, pct(b.end) - left);
                   const selected = s.selectedBrollId === b.id;
+                  const resolvedMode = b.displayMode ?? (b.layout === "card" ? "split" : "fullscreen");
                   const modeBadge =
-                    (b.displayMode ?? (b.layout === "card" ? "pip" : "fullscreen")) === "split"
+                    resolvedMode === "split"
                       ? "SPLIT"
-                      : (b.displayMode ?? (b.layout === "card" ? "pip" : "fullscreen")) === "pip"
+                      : resolvedMode === "pip"
                         ? "PIP"
                         : "FULL";
                   return (
@@ -965,7 +968,7 @@ export default function Timeline() {
         />
         <div className="flex-1" />
         <span className="text-[10px] font-mono text-dune-500">
-          {s.brollClips.length} B-roll
+          {activeBrollClips.length} B-roll
         </span>
       </div>
       <StudioContextMenu
