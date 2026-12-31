@@ -652,6 +652,194 @@ export function buildRhythmicFallbackCamSegments(
   return segs.length > 0 ? segs : [makeWideSegment(0, safeDur, transition)];
 }
 
+export interface NormalizedFaceBox {
+  x: number; // normalized center X (0..1)
+  y: number; // normalized center Y (0..1)
+  scale?: number;
+}
+
+/**
+ * Mean absolute grayscale pixel difference inside the lower-third mouth/jaw ROI
+ * of a detected face box. Used to verify which speaker is actually speaking.
+ */
+export function computeMouthRoiMotionDelta(
+  prevGray: Uint8Array,
+  nextGray: Uint8Array,
+  width: number,
+  height: number,
+  faceCenter: NormalizedFaceBox
+): number {
+  if (width <= 0 || height <= 0 || prevGray.length !== nextGray.length) return 0;
+  const roiHalfW = Math.max(4, Math.round(width * 0.085));
+  const roiHalfH = Math.max(3, Math.round(height * 0.065));
+  const cx = Math.round(clamp(faceCenter.x, 0.08, 0.92) * width);
+  // Mouth/jaw sits slightly below detected face center
+  const cy = Math.round(clamp(faceCenter.y + 0.085, 0.12, 0.94) * height);
+
+  const x0 = Math.max(0, cx - roiHalfW);
+  const x1 = Math.min(width - 1, cx + roiHalfW);
+  const y0 = Math.max(0, cy - roiHalfH);
+  const y1 = Math.min(height - 1, cy + roiHalfH);
+
+  let sum = 0;
+  let count = 0;
+  for (let y = y0; y <= y1; y++) {
+    const rowOff = y * width;
+    for (let x = x0; x <= x1; x++) {
+      const idx = rowOff + x;
+      sum += Math.abs(nextGray[idx] - prevGray[idx]);
+      count++;
+    }
+  }
+  return count > 0 ? sum / count : 0;
+}
+
+/**
+ * Pure side resolver from mouth-ROI motion sums across speaker 0 and speaker 1 windows.
+ * Uses relative right-vs-left differential so background/camera drift cancels cleanly.
+ */
+export function resolveSpeakerSideFromMouthMotion(
+  spk0LeftDelta: number,
+  spk0RightDelta: number,
+  spk1LeftDelta: number,
+  spk1RightDelta: number
+): Record<number, "left" | "right"> {
+  const spk0Diff = spk0RightDelta - spk0LeftDelta;
+  const spk1Diff = spk1RightDelta - spk1LeftDelta;
+  const spk0IsRight = spk0Diff > spk1Diff;
+  return spk0IsRight
+    ? { 0: "right", 1: "left" }
+    : { 0: "left", 1: "right" };
+}
+
+function findFirstSpeakerWindow(
+  words: AIWordTimestamp[],
+  speakerId: number,
+  durationSec: number,
+  minDurSec = 1.5
+): { start: number; end: number } | null {
+  let runStart: number | null = null;
+  let runEnd = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w.start >= durationSec) break;
+    if (w.speaker === speakerId) {
+      if (runStart === null) {
+        runStart = Math.max(0, w.start);
+        runEnd = Math.min(durationSec, w.end);
+      } else if (w.start - runEnd <= 1.2) {
+        runEnd = Math.min(durationSec, Math.max(runEnd, w.end));
+      } else {
+        if (runEnd - runStart >= minDurSec) {
+          return { start: runStart, end: Math.min(runEnd, runStart + 4.0) };
+        }
+        runStart = Math.max(0, w.start);
+        runEnd = Math.min(durationSec, w.end);
+      }
+    } else if (runStart !== null) {
+      if (runEnd - runStart >= minDurSec) {
+        return { start: runStart, end: Math.min(runEnd, runStart + 4.0) };
+      }
+      runStart = null;
+    }
+  }
+  if (runStart !== null && runEnd - runStart >= minDurSec) {
+    return { start: runStart, end: Math.min(runEnd, runStart + 4.0) };
+  }
+  return null;
+}
+
+/**
+ * Lightweight lip-motion auto-calibration (6 tiny frames x 2 speakers, <1.5s cap).
+ * Fixes Deepgram's first-speaker-is-0 inversion when the Host sits on the RIGHT.
+ */
+export async function calibrateSpeakerSidesByLipMotion(
+  videoUrl: string,
+  words: AIWordTimestamp[],
+  faceProfile: FaceProfile | null | undefined,
+  durationSec: number
+): Promise<Record<number, "left" | "right"> | null> {
+  if (!videoUrl || typeof document === "undefined") return null;
+  const leftFace = faceProfile?.left ?? { x: 0.28, y: 0.38, scale: CLOSEUP_SCALE };
+  const rightFace = faceProfile?.right ?? { x: 0.72, y: 0.38, scale: CLOSEUP_SCALE };
+  const w0 = findFirstSpeakerWindow(words, 0, durationSec, 1.5);
+  const w1 = findFirstSpeakerWindow(words, 1, durationSec, 1.5);
+  if (!w0 || !w1) return null;
+
+  const CALIB_W = 240;
+  const CALIB_FRAMES = 6;
+  const CALIB_BUDGET_MS = 1450;
+
+  const work = async (): Promise<Record<number, "left" | "right"> | null> => {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.crossOrigin = "anonymous";
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+
+    try {
+      video.src = videoUrl;
+      const metaOk = await waitForEvent(video, "loadedmetadata", 600);
+      if (!metaOk || video.videoWidth <= 0 || video.videoHeight <= 0) return null;
+      const cw = CALIB_W;
+      const ch = Math.max(60, Math.round((CALIB_W * video.videoHeight) / video.videoWidth));
+      canvas.width = cw;
+      canvas.height = ch;
+
+      const sampleWindow = async (win: { start: number; end: number }) => {
+        let prevGray: Uint8Array | null = null;
+        let leftSum = 0;
+        let rightSum = 0;
+        const step = (win.end - win.start) / Math.max(1, CALIB_FRAMES - 1);
+        for (let i = 0; i < CALIB_FRAMES; i++) {
+          const ts = win.start + i * step;
+          const ok = await seekVideo(video, ts);
+          if (!ok) continue;
+          ctx.drawImage(video, 0, 0, cw, ch);
+          const rgba = ctx.getImageData(0, 0, cw, ch).data;
+          const gray = new Uint8Array(cw * ch);
+          for (let p = 0; p < gray.length; p++) {
+            const j = p * 4;
+            gray[p] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+          }
+          if (prevGray) {
+            leftSum += computeMouthRoiMotionDelta(prevGray, gray, cw, ch, leftFace);
+            rightSum += computeMouthRoiMotionDelta(prevGray, gray, cw, ch, rightFace);
+          }
+          prevGray = gray;
+        }
+        return { leftSum, rightSum };
+      };
+
+      const d0 = await sampleWindow(w0);
+      const d1 = await sampleWindow(w1);
+      if (d0.leftSum + d0.rightSum + d1.leftSum + d1.rightSum <= 0.1) return null;
+      return resolveSpeakerSideFromMouthMotion(d0.leftSum, d0.rightSum, d1.leftSum, d1.rightSum);
+    } catch {
+      return null;
+    } finally {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work(),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), CALIB_BUDGET_MS);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 export interface CameraTransformResult {
   sx: number;
   sy: number;

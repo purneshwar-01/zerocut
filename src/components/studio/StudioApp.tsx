@@ -35,7 +35,12 @@ import { DEFAULT_CAPTION_POS, DEFAULT_SETTINGS, PACING_PRESETS, fmtTime, normali
 import { getEffectCatalogEntry } from "@/lib/effects";
 import { getMotionCatalogEntry, resolveMotionDisplayMode } from "@/lib/motionGraphics";
 import { getSpeakerCropRectForSpotlight, segmentSingleSpeakerFrozenCutout } from "@/lib/personSegmentation";
-import { analyzeVirtualCameras, buildCameraSegmentsFromDiarization, buildRhythmicFallbackCamSegments } from "@/lib/virtualCam";
+import {
+  analyzeVirtualCameras,
+  buildCameraSegmentsFromDiarization,
+  buildRhythmicFallbackCamSegments,
+  calibrateSpeakerSidesByLipMotion,
+} from "@/lib/virtualCam";
 import { ensureGuaranteedMotionCards } from "@/lib/localDirector";
 import { getPresetVibe } from "@/lib/presets";
 import { readBrandKit, saveBrandKit } from "@/lib/brandKit";
@@ -2674,18 +2679,19 @@ export default function StudioApp() {
 
     let resolvedBroll: BrollClip[] = [];
     if (cfg.autoApply.broll) {
-      const suggestions = blueprint.brollSuggestions ?? [];
+      const estDurBroll = videoDurationRef.current || tel?.duration || s.duration || 10;
+      const brollCap = estDurBroll > 120 ? Math.min(14, Math.max(6, Math.round(estDurBroll / 34))) : Math.min(6, Math.max(2, Math.round(estDurBroll / 25)));
+      const suggestions = (blueprint.brollSuggestions ?? []).slice(0, brollCap);
       if (suggestions.length > 0) {
         const orientation = await probeVideoOrientation(file);
         const settled = await Promise.allSettled(
-          suggestions.map(async (sug, sugIdx) => {
+          suggestions.map(async (sug) => {
             const res = await searchBrollStock(sug.query, orientation, 4);
             const first = res.configured ? res.items[0] : undefined;
             if (!first?.videoUrl) return null;
             const provider = first.provider ?? (first.id.startsWith("pxb-") ? "pixabay" : "pexels");
-            // Face-safe B-Roll: NEVER auto-place corner PiP over faces across ANY niche!
-            // Default ~75% full-screen and ~25% speaker-aware split-screen.
-            const safeDisplayMode: BrollDisplayMode = sugIdx % 4 === 1 ? "split" : "fullscreen";
+            // V4.4 Agency Pacing: ALL auto-placed B-Roll defaults to clean fullscreen
+            // (zero empty white walls on zoomed CAM LEFT/RIGHT crops; split/pip are manual opt-in).
             const clip: BrollClip = {
               id: uid(),
               start: sug.start,
@@ -2698,7 +2704,7 @@ export default function StudioApp() {
               query: sug.query,
               keyword: sug.query,
               layout: "full",
-              displayMode: safeDisplayMode,
+              displayMode: "fullscreen",
               author: first.author,
             };
             pushFeed(`B-Roll added: '${sug.query}' at ${fmtTime(sug.start)}`, "done");
@@ -2760,6 +2766,26 @@ export default function StudioApp() {
       Boolean(camFaceProfile?.left && camFaceProfile?.right);
 
     if (uniqueDiarizedSpeakers >= 2) {
+      // V4.4 Lip-Motion Auto-Calibration: lock speaker 0/1 to actual Left/Right moving mouth
+      if (hasTwoFaces && s.videoUrl) {
+        const calibratedMap = await calibrateSpeakerSidesByLipMotion(
+          s.videoUrl,
+          words,
+          camFaceProfile,
+          realDurForCam
+        ).catch(() => null);
+        if (calibratedMap) {
+          camFaceProfile = {
+            ...(camFaceProfile ?? { speakerCount: 2 }),
+            speakerCount: Math.max(2, camFaceProfile?.speakerCount ?? 2),
+            speakerIdToSide: calibratedMap,
+          };
+          pushFeed(
+            `Lip-motion calibrated: Speaker 0 → ${calibratedMap[0]?.toUpperCase() ?? "LEFT"}, Speaker 1 → ${calibratedMap[1]?.toUpperCase() ?? "RIGHT"}`,
+            "done"
+          );
+        }
+      }
       const diarizedSegs = buildCameraSegmentsFromDiarization(
         words,
         camFaceProfile,
@@ -2793,13 +2819,18 @@ export default function StudioApp() {
     const primaryFaceX = camFaceProfile?.left?.x ?? camFaceProfile?.right?.x;
     const defaultOppositeSide: "left" | "right" =
       typeof primaryFaceX === "number" ? (primaryFaceX < 0.5 ? "right" : "left") : "right";
+    const resolvedArchetypeForMotion =
+      uniqueDiarizedSpeakers >= 2 || hasTwoFaces
+        ? "podcast_interview"
+        : blueprint.detectedArchetype ?? s.detectedArchetype ?? undefined;
     const guaranteedMotion = ensureGuaranteedMotionCards(
       blueprint.motionGraphics,
       words,
       realDurForCam,
       blueprint.recommendedMotionTheme ?? s.motionThemeId ?? "editorial_cream",
       blueprint.removed_retakes ?? [],
-      tel?.silenceGaps ?? []
+      tel?.silenceGaps ?? [],
+      resolvedArchetypeForMotion
     );
     const resolvedMotion = guaranteedMotion.map((m) =>
       m.kind === "side_element" && !m.side

@@ -1271,7 +1271,7 @@ function BrollPreviewLayer({
   const fadeIn = Math.min(1, localTime / 0.25);
   const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.25);
   const alpha = isActive ? Math.max(0, Math.min(1, fadeIn * fadeOut)) : 0;
-  const mode = clip.displayMode ?? (clip.layout === "card" ? "pip" : "fullscreen");
+  const mode = clip.displayMode ?? (clip.layout === "card" ? "split" : "fullscreen");
 
   useEffect(() => {
     const v = ref.current;

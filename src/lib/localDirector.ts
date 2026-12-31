@@ -229,7 +229,9 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
       });
     } else if (numStat) {
       const useOdometer = i % 5 === 0 && numStat.value >= 10;
-      const modeCycle = ["no_bg_overlay", "behind_speaker", "full_screen", "split_screen"] as const;
+      const modeCycle = isPodcast
+        ? (["no_bg_overlay", "full_screen", "split_screen"] as const)
+        : (["no_bg_overlay", "behind_speaker", "full_screen", "split_screen"] as const);
       const numCycle: Array<"kinetic_counter" | "stat_counter" | "bar_chart" | "line_chart" | "dot_matrix"> = [
         "kinetic_counter",
         "stat_counter",
@@ -331,12 +333,12 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
     } else if (i % 4 === 2) {
       motionGraphics.push({
         id: `local-mg-${i + 1}`,
-        kind: i % 8 === 2 ? "chapter_slate" : "behind_wave",
+        kind: isPodcast || i % 8 === 2 ? "chapter_slate" : "behind_wave",
         theme: recommendedMotionTheme,
         start,
         end,
-        title: i % 8 === 2 ? `${chapterWord}.` : "Emphasis",
-        displayMode: "behind_speaker",
+        title: isPodcast || i % 8 === 2 ? `${chapterWord}.` : "Emphasis",
+        displayMode: isPodcast ? "full_screen" : "behind_speaker",
       });
     } else {
       const useSocial = i % 2 === 1;
@@ -446,89 +448,83 @@ export function buildLocalDirectorBlueprint(input: LocalDirectorInput): LocalDir
   return { blueprint, transcript };
 }
 
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+const DANGLING_END_WORDS = new Set([
+  "of", "with", "as", "to", "for", "from", "but", "and", "or", "the", "a", "an",
+  "aur", "ke", "ki", "ka", "me", "mein", "toh", "hai", "hain", "jo", "bhi", "ko", "se", "par", "pe",
+]);
+const DUMMY_PHRASE_RE = /\b(cut pauses|show proof|execute|hook fast|next step|point 0\d)\b/i;
+const REPEATED_FILLER_RE = /\b(\w+(?:\s+\w+){0,2})[\s,]+\1\b/i;
+
+function hasBadEndingOrScript(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return true;
+  if (DEVANAGARI_RE.test(clean)) return true;
+  const words = clean.replace(/[.!?,;:]+$/g, "").trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const last = words[words.length - 1].toLowerCase().replace(/[^a-z0-9]/g, "");
+  return DANGLING_END_WORDS.has(last);
+}
+
 /**
- * Guaranteed clean editorial motion cards when AI Director returns 0 cards on a >20s video.
- * Proportional pacing (~1 card per 32s, 8-14 cards on a 7-min video), final-5s Outro Guard,
- * and rejects fillers, fragments, and "0" stats.
+ * Strict editorial motion quality gate (V4.4).
+ * Rejects Devanagari, dangling endings, "0" stats, dummy placeholders, and final-5s Outro Guard.
+ */
+export function isValidMotionCard(
+  m: Partial<MotionGraphicItem>,
+  opts?: { maxDur?: number }
+): boolean {
+  const title = (m.title ?? "").trim();
+  if (title.length < 2) return false;
+  if (hasBadEndingOrScript(title)) return false;
+  if (DUMMY_PHRASE_RE.test(title) || REPEATED_FILLER_RE.test(title)) return false;
+  if (/^0+(?:\.0+)?%?$/.test(title)) return false;
+  if (m.subtitle && (DEVANAGARI_RE.test(m.subtitle) || DUMMY_PHRASE_RE.test(m.subtitle))) return false;
+  if (m.kind === "stat_counter" || m.kind === "kinetic_counter" || m.kind === "dot_matrix") {
+    if (typeof m.value === "number" && m.value === 0) return false;
+  }
+  if (m.kind === "odometer_roll" && (m.fromValue ?? 0) === 0 && (m.value ?? 0) === 0) return false;
+  if (m.kind === "before_after" || m.kind === "script_rewrite" || m.kind === "split_compare") {
+    const b = (m.beforeText ?? "").trim();
+    const a = (m.afterText ?? "").trim();
+    if (!b || !a || b.toLowerCase() === a.toLowerCase()) return false;
+    if (DEVANAGARI_RE.test(b) || DEVANAGARI_RE.test(a)) return false;
+  }
+  if (Array.isArray(m.steps) && m.steps.some((s) => DEVANAGARI_RE.test(s) || DUMMY_PHRASE_RE.test(s))) {
+    return false;
+  }
+  if (Array.isArray(m.items) && m.items.some((it) => DEVANAGARI_RE.test(it.label) || DUMMY_PHRASE_RE.test(it.label))) {
+    return false;
+  }
+  if (opts?.maxDur && opts.maxDur > 8 && typeof m.end === "number" && m.end > opts.maxDur - 5.0 + 0.01) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * V4.4: Raw transcript word-slicing is permanently REMOVED.
+ * Filters existing AI-curated cards via strict isValidMotionCard() and strips auto
+ * behind_wave/behind_speaker cutouts on interview/podcast videos.
  */
 export function ensureGuaranteedMotionCards(
   existing: MotionGraphicItem[] | undefined,
-  words: AIWordTimestamp[],
+  _words: AIWordTimestamp[],
   durationSec: number,
-  theme: MotionThemeId = "editorial_cream",
-  retakes: Array<{ start: number; end: number }> = [],
-  silenceGaps: Array<{ start: number; end: number }> = []
+  _theme: MotionThemeId = "editorial_cream",
+  _retakes: Array<{ start: number; end: number }> = [],
+  _silenceGaps: Array<{ start: number; end: number }> = [],
+  archetype?: VideoArchetype
 ): MotionGraphicItem[] {
-  const safeDur = Math.max(0, durationSec);
-  if (Array.isArray(existing) && existing.length > 0) return existing;
-  if (safeDur <= 20) return existing ?? [];
-
-  const outroSafeEnd = Math.max(3.5, safeDur - 5.0);
-  const startFloor = Math.min(2.2, safeDur * 0.08);
-  const usableSpan = outroSafeEnd - startFloor;
-  if (usableSpan < 4) return [];
-
-  const targetCount = Math.max(2, Math.min(14, Math.round(safeDur / 32)));
-  const step = usableSpan / targetCount;
-  const kinds: Array<{ kind: MotionGraphicItem["kind"]; displayMode: MotionGraphicItem["displayMode"] }> = [
-    { kind: "quote_card", displayMode: "full_screen" },
-    { kind: "side_element", displayMode: "no_bg_overlay" },
-    { kind: "behind_wave", displayMode: "behind_speaker" },
-    { kind: "chapter_slate", displayMode: "full_screen" },
-    { kind: "news_highlight", displayMode: "split_screen" },
-  ];
-
-  const out: MotionGraphicItem[] = [];
-  for (let i = 0; i < targetCount; i++) {
-    const winStart = startFloor + i * step;
-    const winEnd = Math.min(outroSafeEnd, winStart + step);
-    const mid = winStart + (winEnd - winStart) * 0.35;
-    const candidateWords = words.filter((w) => {
-      const clean = w.word.toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/g, "");
-      return w.start >= winStart && w.start < winEnd && clean.length >= 2 && !FILLER_WORDS.has(clean);
-    });
-    const anchorIdx =
-      candidateWords.length > 0
-        ? words.indexOf(
-            candidateWords.find((w) => w.start >= mid) ?? candidateWords[0]
-          )
-        : -1;
-    const rawSlice = anchorIdx >= 0 ? words.slice(anchorIdx, anchorIdx + 6) : [];
-    const snippet = rawSlice
-      .map((w) => w.word.trim())
-      .filter((t) => t.length > 0 && t !== "0" && !FILLER_WORDS.has(t.toLowerCase().replace(/[^a-z]/g, "")))
-      .slice(0, 5)
-      .join(" ")
-      .replace(/[.!?,;:]+$/, "")
-      .trim();
-
-    if (snippet.length < 4 || /^0+$/.test(snippet)) continue;
-    const cardStart = Math.round(Math.max(startFloor, Math.min(outroSafeEnd - 2.4, anchorIdx >= 0 ? words[anchorIdx].start : mid)) * 100) / 100;
-    const cardEnd = Math.round(Math.min(outroSafeEnd, cardStart + 3.4) * 100) / 100;
-    if (cardEnd - cardStart < 2.0) continue;
-    if (retakes.some((r) => cardStart < r.end && cardEnd > r.start)) continue;
-    if (silenceGaps.some((g) => g.start <= cardStart && g.end >= cardEnd)) continue;
-    if (out.some((m) => cardStart < m.end + 2.5 && cardEnd > m.start - 2.5)) continue;
-
-    const pick = kinds[i % kinds.length];
-    const cleanTitle = snippet.slice(0, 48);
-    const labelWord =
-      snippet
-        .split(/\s+/)
-        .map((w) => w.replace(/[^a-zA-Z0-9]/g, ""))
-        .find((w) => w.length >= 4 && !STOPWORDS.has(w.toLowerCase()))?.toUpperCase() ?? "INSIGHT";
-
-    out.push({
-      id: `auto-mg-${i + 1}`,
-      kind: pick.kind,
-      theme,
-      start: cardStart,
-      end: cardEnd,
-      title: pick.kind === "behind_wave" ? labelWord : cleanTitle,
-      subtitle: pick.kind === "side_element" ? "KEY POINT" : pick.kind === "chapter_slate" ? `POINT ${String(out.length + 1).padStart(2, "0")}` : undefined,
-      displayMode: pick.displayMode,
-      side: i % 2 === 0 ? "right" : "left",
-    });
-  }
-  return out;
+  if (!Array.isArray(existing) || existing.length === 0) return [];
+  const isDialogue = archetype === "podcast_interview";
+  return existing.filter((m) => {
+    if (
+      isDialogue &&
+      (m.kind === "behind_wave" || m.displayMode === "behind_speaker" || m.displayMode === "behind")
+    ) {
+      return false;
+    }
+    return isValidMotionCard(m, { maxDur: durationSec });
+  });
 }
