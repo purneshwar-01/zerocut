@@ -2680,7 +2680,7 @@ export default function StudioApp() {
     let resolvedBroll: BrollClip[] = [];
     if (cfg.autoApply.broll) {
       const estDurBroll = videoDurationRef.current || tel?.duration || s.duration || 10;
-      const brollCap = estDurBroll > 120 ? Math.min(14, Math.max(6, Math.round(estDurBroll / 34))) : Math.min(6, Math.max(2, Math.round(estDurBroll / 25)));
+      const brollCap = estDurBroll > 120 ? Math.min(12, Math.max(6, Math.round(estDurBroll / 38))) : Math.min(6, Math.max(2, Math.round(estDurBroll / 25)));
       const suggestions = (blueprint.brollSuggestions ?? []).slice(0, brollCap);
       if (suggestions.length > 0) {
         const orientation = await probeVideoOrientation(file);

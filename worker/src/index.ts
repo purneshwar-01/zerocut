@@ -512,7 +512,7 @@ async function probeAllProviders(env: Bindings): Promise<Record<string, ProbeRes
         "gemini",
         await runSingleProbe(async () => {
           const res = await fetchWithTimeout(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
             {
               method: "POST",
               headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
@@ -1176,7 +1176,23 @@ const MotionThemeIdSchema = z.enum([
 ]);
 type MotionThemeId = z.infer<typeof MotionThemeIdSchema>;
 
+const SignatureIconSchema = z.enum([
+  "briefcase",
+  "trending",
+  "award",
+  "rocket",
+  "users",
+  "clock",
+  "lightbulb",
+  "check",
+]);
+
 const MotionGraphicKindSchema = z.enum([
+  "editorial_lower_third",
+  "kinetic_stat_hero",
+  "journey_timeline",
+  "insight_quote_card",
+  "framework_checklist",
   "dot_grid",
   "dot_matrix",
   "stat_counter",
@@ -1245,6 +1261,7 @@ const MotionGraphicItemSchema = z.object({
     .transform((v) => (v && v.length > 0 ? v : undefined)),
   beforeText: z.string().nullable().optional().transform((v) => v ?? undefined),
   afterText: z.string().nullable().optional().transform((v) => v ?? undefined),
+  icon: SignatureIconSchema.nullable().optional().transform((v) => v ?? undefined),
   position: z
     .enum(["top", "center", "bottom", "overlay"])
     .nullable()
@@ -2431,8 +2448,8 @@ export function mergeAgentOutputs(opts: {
 
   const motionCap =
     opts.maxDur > 120
-      ? Math.min(10, Math.max(4, Math.round(opts.maxDur / 48)))
-      : Math.min(6, Math.max(2, Math.round(opts.maxDur / 22)));
+      ? Math.min(8, Math.max(5, Math.round(opts.maxDur / 55)))
+      : Math.min(5, Math.max(2, Math.round(opts.maxDur / 24)));
   const cleanMotion = opts.motionGraphics
     .filter((m) => {
       if (
@@ -2446,13 +2463,13 @@ export function mergeAgentOutputs(opts: {
     .sort((a, b) => a.start - b.start)
     .slice(0, motionCap);
 
-  // V4.4 Agency Pacing: ~1 B-Roll clip per 30-40s (max 14 on 7-min, max 6 on 2-min), 100% fullscreen default
+  // V5.0 Agency Pacing: 8-12 Full-Screen B-Roll clips on 7-min video (max 12), >= 3.5s breathing gap
   const brollCap =
     opts.maxDur > 120
-      ? Math.min(14, Math.max(6, Math.round(opts.maxDur / 34)))
+      ? Math.min(12, Math.max(6, Math.round(opts.maxDur / 38)))
       : Math.min(6, Math.max(2, Math.round(opts.maxDur / 25)));
-  const heroEligible = new Set(["stat_counter", "kinetic_counter", "callout_pill"]);
-  const GAP_SEC = 3.0;
+  const heroEligible = new Set(["kinetic_stat_hero", "stat_counter", "kinetic_counter", "callout_pill"]);
+  const GAP_SEC = 3.5;
   let heroPairCount = 0;
 
   const normalizedBroll = opts.brollCandidates
@@ -2556,7 +2573,7 @@ export function isValidMotionCard(
   if (MID_PERIOD_FRAGMENT_RE.test(title) && title.split(/\s+/).length >= 4) return false;
   if (/^0+(?:\.0+)?%?$/.test(title)) return false;
   if (m.subtitle && (DEVANAGARI_RE.test(m.subtitle) || DUMMY_PHRASE_RE.test(m.subtitle))) return false;
-  if (m.kind === "stat_counter" || m.kind === "kinetic_counter" || m.kind === "dot_matrix") {
+  if (m.kind === "kinetic_stat_hero" || m.kind === "stat_counter" || m.kind === "kinetic_counter" || m.kind === "dot_matrix") {
     if (typeof m.value === "number" && m.value === 0) return false;
   }
   if (m.kind === "odometer_roll") {
@@ -2778,6 +2795,7 @@ export function sanitizeMotionGraphics(
         chartData: safeChartData && safeChartData.length >= 2 ? safeChartData : undefined,
         beforeText: m.beforeText?.trim().slice(0, 64) || undefined,
         afterText: m.afterText?.trim().slice(0, 64) || undefined,
+        icon: m.icon,
         items: safeItems && safeItems.length > 0 ? safeItems : undefined,
         position: m.position,
         displayMode: m.displayMode,
@@ -3186,10 +3204,26 @@ export function detectDirectorFormat(
   return "talking_head";
 }
 
+export const SIGNATURE_TEMPLATE_KINDS = [
+  "editorial_lower_third",
+  "kinetic_stat_hero",
+  "journey_timeline",
+  "insight_quote_card",
+  "framework_checklist",
+] as const;
+const SIGNATURE_KIND_SET = new Set<string>(SIGNATURE_TEMPLATE_KINDS);
+
 const MOTION_KIND_ALIASES: Record<string, MotionGraphicItem["kind"]> = {
-  milestone_path: "timeline_step",
-  stat_hero: "stat_counter",
-  quote_stage: "quote_card",
+  speaker_intro: "editorial_lower_third",
+  lower_third: "editorial_lower_third",
+  milestone_path: "journey_timeline",
+  timeline_step: "journey_timeline",
+  stat_hero: "kinetic_stat_hero",
+  stat_counter: "kinetic_stat_hero",
+  quote_stage: "insight_quote_card",
+  quote_card: "insight_quote_card",
+  bento_grid: "framework_checklist",
+  numbered_steps: "framework_checklist",
 };
 
 function buildCuratedMotionPrompt(opts: {
@@ -3197,43 +3231,113 @@ function buildCuratedMotionPrompt(opts: {
   durationSec: number;
   directorFormat: "interview" | "podcast" | "talking_head";
 }): string {
-  const targetCount = opts.durationSec > 120 ? Math.min(10, Math.max(6, Math.round(opts.durationSec / 46))) : Math.min(5, Math.max(3, Math.round(opts.durationSec / 20)));
-  const templateMenu =
-    opts.directorFormat === "interview"
-      ? `- "speaker_intro": Guest Name · Role · Company (use "title": name, "subtitle": "Role · Company", "displayMode": "spotlight")
-- "milestone_path": 3-step career journey (use "title": short header, "steps": ["Developer", "Architect", "Founder"], "displayMode": "full_screen")
-- "stat_hero": Big number + crisp English label (use "title": label like "Years in Tech", "value": 15, "unit": "+", "displayMode": "full_screen")
-- "quote_stage": Complete 4-8 word English insight (use "title": complete sentence, "displayMode": "full_screen")
-- "callout_pill": Crisp 2-4 word English topic badge (use "title": topic badge, "displayMode": "no_bg_overlay")`
-      : opts.directorFormat === "podcast"
-        ? `- "chapter_slate": Episode chapter divider ("title": 2-4 words, "subtitle": "CHAPTER 01", "displayMode": "full_screen")
-- "quote_stage": Complete 4-8 word English insight ("title": complete sentence, "displayMode": "full_screen")
-- "before_after": Contrast ("title": header, "beforeText": old mindset, "afterText": better mindset, "displayMode": "full_screen")
-- "bento_grid": 3-point framework ("title": header, "items": [{"label":"Point 1"},{"label":"Point 2"},{"label":"Point 3"}], "displayMode": "full_screen")
-- "social_card": Creator Note style ("title": complete insight, "subtitle": "Creator Note", "displayMode": "full_screen")`
-        : `- "stat_hero": Big number + crisp English label ("title": label, "value": number, "unit": "+|%|x", "displayMode": "full_screen")
-- "script_rewrite": Upgrade phrasing ("title": header, "beforeText": weak line, "afterText": strong line, "displayMode": "full_screen")
-- "odometer_roll": Dramatic numeric jump ("title": label, "fromValue": number, "value": number, "unit": "", "displayMode": "full_screen")
-- "stamp_verdict": Punchy 1-2 word stamp ("title": "TRUE"|"STOP"|"PROVEN", "subtitle": "VERDICT", "displayMode": "no_bg_overlay")
-- "orbit_cards": 3-4 compact pillars ("title": header, "steps": ["A","B","C"], "displayMode": "no_bg_overlay")
-- "bento_grid": 3-point framework ("title": header, "items": [{"label":"..."}], "displayMode": "full_screen")`;
+  const targetCount =
+    opts.durationSec > 120
+      ? Math.min(8, Math.max(5, Math.round(opts.durationSec / 55)))
+      : Math.min(5, Math.max(3, Math.round(opts.durationSec / 24)));
 
-  return `You are ZeroCut's Agency Motion Director (Agent 2B).
-Format: ${opts.directorFormat}. Video duration: ${opts.durationSec.toFixed(1)}s.
-Return STRICT JSON ONLY:
-{ "motionGraphics": [{ "kind": string, "start": number, "end": number, "title": string, "subtitle"?: string, "value"?: number, "fromValue"?: number, "unit"?: string, "steps"?: string[], "items"?: [{"label": string}], "beforeText"?: string, "afterText"?: string, "displayMode"?: string }] }
+  return `You are ZeroCut's Senior Editorial Motion Director (Agent 2B).
+Detected format hint: ${opts.directorFormat}. Video duration: ${opts.durationSec.toFixed(1)}s.
+Think about the story FIRST, then select ONLY the ${targetCount} strongest, most memorable moments across the full video.
 
-ALLOWED TEMPLATES ONLY:
-${templateMenu}
+Return STRICT JSON ONLY using this exact Story-First schema:
+{
+  "storySummary": "2 concise English sentences summarizing the narrative arc and speaker identities.",
+  "videoFormat": "interview" | "podcast" | "talking_head",
+  "motionGraphics": [
+    {
+      "kind": "editorial_lower_third" | "kinetic_stat_hero" | "journey_timeline" | "insight_quote_card" | "framework_checklist",
+      "icon": "briefcase" | "trending" | "award" | "rocket" | "users" | "clock" | "lightbulb" | "check",
+      "start": number,
+      "end": number,
+      "title": string,
+      "subtitle"?: string,
+      "value"?: number,
+      "unit"?: string,
+      "steps"?: [string, string, string],
+      "items"?: [{"label": string}, {"label": string}, {"label": string}]
+    }
+  ]
+}
+
+STRICTLY USE ONLY THESE 5 SIGNATURE TEMPLATES:
+1. "editorial_lower_third": Guest/speaker intro ("title": Guest Name, "subtitle": "Role · Company", "icon": "briefcase"|"users").
+2. "kinetic_stat_hero": Big verified proof number ("title": short English label like "Years in Tech", "value": non-zero number, "unit": "+|%|x|$", "icon": "trending"|"award"|"clock"|"rocket").
+3. "journey_timeline": 3-step progression ("title": short header, "steps": ["Developer", "Architect", "Founder"], "icon": "rocket").
+4. "insight_quote_card": Complete 4-8 word English key takeaway ("title": complete grammatical sentence, "icon": "lightbulb").
+5. "framework_checklist": 3-point English breakdown ("title": short header, "items": [{"label":"..."},{"label":"..."},{"label":"..."}], "icon": "check").
 
 NON-NEGOTIABLE RULES:
-1. STRICT ENGLISH-ONLY: Even if the speaker speaks Hindi or Hinglish, EVERY field MUST be 100% clean, grammatically complete ENGLISH. ZERO Devanagari, ZERO Hinglish words, ZERO raw transcript slicing.
-2. NEVER end a title with a dangling word ("of", "with", "as", "to", "for", "from", "but", "and", "or", "the", "a").
-3. Generate ${targetCount} unforgettable beats evenly spaced from 4% to 88% of the video (3.0-4.5s each; NEVER in the final 5 seconds).
-4. NEVER emit "0" stats, dummy placeholders, or "behind_wave".
+1. STRICT ENGLISH-ONLY: Even if spoken audio is Hindi or Hinglish, EVERY field MUST be 100% clean, grammatically complete ENGLISH. ZERO Devanagari, ZERO Hinglish words, ZERO raw transcript slicing.
+2. NEVER end any title with a dangling word ("of", "with", "as", "to", "for", "from", "but", "and", "or", "the", "a").
+3. Generate ${targetCount} evenly spaced beats from 4% to 88% of the video (3.2-4.8s each; NEVER cluster, NEVER inside final 5 seconds).
+4. NEVER emit "0" stats or dummy placeholders.
 
 TRANSCRIPT:
 ${opts.compactTranscript.slice(0, 14_000)}`;
+}
+
+export function parseStoryFirstMotionResponse(
+  rawText: string,
+  opts: {
+    maxDur: number;
+    directorFormat: "interview" | "podcast" | "talking_head";
+    defaultTheme: MotionThemeId;
+  }
+): { storySummary?: string; videoFormat?: "interview" | "podcast" | "talking_head"; items: MotionGraphicItem[] } {
+  const parsed = extractJsonObject(rawText) as {
+    storySummary?: unknown;
+    videoFormat?: unknown;
+    motionGraphics?: Array<Record<string, unknown>>;
+  };
+  const storySummary =
+    typeof parsed?.storySummary === "string" ? parsed.storySummary.trim().slice(0, 320) : undefined;
+  const vf = String(parsed?.videoFormat ?? "").trim().toLowerCase();
+  const videoFormat =
+    vf === "interview" || vf === "podcast" || vf === "talking_head" ? vf : undefined;
+  const list = Array.isArray(parsed?.motionGraphics) ? parsed.motionGraphics : [];
+  const mapped: MotionGraphicItem[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    if (!r || typeof r !== "object") continue;
+    const rawKind = String(r.kind ?? "").trim().toLowerCase();
+    const canonical = MOTION_KIND_ALIASES[rawKind] ?? rawKind;
+    // V5.0: Agent 2B strictly emits ONLY the 5 Signature Agency Templates
+    if (!SIGNATURE_KIND_SET.has(canonical)) continue;
+    const kind = canonical as MotionGraphicItem["kind"];
+    const start = Number(r.start ?? 0);
+    const end = Number(r.end ?? start + 3.8);
+    const iconParsed = SignatureIconSchema.safeParse(String(r.icon ?? "").trim().toLowerCase());
+    mapped.push({
+      id: `sig-${i + 1}`,
+      kind,
+      theme: opts.defaultTheme,
+      start: isFinite(start) ? start : 0,
+      end: isFinite(end) ? end : start + 3.8,
+      title: String(r.title ?? "").trim(),
+      subtitle: typeof r.subtitle === "string" ? r.subtitle.trim() : undefined,
+      value: typeof r.value === "number" && isFinite(r.value) ? r.value : undefined,
+      unit: typeof r.unit === "string" ? r.unit.trim() : undefined,
+      steps: Array.isArray(r.steps) ? r.steps.map((s) => String(s ?? "").trim()).filter(Boolean).slice(0, 3) : undefined,
+      items: Array.isArray(r.items)
+        ? r.items
+            .map((it) => ({ label: String((it as { label?: unknown })?.label ?? "").trim() }))
+            .filter((it) => it.label.length > 0)
+            .slice(0, 3)
+        : undefined,
+      icon: iconParsed.success ? iconParsed.data : undefined,
+      displayMode: "no_bg_overlay",
+    });
+  }
+  const items = sanitizeMotionGraphics(mapped, {
+    maxDur: opts.maxDur,
+    format: opts.maxDur > 120 ? "long" : "short",
+    defaultTheme: opts.defaultTheme,
+    retakes: [],
+    silenceGaps: [],
+    directorFormat: videoFormat ?? opts.directorFormat,
+  });
+  return { storySummary, videoFormat, items };
 }
 
 async function runCuratedMotionDirector(
@@ -3249,92 +3353,44 @@ async function runCuratedMotionDirector(
     defaultTheme: MotionThemeId;
     deadlineMs: number;
   }
-): Promise<{ items: MotionGraphicItem[]; provider: string; providerAttempts: ProviderAttemptLog[] }> {
+): Promise<{
+  items: MotionGraphicItem[];
+  storySummary?: string;
+  videoFormat?: "interview" | "podcast" | "talking_head";
+  provider: string;
+  providerAttempts: ProviderAttemptLog[];
+}> {
   const providerAttempts: ProviderAttemptLog[] = [];
-  const parseCards = (rawText: string): MotionGraphicItem[] => {
-    const parsed = extractJsonObject(rawText) as { motionGraphics?: Array<Record<string, unknown>> };
-    const list = Array.isArray(parsed?.motionGraphics) ? parsed.motionGraphics : [];
-    const mapped: MotionGraphicItem[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const r = list[i];
-      if (!r || typeof r !== "object") continue;
-      const rawKind = String(r.kind ?? "").trim().toLowerCase();
-      const canonical = MOTION_KIND_ALIASES[rawKind] ?? rawKind;
-      const validKind = MotionGraphicKindSchema.safeParse(canonical);
-      if (!validKind.success) continue;
-      const kind = validKind.data;
-      if ((opts.directorFormat === "interview" || opts.directorFormat === "podcast") && kind === "behind_wave") {
-        continue;
-      }
-      const start = Number(r.start ?? 0);
-      const end = Number(r.end ?? start + 3.6);
-      const displayMode: MotionGraphicItem["displayMode"] =
-        kind === "callout_pill"
-          ? "no_bg_overlay"
-          : kind === "speaker_intro"
-            ? "spotlight"
-            : kind === "stamp_verdict" || kind === "orbit_cards"
-              ? "no_bg_overlay"
-              : "full_screen";
-      mapped.push({
-        id: `a2b-${i + 1}`,
-        kind,
-        theme: opts.defaultTheme,
-        start: isFinite(start) ? start : 0,
-        end: isFinite(end) ? end : start + 3.6,
-        title: String(r.title ?? "").trim(),
-        subtitle: typeof r.subtitle === "string" ? r.subtitle.trim() : undefined,
-        value: typeof r.value === "number" && isFinite(r.value) ? r.value : undefined,
-        fromValue: typeof r.fromValue === "number" && isFinite(r.fromValue) ? r.fromValue : undefined,
-        unit: typeof r.unit === "string" ? r.unit.trim() : undefined,
-        steps: Array.isArray(r.steps) ? r.steps.map((s) => String(s ?? "").trim()).filter(Boolean) : undefined,
-        items: Array.isArray(r.items)
-          ? r.items
-              .map((it) => ({ label: String((it as { label?: unknown })?.label ?? "").trim() }))
-              .filter((it) => it.label.length > 0)
-          : undefined,
-        beforeText: typeof r.beforeText === "string" ? r.beforeText.trim() : undefined,
-        afterText: typeof r.afterText === "string" ? r.afterText.trim() : undefined,
-        displayMode,
-      });
-    }
-    return sanitizeMotionGraphics(mapped, {
-      maxDur: opts.maxDur,
-      format: opts.maxDur > 120 ? "long" : "short",
-      defaultTheme: opts.defaultTheme,
-      retakes: [],
-      silenceGaps: [],
-      directorFormat: opts.directorFormat,
-    });
-  };
-
   type Attempt = { name: string; model: string; circuitKey: string; run: (t: number) => Promise<string> };
   const attempts: Attempt[] = [];
-  // 1) Gemini Flash Lite FIRST (10s timeout, native JSON mode)
-  for (const s of keys.geminiSlots) {
-    attempts.push({
-      name: `gemini-flash-lite-latest(${s.slot})`,
-      model: "gemini-flash-lite-latest",
-      circuitKey: s.slot,
-      run: async (t) => {
-        const res = await fetchWithTimeout(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: prompt }] }],
-              generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
-            }),
-          },
-          Math.min(10_000, t),
-          `agent2b-gemini(${s.slot})`
-        );
-        if (!res.ok) throw new Error(`agent2b-gemini:${res.status}`);
-        const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-        return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-      },
-    });
+  // 1) V5.0 Primary: gemini-flash-latest (12s cap, native JSON mode) -> gemini-flash-lite-latest failover
+  for (const model of ["gemini-flash-latest", "gemini-flash-lite-latest"]) {
+    const capMs = model === "gemini-flash-latest" ? 12_000 : 9_000;
+    for (const s of keys.geminiSlots) {
+      attempts.push({
+        name: `${model}(${s.slot})`,
+        model,
+        circuitKey: s.slot,
+        run: async (t) => {
+          const res = await fetchWithTimeout(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-goog-api-key": s.key },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: prompt }] }],
+                generationConfig: { responseMimeType: "application/json", temperature: 0.25 },
+              }),
+            },
+            Math.min(capMs, t),
+            `agent2b-${model}(${s.slot})`
+          );
+          if (!res.ok) throw new Error(`agent2b-${model}:${res.status}`);
+          const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+          return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+        },
+      });
+    }
   }
   // 2) Groq openai/gpt-oss-120b (reasoning_effort: low)
   for (const s of keys.groqSlots) {
@@ -3413,9 +3469,22 @@ async function runCuratedMotionDirector(
     const t0 = Date.now();
     try {
       const txt = await a.run(remaining);
-      const items = txt ? parseCards(txt) : [];
-      providerAttempts.push({ provider: a.name, model: a.model, status: items.length > 0 ? 200 : "empty", ms: Date.now() - t0 });
-      if (items.length > 0) return { items, provider: a.name, providerAttempts };
+      const parsed = txt ? parseStoryFirstMotionResponse(txt, opts) : { items: [] };
+      providerAttempts.push({
+        provider: a.name,
+        model: a.model,
+        status: parsed.items.length > 0 ? 200 : "empty",
+        ms: Date.now() - t0,
+      });
+      if (parsed.items.length > 0) {
+        return {
+          items: parsed.items,
+          storySummary: parsed.storySummary,
+          videoFormat: parsed.videoFormat,
+          provider: a.name,
+          providerAttempts,
+        };
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "error";
       providerAttempts.push({ provider: a.name, model: a.model, status: parseHttpStatusFromError(msg), ms: Date.now() - t0 });
@@ -4562,6 +4631,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
     );
 
     const motion2bProvider = motion2bSettled.status === "fulfilled" ? motion2bSettled.value.provider : "none";
+    const motion2bStorySummary = motion2bSettled.status === "fulfilled" ? motion2bSettled.value.storySummary : undefined;
     const totalMs = Date.now() - analyzeStartedAt;
     console.log(
       JSON.stringify({
@@ -4591,6 +4661,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
         motionProvider: motion2bProvider,
         brollProvider: brollCuratorResult.provider,
         directorFormat,
+        ...(motion2bStorySummary ? { storySummary: motion2bStorySummary } : {}),
         elapsedMs: agentElapsedMs,
         totalMs,
         payloadBytes,

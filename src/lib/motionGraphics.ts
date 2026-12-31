@@ -30,6 +30,8 @@ import {
   stagger,
 } from "./motionPhysics";
 
+import { isSignatureMotionKind, renderSignatureTemplate } from "./signatureMotion";
+
 export interface MotionThemePalette {
   id: MotionThemeId;
   name: string;
@@ -196,6 +198,7 @@ export function resolveMotionPalette(
 }
 
 export function resolveMotionDisplayMode(item: MotionGraphicItem): MotionDisplayMode {
+  if (isSignatureMotionKind(item.kind)) return "no_bg_overlay";
   if (item.displayMode) return item.displayMode;
   if (item.kind === "behind_wave") return "behind_speaker";
   if (item.kind === "lower_third" || item.kind === "speaker_intro") return "spotlight";
@@ -282,10 +285,86 @@ export interface MotionCatalogEntry {
   name: string;
   tagline: string;
   icon: string;
+  tier?: "signature" | "legacy";
   defaultItem: Omit<MotionGraphicItem, "id" | "start" | "end" | "theme">;
 }
 
 export const MOTION_GRAPHIC_CATALOG: MotionCatalogEntry[] = [
+  {
+    kind: "editorial_lower_third",
+    name: "Editorial Lower-Third",
+    tagline: "Frosted glass guest intro",
+    icon: "◧",
+    tier: "signature",
+    defaultItem: {
+      kind: "editorial_lower_third",
+      title: "Alex Morgan",
+      subtitle: "Founder · Studio Labs",
+      icon: "briefcase",
+      displayMode: "no_bg_overlay",
+    },
+  },
+  {
+    kind: "kinetic_stat_hero",
+    name: "Kinetic Stat Hero",
+    tagline: "Count-up + vector badge",
+    icon: "↗",
+    tier: "signature",
+    defaultItem: {
+      kind: "kinetic_stat_hero",
+      title: "Years in Tech",
+      fromValue: 0,
+      value: 15,
+      unit: "+",
+      icon: "trending",
+      displayMode: "no_bg_overlay",
+    },
+  },
+  {
+    kind: "journey_timeline",
+    name: "Journey Timeline",
+    tagline: "3-node glowing progression",
+    icon: "⋯",
+    tier: "signature",
+    defaultItem: {
+      kind: "journey_timeline",
+      title: "Career Journey",
+      steps: ["Developer", "Architect", "Founder"],
+      icon: "rocket",
+      displayMode: "no_bg_overlay",
+    },
+  },
+  {
+    kind: "insight_quote_card",
+    name: "Insight Quote Card",
+    tagline: "Glass card + word reveal",
+    icon: "❝",
+    tier: "signature",
+    defaultItem: {
+      kind: "insight_quote_card",
+      title: "Clear positioning beats loud marketing",
+      icon: "lightbulb",
+      displayMode: "no_bg_overlay",
+    },
+  },
+  {
+    kind: "framework_checklist",
+    name: "Framework Checklist",
+    tagline: "3 rows + draw-on checks",
+    icon: "☑",
+    tier: "signature",
+    defaultItem: {
+      kind: "framework_checklist",
+      title: "3-Step Framework",
+      items: [
+        { label: "Validate user pain first" },
+        { label: "Ship one tight workflow" },
+        { label: "Measure weekly retention" },
+      ],
+      icon: "check",
+      displayMode: "no_bg_overlay",
+    },
+  },
   {
     kind: "stat_counter",
     name: "Stat Hero",
@@ -2489,6 +2568,20 @@ export function renderMotionGraphicsOnCanvas(
     const theme = resolveMotionPalette(item.theme, customAccent);
     const elapsed = currentTime - item.start;
     const remaining = item.end - currentTime;
+
+    if (isSignatureMotionKind(item.kind)) {
+      renderSignatureTemplate(
+        ctx,
+        item,
+        width,
+        height,
+        elapsed,
+        remaining,
+        theme.accent,
+        Boolean(selectedId && item.id === selectedId)
+      );
+      continue;
+    }
 
     if (mode === "behind" || mode === "behind_speaker") {
       // Drawn earlier behind cutout via renderBehindWaveOnCanvas().

@@ -1268,8 +1268,8 @@ function BrollPreviewLayer({
   const kenBurns = 1 + easedP * 0.12;
   const panDir = clip.id.length % 2 === 0 ? 1 : -1;
   const panPct = (easedP - 0.5) * 4.5 * panDir;
-  const fadeIn = Math.min(1, localTime / 0.25);
-  const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.25);
+  const fadeIn = Math.min(1, localTime / 0.35);
+  const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.35);
   const alpha = isActive ? Math.max(0, Math.min(1, fadeIn * fadeOut)) : 0;
   const mode = clip.displayMode ?? (clip.layout === "card" ? "split" : "fullscreen");
 

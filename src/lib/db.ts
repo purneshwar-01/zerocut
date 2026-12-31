@@ -12,7 +12,7 @@ const DB_NAME = "zerocut";
 const DB_VER = 2;
 const MAX_VIDEO_BLOB = 220 * 1024 * 1024; // keep videos under ~220MB locally
 export const MAX_RECENT_PROJECTS = 3;
-export const AI_CACHE_VERSION = "v4.4";
+export const AI_CACHE_VERSION = "v5.0";
 
 export function isSampleFileName(fileName: string): boolean {
   return /^zerocut-sample\./i.test(fileName.trim());

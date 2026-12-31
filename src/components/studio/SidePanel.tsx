@@ -1358,10 +1358,13 @@ function StepMotion() {
       {/* Visual Motion Template Library (+ Add at playhead) */}
       <Section title="+ Add motion graphic">
         <p className="text-[10px] text-dune-400 mb-2">
-          Hover to animate · click to insert 3.5s at playhead ({fmtTime(s.currentTime, true)}). Drag on preview to reposition.
+          Hover to animate · click to insert 3.5s at playhead ({fmtTime(s.currentTime, true)}).
         </p>
-        <div className="grid grid-cols-2 gap-2">
-          {MOTION_GRAPHIC_CATALOG.map((entry) => (
+        <div className="font-mono text-[9px] font-bold uppercase tracking-widest text-accent mb-1.5">
+          Signature Agency Templates (5)
+        </div>
+        <div className="grid grid-cols-2 gap-2 mb-3">
+          {MOTION_GRAPHIC_CATALOG.filter((e) => e.tier === "signature").map((entry) => (
             <TemplateFramePreview
               key={entry.kind}
               mode="motion"
@@ -1374,6 +1377,26 @@ function StepMotion() {
             />
           ))}
         </div>
+        <details className="group rounded-xl border border-line bg-panel2/60 p-2">
+          <summary className="cursor-pointer list-none flex items-center justify-between text-[11px] font-semibold text-dune-300 hover:text-cream select-none">
+            <span>More styles (legacy)</span>
+            <span className="font-mono text-[10px] text-dune-400 group-open:rotate-180 transition-transform">▾</span>
+          </summary>
+          <div className="grid grid-cols-2 gap-2 mt-2.5">
+            {MOTION_GRAPHIC_CATALOG.filter((e) => e.tier !== "signature").map((entry) => (
+              <TemplateFramePreview
+                key={entry.kind}
+                mode="motion"
+                kind={entry.kind}
+                themeId={s.motionThemeId}
+                customAccent={s.motionAccentColor}
+                label={entry.name}
+                tagline={entry.tagline}
+                onClick={() => addMotionGraphicAt(entry.kind, s.currentTime)}
+              />
+            ))}
+          </div>
+        </details>
       </Section>
     </div>
   );

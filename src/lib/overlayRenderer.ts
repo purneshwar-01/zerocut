@@ -412,8 +412,8 @@ function drawBrollOverlay(
   const dur = Math.max(0.5, clip.end - clip.start);
   const progress = Math.max(0, Math.min(1, localTime / dur));
   const mode = resolveBrollDisplayMode(clip);
-  const fadeIn = Math.min(1, localTime / 0.25);
-  const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.25);
+  const fadeIn = Math.min(1, localTime / 0.35);
+  const fadeOut = Math.min(1, Math.max(0, dur - localTime) / 0.35);
   const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
   const isImage = media instanceof HTMLImageElement;
   const srcW = isImage ? media.naturalWidth : media.videoWidth;

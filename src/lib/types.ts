@@ -114,7 +114,22 @@ export type MotionThemeId =
   | "studio_gold"
   | "neon_editorial";
 
+export type SignatureIconName =
+  | "briefcase"
+  | "trending"
+  | "award"
+  | "rocket"
+  | "users"
+  | "clock"
+  | "lightbulb"
+  | "check";
+
 export type MotionGraphicKind =
+  | "editorial_lower_third"
+  | "kinetic_stat_hero"
+  | "journey_timeline"
+  | "insight_quote_card"
+  | "framework_checklist"
   | "dot_grid"
   | "dot_matrix"
   | "stat_counter"
@@ -165,6 +180,7 @@ export interface MotionGraphicItem {
   chartData?: MotionChartPoint[];
   beforeText?: string;
   afterText?: string;
+  icon?: SignatureIconName;
   position?: "top" | "center" | "bottom" | "overlay";
   displayMode?: MotionDisplayMode;
   focusSide?: "left" | "right" | "center";
