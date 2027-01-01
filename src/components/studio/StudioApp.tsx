@@ -2168,33 +2168,51 @@ export default function StudioApp() {
     showToast("Camera segment deleted");
   }, [showToast]);
 
-  /** 1-click Left <-> Right speaker flip for 2-person interviews when diarization maps opposite sides. */
+  /** 1-click Left <-> Right speaker flip for 2-person interviews.
+   *  Keeps physical face anchors (left/right X coordinates) FIXED and flips which
+   *  camera angle (speaker_left <-> speaker_right) & focusX each segment uses! */
   const swapCameraSides = useCallback(() => {
     hasUserEditRef.current = true;
     setS((prev) => {
       const fp = prev.faceProfile;
+      const physLeft = fp?.left ?? { x: 0.28, y: 0.38, scale: 1.95 };
+      const physRight = fp?.right ?? { x: 0.72, y: 0.38, scale: 1.95 };
       const nextFp = fp
         ? {
             ...fp,
-            left: fp.right,
-            right: fp.left,
             speakerIdToSide: fp.speakerIdToSide
               ? (Object.fromEntries(
                   Object.entries(fp.speakerIdToSide).map(([k, v]) => [Number(k), v === "left" ? "right" : "left"])
                 ) as Record<number, "left" | "right">)
-              : undefined,
+              : ({ 0: "right", 1: "left" } as Record<number, "left" | "right">),
           }
         : null;
       const nextSegs = prev.cameraSegments.map((seg) => {
         if (seg.angle === "speaker_left") {
-          const anchor = nextFp?.right ?? { x: 0.72, y: seg.focusY, scale: seg.scale };
-          return { ...seg, angle: "speaker_right" as const, focusX: anchor.x, focusY: anchor.y, label: "Right" };
+          return {
+            ...seg,
+            angle: "speaker_right" as const,
+            focusX: physRight.x,
+            focusY: physRight.y,
+            scale: physRight.scale ?? seg.scale,
+            label: "Right",
+          };
         }
         if (seg.angle === "speaker_right") {
-          const anchor = nextFp?.left ?? { x: 0.28, y: seg.focusY, scale: seg.scale };
-          return { ...seg, angle: "speaker_left" as const, focusX: anchor.x, focusY: anchor.y, label: "Left" };
+          return {
+            ...seg,
+            angle: "speaker_left" as const,
+            focusX: physLeft.x,
+            focusY: physLeft.y,
+            scale: physLeft.scale ?? seg.scale,
+            label: "Left",
+          };
         }
         return seg;
+      });
+      console.info("[ZeroCut CamCal] manual flip", {
+        speakerIdToSide: nextFp?.speakerIdToSide,
+        segments: nextSegs.length,
       });
       return { ...prev, faceProfile: nextFp, cameraSegments: nextSegs };
     });
@@ -2622,6 +2640,12 @@ export default function StudioApp() {
           });
         }
 
+        if (result.debug?.agent2b || (result.blueprint.motionGraphics?.length ?? 0) === 0) {
+          console.info("[ZeroCut Motion] server response", {
+            motionCount: result.blueprint.motionGraphics?.length ?? 0,
+            agent2b: result.debug?.agent2b ?? null,
+          });
+        }
         blueprint = result.blueprint;
         transcriptSegs = result.transcript.segments;
         words = result.transcript.words;
@@ -2777,7 +2801,9 @@ export default function StudioApp() {
 
     // Auto-detect 2-person mode from EITHER diarized speakers OR 2 detected left/right faces
     const uniqueDiarizedSpeakers = new Set(
-      words.filter((w) => typeof w.speaker === "number").map((w) => w.speaker!)
+      words
+        .map((w) => (w.speaker !== undefined ? Number(w.speaker) : NaN))
+        .filter((n) => Number.isFinite(n))
     ).size;
     const hasTwoFaces =
       (camFaceProfile?.speakerCount ?? 0) >= 2 ||
@@ -2855,6 +2881,12 @@ export default function StudioApp() {
         ? { ...m, side: defaultOppositeSide }
         : m
     );
+    console.info("[ZeroCut Motion] applied", {
+      blueprintCount: blueprint.motionGraphics?.length ?? 0,
+      afterFilterCount: guaranteedMotion.length,
+      resolvedCount: resolvedMotion.length,
+      kinds: resolvedMotion.map((m) => m.kind),
+    });
 
     // Pre-warm frozen Spotlight cutout + first 2 B-Roll clips before entering Studio (bounded 2.2s timeout)
     const prewarmTasks: Promise<unknown>[] = [];

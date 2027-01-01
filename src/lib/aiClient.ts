@@ -44,6 +44,17 @@ export interface AIAnalyzeOptions {
 export interface AIAnalyzeResponse {
   ok: true;
   provider: string;
+  debug?: {
+    agent2b?: {
+      provider?: string;
+      httpStatus?: number | string | null;
+      rawLength?: number;
+      parseError?: string | null;
+      rawCount?: number;
+      keptCount?: number;
+      rejectedReasons?: string[];
+    };
+  };
   agentTelemetry?: {
     choreographerProvider: string;
     brollProvider: string;

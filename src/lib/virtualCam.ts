@@ -720,46 +720,100 @@ export function resolveSpeakerSideFromMouthMotion(
     : { 0: "left", 1: "right" };
 }
 
-function findFirstSpeakerWindow(
+function waitDecodedFrame(video: HTMLVideoElement): Promise<void> {
+  return new Promise((resolve) => {
+    const rVfc = (video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+    }).requestVideoFrameCallback;
+    if (typeof rVfc === "function") {
+      let done = false;
+      const timer = window.setTimeout(() => {
+        if (!done) { done = true; resolve(); }
+      }, 180);
+      rVfc.call(video, () => {
+        if (!done) { done = true; clearTimeout(timer); resolve(); }
+      });
+      return;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
+function findSpeakerMoments(
   words: AIWordTimestamp[],
   speakerId: number,
   durationSec: number,
-  minDurSec = 1.5
-): { start: number; end: number } | null {
+  minDurSec = 1.5,
+  maxMoments = 6
+): number[] {
+  const moments: number[] = [];
   let runStart: number | null = null;
   let runEnd = 0;
+  const harvest = (s0: number, s1: number) => {
+    if (s1 - s0 < minDurSec || moments.length >= maxMoments) return;
+    const span = s1 - s0;
+    const count = Math.min(maxMoments - moments.length, span >= 4.0 ? 2 : 1);
+    for (let k = 0; k < count; k++) {
+      const ts = s0 + (count === 1 ? span * 0.4 : span * (0.25 + k * 0.4));
+      const clamped = Math.max(0.2, Math.min(Math.max(0.2, durationSec - 0.35), ts));
+      if (!moments.some((m) => Math.abs(m - clamped) < 1.2)) {
+        moments.push(clamped);
+      }
+    }
+  };
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
+    const spk = w.speaker !== undefined ? Number(w.speaker) : NaN;
     if (w.start >= durationSec) break;
-    if (w.speaker === speakerId) {
+    if (spk === speakerId) {
       if (runStart === null) {
         runStart = Math.max(0, w.start);
         runEnd = Math.min(durationSec, w.end);
       } else if (w.start - runEnd <= 1.2) {
         runEnd = Math.min(durationSec, Math.max(runEnd, w.end));
       } else {
-        if (runEnd - runStart >= minDurSec) {
-          return { start: runStart, end: Math.min(runEnd, runStart + 4.0) };
-        }
+        harvest(runStart, runEnd);
         runStart = Math.max(0, w.start);
         runEnd = Math.min(durationSec, w.end);
       }
     } else if (runStart !== null) {
-      if (runEnd - runStart >= minDurSec) {
-        return { start: runStart, end: Math.min(runEnd, runStart + 4.0) };
-      }
+      harvest(runStart, runEnd);
       runStart = null;
     }
   }
-  if (runStart !== null && runEnd - runStart >= minDurSec) {
-    return { start: runStart, end: Math.min(runEnd, runStart + 4.0) };
-  }
-  return null;
+  if (runStart !== null) harvest(runStart, runEnd);
+  return moments;
+}
+
+/** Pure cross-correlation score evaluator for V5.1.1 lip-motion calibration. */
+export function evaluateLipCrossCorrelation(
+  leftOnSpk0: number,
+  rightOnSpk0: number,
+  leftOnSpk1: number,
+  rightOnSpk1: number
+): { normalScore: number; swappedScore: number; swapped: boolean } {
+  const normalScore = leftOnSpk0 + rightOnSpk1;
+  const swappedScore = rightOnSpk0 + leftOnSpk1;
+  return {
+    normalScore: Math.round(normalScore * 100) / 100,
+    swappedScore: Math.round(swappedScore * 100) / 100,
+    swapped: swappedScore > normalScore * 1.05,
+  };
+}
+
+function mouthPatchLuminanceDiff(a: Uint8Array, b: Uint8Array): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < len; i++) sum += Math.abs(b[i] - a[i]);
+  return sum / len;
 }
 
 /**
- * Lightweight lip-motion auto-calibration (6 tiny frames x 2 speakers, <1.5s cap).
- * Fixes Deepgram's first-speaker-is-0 inversion when the Host sits on the RIGHT.
+ * Native-resolution 64x48 mouth ROI cross-correlation lip-motion calibrator (V5.1.1).
+ * Draws each speaker's mouth patch directly from native videoWidth x videoHeight,
+ * waits for real decoded frames (requestVideoFrameCallback / 2 rAF), and compares
+ * normalScore (left@spk0 + right@spk1) vs swappedScore (right@spk0 + left@spk1).
  */
 export async function calibrateSpeakerSidesByLipMotion(
   videoUrl: string,
@@ -768,15 +822,30 @@ export async function calibrateSpeakerSidesByLipMotion(
   durationSec: number
 ): Promise<Record<number, "left" | "right"> | null> {
   if (!videoUrl || typeof document === "undefined") return null;
+
+  const uniqueSpeakers = Array.from(
+    new Set(
+      words
+        .map((w) => (w.speaker !== undefined ? Number(w.speaker) : NaN))
+        .filter((n) => Number.isFinite(n))
+    )
+  ).sort((a, b) => a - b);
+  if (uniqueSpeakers.length < 2) return null;
+  const spk0Id = uniqueSpeakers[0];
+  const spk1Id = uniqueSpeakers[1];
+
   const leftFace = faceProfile?.left ?? { x: 0.28, y: 0.38, scale: CLOSEUP_SCALE };
   const rightFace = faceProfile?.right ?? { x: 0.72, y: 0.38, scale: CLOSEUP_SCALE };
-  const w0 = findFirstSpeakerWindow(words, 0, durationSec, 1.5);
-  const w1 = findFirstSpeakerWindow(words, 1, durationSec, 1.5);
-  if (!w0 || !w1) return null;
+  const m0 = findSpeakerMoments(words, spk0Id, durationSec, 1.5, 6);
+  const m1 = findSpeakerMoments(words, spk1Id, durationSec, 1.5, 6);
+  if (m0.length === 0 || m1.length === 0) {
+    console.info("[ZeroCut CamCal]", { spk0Id, spk1Id, samples0: m0.length, samples1: m1.length, skipped: "insufficient_windows" });
+    return null;
+  }
 
-  const CALIB_W = 240;
-  const CALIB_FRAMES = 6;
-  const CALIB_BUDGET_MS = 1450;
+  const PATCH_W = 64;
+  const PATCH_H = 48;
+  const CALIB_BUDGET_MS = 4500;
 
   const work = async (): Promise<Record<number, "left" | "right"> | null> => {
     const video = document.createElement("video");
@@ -785,47 +854,81 @@ export async function calibrateSpeakerSidesByLipMotion(
     video.preload = "auto";
     video.crossOrigin = "anonymous";
     const canvas = document.createElement("canvas");
+    canvas.width = PATCH_W;
+    canvas.height = PATCH_H;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
 
+    const capturePatchGray = (vw: number, vh: number, face: NormalizedFaceBox): Uint8Array => {
+      const sw = Math.max(32, Math.round(vw * 0.14));
+      const sh = Math.max(24, Math.round(vh * 0.11));
+      const sx = clamp(Math.round(face.x * vw - sw / 2), 0, Math.max(0, vw - sw));
+      const sy = clamp(Math.round((face.y + 0.095) * vh - sh / 2), 0, Math.max(0, vh - sh));
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, PATCH_W, PATCH_H);
+      const rgba = ctx.getImageData(0, 0, PATCH_W, PATCH_H).data;
+      const gray = new Uint8Array(PATCH_W * PATCH_H);
+      for (let p = 0; p < gray.length; p++) {
+        const j = p * 4;
+        gray[p] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+      }
+      return gray;
+    };
+
     try {
       video.src = videoUrl;
-      const metaOk = await waitForEvent(video, "loadedmetadata", 600);
-      if (!metaOk || video.videoWidth <= 0 || video.videoHeight <= 0) return null;
-      const cw = CALIB_W;
-      const ch = Math.max(60, Math.round((CALIB_W * video.videoHeight) / video.videoWidth));
-      canvas.width = cw;
-      canvas.height = ch;
+      const metaOk = await waitForEvent(video, "loadedmetadata", 1200);
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!metaOk || vw <= 0 || vh <= 0) return null;
 
-      const sampleWindow = async (win: { start: number; end: number }) => {
-        let prevGray: Uint8Array | null = null;
-        let leftSum = 0;
-        let rightSum = 0;
-        const step = (win.end - win.start) / Math.max(1, CALIB_FRAMES - 1);
-        for (let i = 0; i < CALIB_FRAMES; i++) {
-          const ts = win.start + i * step;
-          const ok = await seekVideo(video, ts);
-          if (!ok) continue;
-          ctx.drawImage(video, 0, 0, cw, ch);
-          const rgba = ctx.getImageData(0, 0, cw, ch).data;
-          const gray = new Uint8Array(cw * ch);
-          for (let p = 0; p < gray.length; p++) {
-            const j = p * 4;
-            gray[p] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+      const sampleMoments = async (moments: number[]) => {
+        let leftTotal = 0;
+        let rightTotal = 0;
+        let count = 0;
+        for (const t0 of moments) {
+          const offsets = [0, 0.12, 0.24];
+          let prevL: Uint8Array | null = null;
+          let prevR: Uint8Array | null = null;
+          for (const dt of offsets) {
+            const ok = await seekVideo(video, Math.min(Math.max(0, durationSec - 0.05), t0 + dt));
+            if (!ok) continue;
+            await waitDecodedFrame(video);
+            const curL = capturePatchGray(vw, vh, leftFace);
+            const curR = capturePatchGray(vw, vh, rightFace);
+            if (prevL && prevR) {
+              leftTotal += mouthPatchLuminanceDiff(prevL, curL);
+              rightTotal += mouthPatchLuminanceDiff(prevR, curR);
+              count++;
+            }
+            prevL = curL;
+            prevR = curR;
           }
-          if (prevGray) {
-            leftSum += computeMouthRoiMotionDelta(prevGray, gray, cw, ch, leftFace);
-            rightSum += computeMouthRoiMotionDelta(prevGray, gray, cw, ch, rightFace);
-          }
-          prevGray = gray;
         }
-        return { leftSum, rightSum };
+        return {
+          leftAvg: count > 0 ? leftTotal / count : 0,
+          rightAvg: count > 0 ? rightTotal / count : 0,
+          samples: count,
+        };
       };
 
-      const d0 = await sampleWindow(w0);
-      const d1 = await sampleWindow(w1);
-      if (d0.leftSum + d0.rightSum + d1.leftSum + d1.rightSum <= 0.1) return null;
-      return resolveSpeakerSideFromMouthMotion(d0.leftSum, d0.rightSum, d1.leftSum, d1.rightSum);
+      const d0 = await sampleMoments(m0);
+      const d1 = await sampleMoments(m1);
+      if (d0.samples === 0 || d1.samples === 0) return null;
+
+      const corr = evaluateLipCrossCorrelation(d0.leftAvg, d0.rightAvg, d1.leftAvg, d1.rightAvg);
+      console.info("[ZeroCut CamCal]", {
+        spk0Id,
+        spk1Id,
+        samples0: d0.samples,
+        samples1: d1.samples,
+        normalScore: corr.normalScore,
+        swappedScore: corr.swappedScore,
+        swapped: corr.swapped,
+      });
+
+      return corr.swapped
+        ? { [spk0Id]: "right", [spk1Id]: "left" }
+        : { [spk0Id]: "left", [spk1Id]: "right" };
     } catch {
       return null;
     } finally {
@@ -841,7 +944,10 @@ export async function calibrateSpeakerSidesByLipMotion(
   return Promise.race([
     work(),
     new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), CALIB_BUDGET_MS);
+      timer = setTimeout(() => {
+        console.info("[ZeroCut CamCal]", { spk0Id, spk1Id, timeout: true });
+        resolve(null);
+      }, CALIB_BUDGET_MS);
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);

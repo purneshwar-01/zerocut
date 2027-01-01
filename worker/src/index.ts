@@ -3281,6 +3281,16 @@ TRANSCRIPT:
 ${opts.compactTranscript.slice(0, 14_000)}`;
 }
 
+export interface Agent2bDebug {
+  provider: string;
+  httpStatus: number | string | null;
+  rawLength: number;
+  parseError: string | null;
+  rawCount: number;
+  keptCount: number;
+  rejectedReasons: string[];
+}
+
 export function parseStoryFirstMotionResponse(
   rawText: string,
   opts: {
@@ -3288,50 +3298,101 @@ export function parseStoryFirstMotionResponse(
     directorFormat: "interview" | "podcast" | "talking_head";
     defaultTheme: MotionThemeId;
   }
-): { storySummary?: string; videoFormat?: "interview" | "podcast" | "talking_head"; items: MotionGraphicItem[] } {
-  const parsed = extractJsonObject(rawText) as {
+): {
+  storySummary?: string;
+  videoFormat?: "interview" | "podcast" | "talking_head";
+  items: MotionGraphicItem[];
+  rawCount: number;
+  parseError: string | null;
+  rejectedReasons: string[];
+} {
+  let parsed: {
     storySummary?: unknown;
     videoFormat?: unknown;
     motionGraphics?: Array<Record<string, unknown>>;
+    motion_graphics?: Array<Record<string, unknown>>;
   };
+  try {
+    parsed = extractJsonObject(rawText) as typeof parsed;
+  } catch (e) {
+    return {
+      items: [],
+      rawCount: 0,
+      parseError: e instanceof Error ? e.message : "invalid_json",
+      rejectedReasons: ["json_parse_failed"],
+    };
+  }
   const storySummary =
     typeof parsed?.storySummary === "string" ? parsed.storySummary.trim().slice(0, 320) : undefined;
   const vf = String(parsed?.videoFormat ?? "").trim().toLowerCase();
   const videoFormat =
     vf === "interview" || vf === "podcast" || vf === "talking_head" ? vf : undefined;
-  const list = Array.isArray(parsed?.motionGraphics) ? parsed.motionGraphics : [];
+  const rawList = Array.isArray(parsed?.motionGraphics)
+    ? parsed.motionGraphics
+    : Array.isArray(parsed?.motion_graphics)
+      ? parsed.motion_graphics
+      : [];
+  const rejectedReasons: string[] = [];
+  const pushReject = (reason: string) => {
+    if (rejectedReasons.length < 12) rejectedReasons.push(reason);
+  };
   const mapped: MotionGraphicItem[] = [];
-  for (let i = 0; i < list.length; i++) {
-    const r = list[i];
-    if (!r || typeof r !== "object") continue;
-    const rawKind = String(r.kind ?? "").trim().toLowerCase();
+  for (let i = 0; i < rawList.length; i++) {
+    const r = rawList[i];
+    if (!r || typeof r !== "object") {
+      pushReject(`idx${i}:not_object`);
+      continue;
+    }
+    const rawKind = String(r.kind ?? r.type ?? "").trim().toLowerCase();
     const canonical = MOTION_KIND_ALIASES[rawKind] ?? rawKind;
     // V5.0: Agent 2B strictly emits ONLY the 5 Signature Agency Templates
-    if (!SIGNATURE_KIND_SET.has(canonical)) continue;
+    if (!SIGNATURE_KIND_SET.has(canonical)) {
+      pushReject(`idx${i}:bad_kind(${rawKind || "empty"})`);
+      continue;
+    }
     const kind = canonical as MotionGraphicItem["kind"];
-    const start = Number(r.start ?? 0);
-    const end = Number(r.end ?? start + 3.8);
+    const startRaw = r.start ?? r.startTime ?? r.start_time ?? 0;
+    const start = Number(startRaw);
+    const endRaw = r.end ?? r.endTime ?? r.end_time ?? (isFinite(start) ? start + 3.8 : 3.8);
+    const end = Number(endRaw);
+    const title = String(r.title ?? r.headline ?? "").trim();
+    const subtitleRaw = r.subtitle ?? r.subtext ?? r.label;
+    const subtitle = typeof subtitleRaw === "string" && subtitleRaw.trim() ? subtitleRaw.trim() : undefined;
+    const numVal = r.value !== undefined && r.value !== null && r.value !== "" ? Number(String(r.value).replace(/[^0-9.-]/g, "")) : NaN;
     const iconParsed = SignatureIconSchema.safeParse(String(r.icon ?? "").trim().toLowerCase());
-    mapped.push({
+    const steps = Array.isArray(r.steps)
+      ? r.steps.map((s) => String(s ?? "").trim()).filter(Boolean).slice(0, 3)
+      : undefined;
+    const items = Array.isArray(r.items)
+      ? r.items
+          .map((it) =>
+            typeof it === "string"
+              ? { label: it.trim() }
+              : { label: String((it as { label?: unknown })?.label ?? "").trim() }
+          )
+          .filter((it) => it.label.length > 0)
+          .slice(0, 3)
+      : undefined;
+    const card: MotionGraphicItem = {
       id: `sig-${i + 1}`,
       kind,
       theme: opts.defaultTheme,
       start: isFinite(start) ? start : 0,
-      end: isFinite(end) ? end : start + 3.8,
-      title: String(r.title ?? "").trim(),
-      subtitle: typeof r.subtitle === "string" ? r.subtitle.trim() : undefined,
-      value: typeof r.value === "number" && isFinite(r.value) ? r.value : undefined,
+      end: isFinite(end) ? end : (isFinite(start) ? start + 3.8 : 3.8),
+      title,
+      subtitle,
+      value: Number.isFinite(numVal) ? numVal : undefined,
       unit: typeof r.unit === "string" ? r.unit.trim() : undefined,
-      steps: Array.isArray(r.steps) ? r.steps.map((s) => String(s ?? "").trim()).filter(Boolean).slice(0, 3) : undefined,
-      items: Array.isArray(r.items)
-        ? r.items
-            .map((it) => ({ label: String((it as { label?: unknown })?.label ?? "").trim() }))
-            .filter((it) => it.label.length > 0)
-            .slice(0, 3)
-        : undefined,
+      steps: steps && steps.length > 0 ? steps : undefined,
+      items: items && items.length > 0 ? items : undefined,
       icon: iconParsed.success ? iconParsed.data : undefined,
       displayMode: "no_bg_overlay",
-    });
+    };
+    if (!isValidMotionCard(card, { maxDur: opts.maxDur })) {
+      pushReject(`idx${i}:invalid(${kind}:${title.slice(0, 28)})`);
+      continue;
+    }
+    mapped.push(card);
   }
   const items = sanitizeMotionGraphics(mapped, {
     maxDur: opts.maxDur,
@@ -3341,7 +3402,14 @@ export function parseStoryFirstMotionResponse(
     silenceGaps: [],
     directorFormat: videoFormat ?? opts.directorFormat,
   });
-  return { storySummary, videoFormat, items };
+  return {
+    storySummary,
+    videoFormat,
+    items,
+    rawCount: rawList.length,
+    parseError: null,
+    rejectedReasons,
+  };
 }
 
 /* ---------- Deterministic zero-Devanagari Hinglish lock (V5.1) ---------- */
@@ -3433,43 +3501,68 @@ export async function runCuratedMotionDirector(
   videoFormat?: "interview" | "podcast" | "talking_head";
   provider: string;
   providerAttempts: ProviderAttemptLog[];
+  debug: Agent2bDebug;
 }> {
   const fetchFn = opts.fetchImpl ?? fetch;
   const providerAttempts: ProviderAttemptLog[] = [];
-  type Attempt = { name: string; model: string; circuitKey: string; run: (t: number) => Promise<string> };
+  let lastDebug: Agent2bDebug = {
+    provider: "none",
+    httpStatus: null,
+    rawLength: 0,
+    parseError: null,
+    rawCount: 0,
+    keptCount: 0,
+    rejectedReasons: [],
+  };
+  const sendGroqJson = async (
+    apiKey: string,
+    model: string,
+    maxTokens: number,
+    timeoutMs: number,
+    label: string
+  ): Promise<{ ok: boolean; status: number; text: string }> => {
+    const post = async (withFormat: boolean, withReasoning: boolean) => {
+      const body: Record<string, unknown> = {
+        model,
+        temperature: 0.25,
+        max_completion_tokens: maxTokens,
+        messages: [
+          { role: "system", content: "Return strict JSON only using the 5 Signature Templates." },
+          { role: "user", content: prompt },
+        ],
+      };
+      if (withReasoning) body.reasoning_effort = "low";
+      if (withFormat) body.response_format = { type: "json_object" };
+      return fetchWithTimeout(
+        "https://api.groq.com/openai/v1/chat/completions",
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        timeoutMs,
+        label,
+        fetchFn
+      );
+    };
+    let res = await post(true, true);
+    if (res.status === 400) {
+      res = await post(false, false);
+    }
+    if (!res.ok) return { ok: false, status: res.status, text: "" };
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    return { ok: true, status: res.status, text: data.choices?.[0]?.message?.content ?? "" };
+  };
+
+  type Attempt = { name: string; model: string; circuitKey: string; run: (t: number) => Promise<{ ok: boolean; status: number; text: string }> };
   const attempts: Attempt[] = [];
-  // V5.1 Order: 1) Groq openai/gpt-oss-120b (7s) -> 2) Gemini flash-lite-latest (6s) -> 3) OpenRouter (6s)
+  // V5.1.1 Order: 1) Groq openai/gpt-oss-120b (9s, 6000 max tokens) -> 2) Gemini flash-lite-latest (6s) -> 3) OpenRouter (6s)
   for (const s of keys.groqSlots) {
     attempts.push({
       name: `groq-gpt-oss-120b(${s.slot})`,
       model: "openai/gpt-oss-120b",
       circuitKey: s.slot,
-      run: async (t) => {
-        const res = await fetchWithTimeout(
-          "https://api.groq.com/openai/v1/chat/completions",
-          {
-            method: "POST",
-            headers: { Authorization: `Bearer ${s.key}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              model: "openai/gpt-oss-120b",
-              temperature: 0.25,
-              max_completion_tokens: 4096,
-              reasoning_effort: "low",
-              response_format: { type: "json_object" },
-              messages: [
-                { role: "system", content: "Return strict JSON only." },
-                { role: "user", content: prompt },
-              ],
-            }),
-          },
-          Math.min(7_000, t),
-          `agent2b-groq(${s.slot})`,
-          fetchFn
-        );
-        if (!res.ok) throw new Error(`agent2b-groq:${res.status}`);
-        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        return data.choices?.[0]?.message?.content ?? "";
-      },
+      run: (t) => sendGroqJson(s.key, "openai/gpt-oss-120b", 6000, Math.min(9_000, t), `agent2b-groq(${s.slot})`),
     });
   }
   for (const s of keys.geminiSlots) {
@@ -3492,9 +3585,9 @@ export async function runCuratedMotionDirector(
           `agent2b-gemini-lite(${s.slot})`,
           fetchFn
         );
-        if (!res.ok) throw new Error(`agent2b-gemini-lite:${res.status}`);
+        if (!res.ok) return { ok: false, status: res.status, text: "" };
         const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-        return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+        return { ok: true, status: res.status, text: data.candidates?.[0]?.content?.parts?.[0]?.text ?? "" };
       },
     });
   }
@@ -3522,9 +3615,9 @@ export async function runCuratedMotionDirector(
           `agent2b-or(${s.slot})`,
           fetchFn
         );
-        if (!res.ok) throw new Error(`agent2b-or:${res.status}`);
+        if (!res.ok) return { ok: false, status: res.status, text: "" };
         const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        return data.choices?.[0]?.message?.content ?? "";
+        return { ok: true, status: res.status, text: data.choices?.[0]?.message?.content ?? "" };
       },
     });
   }
@@ -3548,8 +3641,32 @@ export async function runCuratedMotionDirector(
     }
     const t0 = Date.now();
     try {
-      const txt = await a.run(remaining);
-      const parsed = txt ? parseStoryFirstMotionResponse(txt, opts) : { items: [] };
+      const resp = await a.run(remaining);
+      if (!resp.ok) {
+        lastDebug = {
+          provider: a.name,
+          httpStatus: resp.status,
+          rawLength: 0,
+          parseError: `http_${resp.status}`,
+          rawCount: 0,
+          keptCount: best.items.length,
+          rejectedReasons: [],
+        };
+        throw new Error(`${a.name}:${resp.status}`);
+      }
+      const txt = resp.text;
+      const parsed = txt
+        ? parseStoryFirstMotionResponse(txt, opts)
+        : { items: [], rawCount: 0, parseError: "empty_text", rejectedReasons: [] as string[] };
+      lastDebug = {
+        provider: a.name,
+        httpStatus: resp.status,
+        rawLength: txt.length,
+        parseError: parsed.parseError,
+        rawCount: parsed.rawCount,
+        keptCount: parsed.items.length,
+        rejectedReasons: parsed.rejectedReasons,
+      };
       providerAttempts.push({
         provider: a.name,
         model: a.model,
@@ -3565,7 +3682,7 @@ export async function runCuratedMotionDirector(
         };
       }
       if (best.items.length >= 4 || (opts.maxDur <= 90 && best.items.length > 0)) {
-        return { ...best, providerAttempts };
+        return { ...best, providerAttempts, debug: lastDebug };
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "error";
@@ -3575,38 +3692,27 @@ export async function runCuratedMotionDirector(
     }
   }
 
-  // Guaranteed non-empty retry guard: if < 4 Signature cards on > 90s video, try fast openai/gpt-oss-20b (4s cap)
+  // Guaranteed non-empty retry guard: if < 4 Signature cards on > 90s video, try fast openai/gpt-oss-20b (5s cap, 4096 tokens)
   if (opts.maxDur > 90 && best.items.length < 4 && keys.groqSlots.length > 0) {
     const gSlot = keys.groqSlots[0];
     const remaining = opts.deadlineMs - Date.now();
     if (remaining >= 1000) {
       const t0 = Date.now();
       try {
-        const res = await fetchWithTimeout(
-          "https://api.groq.com/openai/v1/chat/completions",
-          {
-            method: "POST",
-            headers: { Authorization: `Bearer ${gSlot.key}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              model: "openai/gpt-oss-20b",
-              temperature: 0.2,
-              max_completion_tokens: 3200,
-              reasoning_effort: "low",
-              response_format: { type: "json_object" },
-              messages: [
-                { role: "system", content: "Return strict JSON only using the 5 Signature Templates." },
-                { role: "user", content: prompt },
-              ],
-            }),
-          },
-          Math.min(4_000, remaining),
-          "agent2b-groq-20b-retry",
-          fetchFn
-        );
-        if (res.ok) {
-          const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-          const txt = data.choices?.[0]?.message?.content ?? "";
-          const retryParsed = txt ? parseStoryFirstMotionResponse(txt, opts) : { items: [] };
+        const resp = await sendGroqJson(gSlot.key, "openai/gpt-oss-20b", 4096, Math.min(5_000, remaining), "agent2b-groq-20b-retry");
+        if (resp.ok) {
+          const retryParsed = resp.text
+            ? parseStoryFirstMotionResponse(resp.text, opts)
+            : { items: [], rawCount: 0, parseError: "empty_text", rejectedReasons: [] as string[] };
+          lastDebug = {
+            provider: "groq-gpt-oss-20b-retry",
+            httpStatus: resp.status,
+            rawLength: resp.text.length,
+            parseError: retryParsed.parseError,
+            rawCount: retryParsed.rawCount,
+            keptCount: retryParsed.items.length,
+            rejectedReasons: retryParsed.rejectedReasons,
+          };
           providerAttempts.push({
             provider: "groq-gpt-oss-20b-retry",
             model: "openai/gpt-oss-20b",
@@ -3622,7 +3728,8 @@ export async function runCuratedMotionDirector(
             };
           }
         } else {
-          providerAttempts.push({ provider: "groq-gpt-oss-20b-retry", model: "openai/gpt-oss-20b", status: res.status, ms: Date.now() - t0 });
+          lastDebug = { ...lastDebug, provider: "groq-gpt-oss-20b-retry", httpStatus: resp.status, parseError: `http_${resp.status}` };
+          providerAttempts.push({ provider: "groq-gpt-oss-20b-retry", model: "openai/gpt-oss-20b", status: resp.status, ms: Date.now() - t0 });
         }
       } catch (e) {
         const msg = e instanceof Error ? e.message : "error";
@@ -3631,7 +3738,7 @@ export async function runCuratedMotionDirector(
     }
   }
 
-  return { ...best, providerAttempts };
+  return { ...best, providerAttempts, debug: { ...lastDebug, keptCount: best.items.length } };
 }
 
 /**
@@ -4779,6 +4886,18 @@ app.post("/api/ai/analyze", auth, async (c) => {
 
     const motion2bProvider = motion2bSettled.status === "fulfilled" ? motion2bSettled.value.provider : "none";
     const motion2bStorySummary = motion2bSettled.status === "fulfilled" ? motion2bSettled.value.storySummary : undefined;
+    const motion2bDebug =
+      motion2bSettled.status === "fulfilled"
+        ? motion2bSettled.value.debug
+        : {
+            provider: "none",
+            httpStatus: null,
+            rawLength: 0,
+            parseError: motion2bSettled.reason instanceof Error ? motion2bSettled.reason.message : "rejected",
+            rawCount: 0,
+            keptCount: 0,
+            rejectedReasons: [],
+          };
     const totalMs = Date.now() - analyzeStartedAt;
     console.log(
       JSON.stringify({
@@ -4787,6 +4906,7 @@ app.post("/api/ai/analyze", auth, async (c) => {
         motionProvider: motion2bProvider,
         directorFormat,
         motionCount: motionGraphics.length,
+        agent2bDebug: motion2bDebug,
         brollCount: safeBrollSuggestions.length,
         payloadBytes,
         authMs,
@@ -4803,6 +4923,9 @@ app.post("/api/ai/analyze", auth, async (c) => {
     return c.json({
       ok: true,
       provider: usedProvider,
+      debug: {
+        agent2b: motion2bDebug,
+      },
       agentTelemetry: {
         choreographerProvider: provider,
         motionProvider: motion2bProvider,
